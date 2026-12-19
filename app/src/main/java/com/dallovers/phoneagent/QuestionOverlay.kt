@@ -90,25 +90,31 @@ internal class QuestionOverlay(private val service: AccessibilityService, privat
             "light" -> false
             else -> service.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         }
-        val foreground = if (dark) Color.rgb(234, 237, 246) else Color.rgb(32, 38, 52)
-        val background = if (dark) Color.rgb(42, 49, 65) else Color.rgb(254, 254, 255)
-        val primary = if (dark) Color.rgb(164, 188, 248) else Color.rgb(73, 101, 172)
+        val foreground = if (dark) Color.rgb(238, 243, 248) else Color.rgb(22, 34, 46)
+        val background = if (dark) Color.rgb(18, 34, 51) else Color.rgb(255, 253, 249)
+        val borderStroke = if (dark) Color.rgb(35, 58, 82) else Color.rgb(226, 220, 208)
+        val mintAccent = if (dark) Color.rgb(46, 229, 165) else Color.rgb(14, 159, 114)
+        val primary = if (dark) Color.rgb(139, 245, 204) else Color.rgb(14, 74, 102)
         fun label(text: String, size: Float = 16f) = TextView(service).apply {
             this.text = text; textSize = size; setTextColor(foreground)
             setPadding(dp(4), dp(6), dp(4), dp(6))
         }
         fun button(text: String, action: () -> Unit) = Button(service).apply {
             this.text = text; textSize = 15f; isAllCaps = false; minimumHeight = dp(48)
-            setTextColor(primary); backgroundTintList = ColorStateList.valueOf(if (dark) Color.rgb(52, 62, 82) else Color.rgb(231, 237, 250))
+            setTextColor(primary); backgroundTintList = ColorStateList.valueOf(if (dark) Color.rgb(26, 47, 68) else Color.rgb(223, 246, 236))
             filterTouchesWhenObscured = true
             setOnClickListener {
                 if (SystemClock.uptimeMillis() >= notBefore && identity == next && current(next)) action()
             }
         }
         val card = LinearLayout(service).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(10))
-            elevation = dp(8).toFloat()
-            this.background = GradientDrawable().apply { setColor(background); cornerRadius = dp(22).toFloat(); setStroke(dp(1), primary) }
+            orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(12))
+            elevation = dp(10).toFloat()
+            this.background = GradientDrawable().apply {
+                setColor(background)
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), if (dark) mintAccent else borderStroke)
+            }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             contentDescription = "Vela 待答浮层"
         }

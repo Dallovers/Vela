@@ -65,7 +65,8 @@ class AgentController(context: Context) {
         }
     }
     private val mutableState = MutableStateFlow(AgentState(sessions = restoredSessions, workspaces = workspaceStore.list(), activeWorkspaceId = workspaceStore.current(),
-        selectedSessionId = (restoredSessions.firstOrNull { it.question != null } ?: restoredSessions.lastOrNull { !it.archived })?.id,
+        selectedSessionId = (restoredSessions.firstOrNull { it.question != null }
+            ?: restoredSessions.lastOrNull { !it.archived && (it.fileChatDirectory == null || it.messages.isNotEmpty() || it.tasks.isNotEmpty()) })?.id,
         status = sessionRepository.loadError ?: "请先开启操作服务"))
     val state = mutableState.asStateFlow()
     private var service: PhoneAccessibilityService? = null

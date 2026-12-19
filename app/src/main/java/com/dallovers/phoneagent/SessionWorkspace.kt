@@ -28,13 +28,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.BorderStroke
+import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import java.time.LocalTime
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ColumnScope.SessionWorkspace(
-    controller: AgentController, state: AgentState, settings: ModelSettings,
-    onModel: () -> Unit, onPhone: () -> Unit, detail: Int, onDetail: (Int) -> Unit, onWorkspace: () -> Unit, onFiles: (String) -> Unit,
+    controller: AgentController,
+    state: AgentState,
+    settings: ModelSettings,
+    onModel: () -> Unit,
+    onPhone: () -> Unit,
+    detail: Int,
+    onDetail: (Int) -> Unit,
+    onWorkspace: () -> Unit,
+    onFiles: (String) -> Unit,
+    preferredSecondary: Boolean = false,
+    secondaryAvailable: Boolean = false,
+    onToggleSecondary: () -> Unit = {},
 ) {
     val session = state.sessions.firstOrNull { it.id == state.selectedSessionId }
     val question = session?.question
@@ -48,8 +60,44 @@ internal fun ColumnScope.SessionWorkspace(
     val workspaceId = session?.workspaceId ?: state.activeWorkspaceId
     val workspaceName = state.workspaces.firstOrNull { it.id == workspaceId }?.name ?: "工作区"
     if (session?.fileChatDirectory != null) {
-        Text("文件对话 · $workspaceName/${session.fileChatDirectory}　模型可按需读取此目录的文件名和文本",
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+        val colors = VelaThemeTokens.colors
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = colors.surfaceCard,
+            border = BorderStroke(1.dp, colors.outlineSubtle),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "当前为旧版文件夹对话（$workspaceName）",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Surface(
+                    onClick = {
+                        if (session.messages.isEmpty() && session.tasks.isEmpty()) controller.deleteSession(session.id)
+                        controller.selectSession(null)
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.mintContainer,
+                ) {
+                    Text(
+                        text = "退出回普通对话",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onMintContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
     }
     var attachments by remember(session?.id, workspaceId) { mutableStateOf(controller.loadAttachmentDraft(session?.id, workspaceId)) }
     var addSheet by remember(session?.id, workspaceId) { mutableStateOf(false) }
@@ -131,8 +179,18 @@ internal fun ColumnScope.SessionWorkspace(
                 val task = session.tasks.firstOrNull { it.id == message.taskId }
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start,
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (user) Surface(shape = RoundedCornerShape(20.dp, 6.dp, 20.dp, 20.dp), color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.widthIn(max = 560.dp)) { Text(message.text, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge) }
+                    if (user) Surface(
+                        shape = RoundedCornerShape(20.dp, 6.dp, 20.dp, 20.dp),
+                        color = VelaThemeTokens.colors.userBubble,
+                        modifier = Modifier.widthIn(max = 560.dp),
+                    ) {
+                        Text(
+                            message.text,
+                            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = VelaThemeTokens.colors.onUserBubble,
+                        )
+                    }
                     else {
                         MessageBody(message.text)
                         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
@@ -223,8 +281,50 @@ internal fun ColumnScope.SessionWorkspace(
                 }
             }
         }
-        Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp, shadowElevation = 2.dp) {
-            Column(Modifier.fillMaxWidth().padding(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = VelaThemeTokens.colors.surfaceCard,
+            border = BorderStroke(1.dp, VelaThemeTokens.colors.outlineSubtle),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val colors = VelaThemeTokens.colors
+                    Surface(
+                        onClick = { if (!importing && question == null && session?.archived != true) { focus.clearFocus(); addSheet = true } },
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.surfaceElevated,
+                    ) {
+                        Text("文件", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                    }
+                    Surface(
+                        onClick = { if (!importing && !listening && session?.archived != true) { focus.clearFocus(); voice.start() } },
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.surfaceElevated,
+                    ) {
+                        Text(if (listening) "听写中…" else "语音", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                    }
+                    Surface(
+                        onClick = onToggleSecondary,
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (preferredSecondary) colors.mintContainer else colors.surfaceElevated,
+                        border = if (preferredSecondary) BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.5f)) else null,
+                    ) {
+                        Text(
+                            text = when {
+                                preferredSecondary && secondaryAvailable -> "副屏: 已就绪"
+                                preferredSecondary -> "副屏: 开"
+                                else -> "副屏: 关"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (preferredSecondary) colors.onMintContainer else colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
                 if (visibleFiles.isNotEmpty()) {
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         visibleFiles.forEach { file -> InputChip(selected = true, onClick = { previewFile = file },
@@ -274,7 +374,7 @@ internal fun ColumnScope.SessionWorkspace(
                         maxLines = 6, cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                         decorationBox = { inner ->
-                            if (draft.isEmpty()) Text(if (question != null) "直接回复…" else if (session?.fileChatDirectory != null) "询问此文件夹的内容…" else "给 Vela 发消息…", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            if (draft.isEmpty()) Text(if (question != null) "直接回复…" else "给 Vela 发消息…", color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyLarge)
                             inner()
                         })
@@ -397,10 +497,17 @@ internal fun ColumnScope.SessionWorkspace(
 
 @Composable
 private fun Suggestion(title: String, subtitle: String, prompt: String, modifier: Modifier, onPick: (String) -> Unit) {
-    Surface(onClick = { onPick(prompt) }, modifier = modifier, shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+    val colors = VelaThemeTokens.colors
+    Surface(
+        onClick = { onPick(prompt) },
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceCard,
+        border = BorderStroke(1.dp, colors.outlineSubtle),
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
         }
     }
 }
