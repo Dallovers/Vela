@@ -1,6 +1,8 @@
 package com.dallovers.phoneagent.ui.proactive
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -40,6 +42,7 @@ fun ProactiveHubScreen(
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
+    val context = LocalContext.current
     var showRules by rememberSaveable { mutableStateOf(false) }
     var showLedger by rememberSaveable { mutableStateOf(false) }
     val enabledRules = snapshot.rules.count { it.enabled }
@@ -238,10 +241,24 @@ fun ProactiveHubScreen(
                             )
                         }
                         OutlinedButton(
-                            onClick = { store.markProposalStatus(proposal.id, ProposalStatus.COMPLETED, "主人手动标记已完成") },
+                            onClick = {
+                                when (val r = ProactiveActions.writeProposalToCalendar(context, proposal)) {
+                                    is ProposalCalendarResult.Ready -> when (val w = r.write) {
+                                        is CalendarWriteOutcome.Inserted -> {
+                                            Toast.makeText(context, "已写入系统日历", Toast.LENGTH_SHORT).show()
+                                            store.markProposalStatus(proposal.id, ProposalStatus.COMPLETED, "已写入系统日历")
+                                        }
+                                        is CalendarWriteOutcome.NeedPermission -> runCatching { context.startActivity(w.fallbackIntent) }
+                                        is CalendarWriteOutcome.NoCalendar -> runCatching { context.startActivity(w.fallbackIntent) }
+                                        is CalendarWriteOutcome.Failed -> runCatching { context.startActivity(w.fallbackIntent) }
+                                    }
+                                    ProposalCalendarResult.NoDeadline ->
+                                        Toast.makeText(context, "这条建议里未识别到截止时间", Toast.LENGTH_SHORT).show()
+                                }
+                            },
                             shape = RoundedCornerShape(999.dp),
                         ) {
-                            Text("已完成")
+                            Text("加日历")
                         }
                         TextButton(
                             onClick = { store.markProposalStatus(proposal.id, ProposalStatus.DISMISSED, "主人忽略此建议") },

@@ -8,6 +8,9 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.dallovers.phoneagent.proactive.ProactiveRuntime
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -58,6 +61,13 @@ fun PhoneControlScreen(
     var newAppName by remember { mutableStateOf("") }
     var newAppPkg by remember { mutableStateOf("") }
 
+    val mediaPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+    var mediaReady by remember { mutableStateOf(context.checkSelfPermission(mediaPermission) == PackageManager.PERMISSION_GRANTED) }
+    val requestMedia = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        mediaReady = granted || context.checkSelfPermission(mediaPermission) == PackageManager.PERMISSION_GRANTED
+        if (mediaReady) ProactiveRuntime.start(context)
+        onRefreshEnvironment()
+    }
     val allFilesReady = Environment.isExternalStorageManager()
     val notificationListenerReady = remember(state.connected, secondaryStatus) {
         val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
@@ -66,7 +76,7 @@ fun PhoneControlScreen(
     val postNotificationReady = if (Build.VERSION.SDK_INT >= 33) {
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     } else true
-    val readyCount = listOf(state.connected, allFilesReady, notificationListenerReady, postNotificationReady, secondaryStatus.available).count { it }
+    val readyCount = listOf(state.connected, allFilesReady, notificationListenerReady, mediaReady, postNotificationReady, secondaryStatus.available).count { it }
 
     Column(
         modifier = modifier
@@ -102,7 +112,7 @@ fun PhoneControlScreen(
         }
 
         // Permission Health Check
-        VelaSectionHeader(title = "权限体检（$readyCount/5 已就绪）")
+        VelaSectionHeader(title = "权限体检（$readyCount/6 已就绪）")
         VelaCard {
             VelaPermissionRow(
                 title = "无障碍操作服务",
@@ -140,6 +150,14 @@ fun PhoneControlScreen(
                 onClick = {
                     runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
                 },
+            )
+            HorizontalDivider(color = colors.outlineSubtle)
+            VelaPermissionRow(
+                title = "相册截屏识别权限",
+                subtitle = "用于监听新截屏并自动提取截止时间与活动链接",
+                ready = mediaReady,
+                statusLabel = if (mediaReady) "已授权" else "去授权",
+                onClick = { requestMedia.launch(mediaPermission) },
             )
             HorizontalDivider(color = colors.outlineSubtle)
             VelaPermissionRow(
