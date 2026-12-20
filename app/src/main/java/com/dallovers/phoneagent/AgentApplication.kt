@@ -2,7 +2,10 @@ package com.dallovers.phoneagent
 
 import android.app.Application
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
+import com.dallovers.phoneagent.proactive.ProactiveRuntime
+import com.dallovers.phoneagent.proactive.ProactiveSignalHub
 import com.dallovers.phoneagent.proactive.ProactiveStore
+import com.dallovers.phoneagent.proactive.SignalDedupLedger
 import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
 import com.dallovers.phoneagent.secondary.SecondaryDisplayExecutor
 import java.io.File
@@ -18,6 +21,8 @@ class AgentApplication : Application() {
         private set
     val secondaryExecutor: SecondaryDisplayExecutor
         get() = secondaryEngine
+    lateinit var proactiveHub: ProactiveSignalHub
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -35,5 +40,10 @@ class AgentApplication : Application() {
                 controller.executeSecondaryTask(goal, targetPackage, onStep)
             },
         )
+        proactiveHub = ProactiveSignalHub(
+            store = proactiveStore,
+            ledger = SignalDedupLedger(File(filesDir, "vela_proactive_dedup.json")),
+        )
+        runCatching { ProactiveRuntime.start(this) }
     }
 }
