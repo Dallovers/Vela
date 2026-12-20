@@ -82,4 +82,10 @@ class ScreenshotTextClassifierTest {
         val clue = ScreenshotTextClassifier.classify(longText, now)!!
         assertTrue(clue.excerpt.length <= 180)
     }
+
+    @Test
+    fun ignoresVelaOwnUiScreenshots() {
+        val selfUi = "主动中心\n副屏已就绪 · Shizuku 无线虚拟副屏\n待你确认 2\n可以代写作业吗\n副屏查看并整理"
+        assertNull(ScreenshotTextClassifier.classify(selfUi, now))
+    }
 }

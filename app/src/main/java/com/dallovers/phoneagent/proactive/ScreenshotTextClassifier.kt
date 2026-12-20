@@ -47,12 +47,17 @@ data class ScreenshotClue(
  */
 object ScreenshotTextClassifier {
     private val URL = Regex("https?://[^\\s，。；、）)】\\]\"'<>]+")
+    private val VELA_UI_MARKERS = listOf(
+        "主动中心", "待你确认", "今日主动简报", "副屏通道", "副屏已就绪",
+        "副屏查看并整理", "副屏处理", "Shizuku", "Vela", "无线虚拟副屏",
+    )
     private const val MAX_INPUT_CHARS = 4000
     private const val MIN_INPUT_CHARS = 4
 
     fun classify(text: String, now: ZonedDateTime): ScreenshotClue? {
         val clean = text.trim().take(MAX_INPUT_CHARS)
         if (clean.length < MIN_INPUT_CHARS) return null
+        if (isVelaSelfScreenshot(clean)) return null
         val kinds = ClueKind.detect(clean)
         val deadline = DeadlineParser.find(clean, now)
         val link = URL.find(clean)?.value?.trimEnd('.', ',', '。', '）', ')')
@@ -74,5 +79,11 @@ object ScreenshotTextClassifier {
         }
         val key = ProactiveSignalPolicy.dedupKey(SignalSource.SCREENSHOT, ProactiveSignalPolicy.SCREENSHOT_APP, material)
         return ScreenshotClue(title, kinds, deadline, link, excerpt, key)
+    }
+
+    private fun isVelaSelfScreenshot(text: String): Boolean {
+        val lower = text.lowercase()
+        val hits = VELA_UI_MARKERS.count { lower.contains(it.lowercase()) }
+        return hits >= 2
     }
 }

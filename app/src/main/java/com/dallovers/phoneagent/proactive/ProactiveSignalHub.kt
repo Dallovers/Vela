@@ -129,31 +129,37 @@ object DefaultSignalProposalEngine : SignalProposalEngine {
     private fun notificationProposal(signal: ProactiveSignal): ProactiveProposal {
         val app = ProactiveSignalPolicy.appLabel(signal.sourceApp)
         val headline = signal.title.ifBlank { "$app 新通知" }
-        val body = signal.content.replace('\n', ' ').take(120)
+        val body = signal.content.replace('\n', ' ').trim().take(90)
         return ProactiveProposal(
             source = SignalSource.NOTIFICATION,
             sourceLabel = "$app · 通知",
             title = headline.take(60),
-            summary = "$app 的通知命中主动规则：${body.ifBlank { "（无正文）" }}",
+            summary = body.ifBlank { "收到一条来自 $app 的新消息" },
             recommendedPrompt = "帮我查看${app}的这条通知：「$headline」。判断是否需要立即处理，" +
                 "结合当前工作区里的学习资料，给出下一步行动清单并问我优先做哪一项。",
-            relatedAttachmentHint = "可联动工作区课件 PDF / Markdown",
+            relatedAttachmentHint = "",
             level = AutonomyLevel.L2_PROPOSE,
             preferSecondaryDisplay = true,
         )
     }
 
     private fun screenshotProposal(signal: ProactiveSignal): ProactiveProposal {
-        val detail = signal.content.replace('\n', ' ').take(160)
-        val wantsCalendar = signal.content.contains("截止：")
+        val lines = signal.content.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val deadlineLine = lines.firstOrNull { it.startsWith("截止：") }
+        val linkLine = lines.firstOrNull { it.startsWith("链接：") }
+        val excerptLine = lines.firstOrNull { it.startsWith("摘录：") }?.removePrefix("摘录：")?.trim()
+        val compactSummary = listOfNotNull(deadlineLine, linkLine)
+            .ifEmpty { listOfNotNull(excerptLine ?: signal.content.replace('\n', ' ').trim()) }
+            .joinToString(" · ")
+            .take(110)
         return ProactiveProposal(
             source = SignalSource.SCREENSHOT,
             sourceLabel = "截屏识别",
             title = signal.title.take(60).ifBlank { "截图里发现待办线索" },
-            summary = "截图识别到：$detail",
+            summary = compactSummary,
             recommendedPrompt = "我刚截了一张图，识别到的信息是：${signal.content}。" +
                 "帮我整理成待办，如果有截止时间请提醒我写入日历。",
-            relatedAttachmentHint = if (wantsCalendar) "可一键写入系统日历" else "可归档到工作区",
+            relatedAttachmentHint = if (deadlineLine != null) "可一键写入系统日历" else "",
             level = AutonomyLevel.L2_PROPOSE,
             preferSecondaryDisplay = true,
         )
@@ -164,9 +170,9 @@ object DefaultSignalProposalEngine : SignalProposalEngine {
             source = SignalSource.SCHEDULE,
             sourceLabel = "定时巡检",
             title = signal.title.take(60).ifBlank { "今晚定时巡检简报" },
-            summary = signal.content.replace('\n', ' ').take(180),
+            summary = signal.content.replace('\n', ' ').trim().take(120),
             recommendedPrompt = "根据最近一次定时巡检汇总，帮我整理明天的学习待办，先列出 3 件最重要的事。",
-            relatedAttachmentHint = "L1 静默巡检 · 不抢主屏",
+            relatedAttachmentHint = "",
             level = AutonomyLevel.L1_SILENT,
             preferSecondaryDisplay = true,
         )

@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.proactive.*
@@ -107,21 +108,12 @@ fun ProactiveHubScreen(
                 }
                 Text(
                     text = if (snapshot.pendingProposals.isEmpty()) {
-                        "当前没有待确认事项 · 已启用 $enabledRules 条主动规则"
+                        "暂无待处理事项 · 已启用 $enabledRules 条规则"
                     } else {
-                        "发现 ${snapshot.pendingProposals.size} 项待你确认的事项，可一键交由 Vela 处理"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.88f),
-                )
-                Text(
-                    text = if (secondaryStatus.available) {
-                        "副屏通道就绪（${secondaryStatus.transport}），批准后可优先走副屏不打扰"
-                    } else {
-                        "副屏未连接：批准后将直接转入 Vela 对话处理"
+                        "${snapshot.pendingProposals.size} 项新发现 · ${if (secondaryStatus.available) "副屏就绪" else "点击即可处理"}"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = Color.White.copy(alpha = 0.82f),
                 )
             }
         }
@@ -170,7 +162,11 @@ fun ProactiveHubScreen(
             }
         } else {
             snapshot.pendingProposals.forEach { proposal ->
-                VelaCard {
+                var expanded by remember(proposal.id) { mutableStateOf(false) }
+                val hasDeadline = remember(proposal.id, proposal.title, proposal.summary) {
+                    ProactiveActions.calendarDraftFor(proposal) != null
+                }
+                VelaCard(onClick = { expanded = !expanded }) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -183,40 +179,27 @@ fun ProactiveHubScreen(
                             contentColor = colors.skyInfo,
                         )
                         Spacer(Modifier.weight(1f))
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = colors.surfaceElevated,
-                        ) {
-                            Text(
-                                text = proposal.level.badge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
+                        Text(
+                            text = formatShortTime(proposal.createdAt),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                        )
                     }
                     Text(
                         text = proposal.title,
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = proposal.summary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary,
-                    )
-                    if (proposal.relatedAttachmentHint.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.surfaceElevated,
-                        ) {
-                            Text(
-                                text = proposal.relatedAttachmentHint,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.textPrimary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
-                        }
+                    if (proposal.summary.isNotBlank()) {
+                        Text(
+                            text = proposal.summary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textSecondary,
+                            maxLines = if (expanded) 12 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -230,40 +213,48 @@ fun ProactiveHubScreen(
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.mintPulse,
                                 contentColor = colors.onMintPulse,
                             ),
                         ) {
                             Text(
-                                text = if (proposal.preferSecondaryDisplay && secondaryStatus.available) "副屏查看并整理" else "交由 Vela 处理",
+                                text = if (proposal.preferSecondaryDisplay && secondaryStatus.available) "副屏处理" else "去处理",
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        OutlinedButton(
-                            onClick = {
-                                when (val r = ProactiveActions.writeProposalToCalendar(context, proposal)) {
-                                    is ProposalCalendarResult.Ready -> when (val w = r.write) {
-                                        is CalendarWriteOutcome.Inserted -> {
-                                            Toast.makeText(context, "已写入系统日历", Toast.LENGTH_SHORT).show()
-                                            store.markProposalStatus(proposal.id, ProposalStatus.COMPLETED, "已写入系统日历")
+                        if (hasDeadline) {
+                            OutlinedButton(
+                                onClick = {
+                                    when (val r = ProactiveActions.writeProposalToCalendar(context, proposal)) {
+                                        is ProposalCalendarResult.Ready -> when (val w = r.write) {
+                                            is CalendarWriteOutcome.Inserted -> {
+                                                Toast.makeText(context, "已写入系统日历", Toast.LENGTH_SHORT).show()
+                                                store.markProposalStatus(proposal.id, ProposalStatus.COMPLETED, "已写入系统日历")
+                                            }
+                                            is CalendarWriteOutcome.NeedPermission -> runCatching { context.startActivity(w.fallbackIntent) }
+                                            is CalendarWriteOutcome.NoCalendar -> runCatching { context.startActivity(w.fallbackIntent) }
+                                            is CalendarWriteOutcome.Failed -> runCatching { context.startActivity(w.fallbackIntent) }
                                         }
-                                        is CalendarWriteOutcome.NeedPermission -> runCatching { context.startActivity(w.fallbackIntent) }
-                                        is CalendarWriteOutcome.NoCalendar -> runCatching { context.startActivity(w.fallbackIntent) }
-                                        is CalendarWriteOutcome.Failed -> runCatching { context.startActivity(w.fallbackIntent) }
+                                        ProposalCalendarResult.NoDeadline ->
+                                            Toast.makeText(context, "未识别到截止时间", Toast.LENGTH_SHORT).show()
                                     }
-                                    ProposalCalendarResult.NoDeadline ->
-                                        Toast.makeText(context, "这条建议里未识别到截止时间", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            shape = RoundedCornerShape(999.dp),
-                        ) {
-                            Text("加日历")
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Text("加日历", maxLines = 1, softWrap = false)
+                            }
                         }
                         TextButton(
                             onClick = { store.markProposalStatus(proposal.id, ProposalStatus.DISMISSED, "主人忽略此建议") },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         ) {
-                            Text("忽略", color = colors.textSecondary)
+                            Text("忽略", color = colors.textSecondary, maxLines = 1, softWrap = false)
                         }
                     }
                 }
