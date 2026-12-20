@@ -12,6 +12,8 @@ import com.dallovers.phoneagent.secondary.SecondaryPromptContext
 import com.dallovers.phoneagent.secondary.SecondaryShellCommandPolicy
 import com.dallovers.phoneagent.secondary.SecondaryStreamMode
 import com.dallovers.phoneagent.secondary.SecondaryStreamModeSelector
+import com.dallovers.phoneagent.secondary.SecondaryTouchGesture
+import com.dallovers.phoneagent.secondary.SecondaryTouchMapper
 import com.dallovers.phoneagent.secondary.SecondaryTransportKind
 import com.dallovers.phoneagent.secondary.VirtualDisplayProfile
 import org.junit.Assert.assertEquals
@@ -234,6 +236,26 @@ class SecondaryDisplayEngineTest {
             candidates = listOf(SecondaryDisplayCandidate(displayId = 3, name = "scrcpy", valid = true)),
         )
         assertEquals(SecondaryStreamMode.LIVE_POLLING, SecondaryStreamModeSelector.choose(scrcpyDisplay, shizukuConnected = true))
+    }
+
+    @Test
+    fun touchMapperAccountsForLetterboxingAndClassifiesTapLongPressSwipe() {
+        // 720x1280 display inside a 200x200 square viewport: content is 112.5x200 centered at x=43.75..156.25.
+        val center = SecondaryTouchMapper.mapPoint(100f, 100f, 200, 200, 720, 1280)!!
+        assertEquals(359.5f, center.first, 1.5f)
+        assertEquals(639.5f, center.second, 1.5f)
+
+        val tap = SecondaryTouchMapper.classifyGesture(100f, 100f, 104f, 103f, 90L, 200, 200, 720, 1280)
+        assertTrue(tap is SecondaryTouchGesture.Tap)
+
+        val longPress = SecondaryTouchMapper.classifyGesture(100f, 100f, 102f, 101f, 650L, 200, 200, 720, 1280)
+        assertTrue(longPress is SecondaryTouchGesture.LongPress)
+        assertEquals(650L, (longPress as SecondaryTouchGesture.LongPress).durationMs)
+
+        val swipe = SecondaryTouchMapper.classifyGesture(100f, 180f, 100f, 40f, 260L, 200, 200, 720, 1280)
+        assertTrue(swipe is SecondaryTouchGesture.Swipe)
+        val s = swipe as SecondaryTouchGesture.Swipe
+        assertTrue("Swipe up should move from lower Y to upper Y", s.startY > s.endY)
     }
 
     private fun assertThrowsIllegalArgument(block: () -> Unit) {

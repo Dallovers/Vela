@@ -38,6 +38,7 @@ import com.dallovers.phoneagent.secondary.SecondaryConflictGuard
 import com.dallovers.phoneagent.secondary.SecondaryCoordinateScaler
 import com.dallovers.phoneagent.secondary.SecondaryNavigationPlanner
 import com.dallovers.phoneagent.secondary.SecondaryPreviewOverlay
+import com.dallovers.phoneagent.secondary.SecondaryTouchGesture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -128,6 +129,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         writer.println("questionOverlayVisible=${questionOverlay.visible}")
         writer.println("secondaryPreviewVisible=${previewOverlay.visible}")
         writer.println("secondaryStreamMode=${previewOverlay.activeMode}")
+        writer.println("secondaryTakeover=${previewOverlay.takeoverActive}")
         writer.println("secondaryStatus=${secondaryEngine.currentStatus()}")
         writer.println("input=$lastInputDiagnostic")
         writer.println("observation=${screenReader.diagnostic}")
@@ -266,6 +268,40 @@ class PhoneAccessibilityService : AccessibilityService() {
         } finally {
             screenshotMutex.unlock()
         }
+    }
+
+    internal suspend fun dispatchUserSecondaryGesture(displayId: Int, gesture: SecondaryTouchGesture) {
+        check(displayId != Display.DEFAULT_DISPLAY) { "仅支持向副屏转发接管手势" }
+        check(!getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "手机已锁屏" }
+        check(isDisplayValid(displayId)) { "副屏已断开" }
+        val path = Path()
+        val durationMs = when (gesture) {
+            is SecondaryTouchGesture.Tap -> {
+                path.moveTo(gesture.x, gesture.y)
+                80L
+            }
+            is SecondaryTouchGesture.LongPress -> {
+                path.moveTo(gesture.x, gesture.y)
+                gesture.durationMs
+            }
+            is SecondaryTouchGesture.Swipe -> {
+                path.moveTo(gesture.startX, gesture.startY)
+                path.lineTo(gesture.endX, gesture.endY)
+                gesture.durationMs
+            }
+        }
+        val description = GestureDescription.Builder()
+            .setDisplayId(displayId)
+            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
+            .build()
+        dispatchGestureAwaited(description, isSecondary = true)
+    }
+
+    internal suspend fun dispatchUserSecondaryBack(displayId: Int) {
+        check(displayId != Display.DEFAULT_DISPLAY) { "仅支持副屏返回" }
+        check(!getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "手机已锁屏" }
+        check(isDisplayValid(displayId)) { "副屏已断开" }
+        performSecondaryBack(displayId, frame = null)
     }
 
     internal suspend fun runSecondaryCalculator(calculation: SecondaryCalculation, onStep: (Int, Int) -> Unit): Int =

@@ -258,3 +258,79 @@ object SecondaryStreamModeSelector {
         }
     }
 }
+
+/** Manual user gesture forwarded from the floating live-preview window onto the secondary display. */
+sealed interface SecondaryTouchGesture {
+    data class Tap(val x: Float, val y: Float) : SecondaryTouchGesture
+    data class LongPress(val x: Float, val y: Float, val durationMs: Long) : SecondaryTouchGesture
+    data class Swipe(
+        val startX: Float,
+        val startY: Float,
+        val endX: Float,
+        val endY: Float,
+        val durationMs: Long,
+    ) : SecondaryTouchGesture
+}
+
+/**
+ * Maps touch coordinates inside the floating preview viewport (with FIT_CENTER letterboxing)
+ * into exact pixel coordinates on the target virtual secondary display.
+ */
+object SecondaryTouchMapper {
+    fun mapPoint(
+        touchX: Float,
+        touchY: Float,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int,
+    ): Pair<Float, Float>? {
+        if (viewportWidth <= 1 || viewportHeight <= 1 || displayWidth <= 1 || displayHeight <= 1) return null
+        val scale = minOf(
+            viewportWidth.toFloat() / displayWidth.toFloat(),
+            viewportHeight.toFloat() / displayHeight.toFloat(),
+        )
+        val contentWidth = displayWidth * scale
+        val contentHeight = displayHeight * scale
+        val offsetX = (viewportWidth - contentWidth) / 2f
+        val offsetY = (viewportHeight - contentHeight) / 2f
+        val normX = ((touchX - offsetX) / contentWidth).coerceIn(0f, 1f)
+        val normY = ((touchY - offsetY) / contentHeight).coerceIn(0f, 1f)
+        return (normX * (displayWidth - 1)) to (normY * (displayHeight - 1))
+    }
+
+    fun classifyGesture(
+        downX: Float,
+        downY: Float,
+        upX: Float,
+        upY: Float,
+        durationMs: Long,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        displayWidth: Int,
+        displayHeight: Int,
+        touchSlopPx: Float = 16f,
+        longPressThresholdMs: Long = 450L,
+    ): SecondaryTouchGesture? {
+        val start = mapPoint(downX, downY, viewportWidth, viewportHeight, displayWidth, displayHeight) ?: return null
+        val end = mapPoint(upX, upY, viewportWidth, viewportHeight, displayWidth, displayHeight) ?: return null
+        val dx = upX - downX
+        val dy = upY - downY
+        val distanceSq = dx * dx + dy * dy
+        return if (distanceSq < touchSlopPx * touchSlopPx) {
+            if (durationMs >= longPressThresholdMs) {
+                SecondaryTouchGesture.LongPress(start.first, start.second, durationMs.coerceIn(500L, 1500L))
+            } else {
+                SecondaryTouchGesture.Tap(start.first, start.second)
+            }
+        } else {
+            SecondaryTouchGesture.Swipe(
+                startX = start.first,
+                startY = start.second,
+                endX = end.first,
+                endY = end.second,
+                durationMs = durationMs.coerceIn(140L, 900L),
+            )
+        }
+    }
+}

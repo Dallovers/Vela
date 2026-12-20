@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
@@ -35,6 +36,10 @@ import kotlinx.coroutines.launch
  *   TextureView's Surface directly to VirtualDisplay.setSurface() across AIDL for zero-copy 30-60 FPS live video.
  * - [SecondaryStreamMode.LIVE_POLLING]: For externally owned displays (e.g. USB scrcpy), runs a
  *   non-colliding ~1 FPS live frame polling loop that yields whenever AI step screenshots run.
+ *
+ * Manual Takeover Mode:
+ * - When enabled by the user, pauses any active AI run and forwards taps, long-presses, swipes,
+ *   and secondary-only Back directly onto the target secondary display without stealing main-screen focus.
  */
 internal class SecondaryPreviewOverlay(
     private val service: AccessibilityService,
@@ -49,14 +54,17 @@ internal class SecondaryPreviewOverlay(
     private var layoutParams: WindowManager.LayoutParams? = null
     private var titleView: TextView? = null
     private var modeBadgeView: TextView? = null
+    private var takeoverToggleView: TextView? = null
     private var sizeToggleView: TextView? = null
     private var statusView: TextView? = null
     private var viewportContainer: FrameLayout? = null
     private var textureView: TextureView? = null
     private var imageView: ImageView? = null
+    private var takeoverBarView: LinearLayout? = null
     private var stopButtonView: TextView? = null
 
     private var expandedSize = false
+    private var manualFeedback: String = ""
     private var pollingJob: Job? = null
     private var boundDisplayId: Int? = null
     private var boundSurface: Surface? = null
@@ -64,6 +72,8 @@ internal class SecondaryPreviewOverlay(
 
     val visible: Boolean get() = rootView != null
     var activeMode: SecondaryStreamMode = SecondaryStreamMode.IDLE
+        private set
+    var takeoverActive: Boolean = false
         private set
 
     fun render(snapshot: SecondaryEngineSnapshot) {
@@ -92,14 +102,28 @@ internal class SecondaryPreviewOverlay(
         layoutParams = null
         titleView = null
         modeBadgeView = null
+        takeoverToggleView = null
         sizeToggleView = null
         statusView = null
         viewportContainer = null
         textureView = null
         imageView = null
+        takeoverBarView = null
         stopButtonView = null
         activeMode = SecondaryStreamMode.IDLE
+        takeoverActive = false
+        manualFeedback = ""
         boundDisplayId = null
+    }
+
+    private fun toggleTakeover(enable: Boolean) {
+        takeoverActive = enable
+        manualFeedback = if (enable) "已接管 · 点/滑画面直接操控副屏" else ""
+        if (enable && engine.snapshot.value.runningTask) {
+            controller.stop("你已手动接管副屏操作")
+        }
+        updateTakeoverStyling()
+        updateViews(engine.snapshot.value)
     }
 
     private fun stopStreaming() {
@@ -154,7 +178,6 @@ internal class SecondaryPreviewOverlay(
                 activeMode = SecondaryStreamMode.HARDWARE_SURFACE
                 modeBadgeView?.text = "LIVE · 硬件直播"
             } else if (visible && boundDisplayId == displayId) {
-                // Gracefully degrade to continuous polling if OEM rejects live surface swap.
                 runCatching { surface.release() }
                 boundSurface = null
                 activeMode = SecondaryStreamMode.LIVE_POLLING
@@ -170,15 +193,29 @@ internal class SecondaryPreviewOverlay(
         pollingJob?.cancel()
         pollingJob = scope.launch {
             while (isActive && visible && boundDisplayId == displayId && activeMode == SecondaryStreamMode.LIVE_POLLING) {
-                val frame = phoneService?.tryCapturePreviewBitmap(displayId)
-                if (frame != null) {
-                    try {
-                        engine.updatePreviewFrameOnly(displayId, frame)
-                    } finally {
-                        frame.recycle()
-                    }
-                }
+                refreshFrameOnce(displayId)
                 delay(POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    private suspend fun refreshFrameOnce(displayId: Int) {
+        val frame = phoneService?.tryCapturePreviewBitmap(displayId)
+        if (frame != null) {
+            try {
+                engine.updatePreviewFrameOnly(displayId, frame)
+            } finally {
+                frame.recycle()
+            }
+        }
+    }
+
+    private fun scheduleQuickRefresh(displayId: Int) {
+        if (activeMode != SecondaryStreamMode.LIVE_POLLING) return
+        scope.launch {
+            delay(320L)
+            if (visible && boundDisplayId == displayId) {
+                refreshFrameOnce(displayId)
             }
         }
     }
@@ -191,11 +228,6 @@ internal class SecondaryPreviewOverlay(
         val card = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(240, 15, 23, 34))
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.argb(175, 48, 213, 168))
-            }
             elevation = dp(10).toFloat()
         }
 
@@ -209,11 +241,17 @@ internal class SecondaryPreviewOverlay(
             maxLines = 1
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val takeoverBtn = TextView(service).apply {
+            text = "接管"
+            textSize = 10.5f
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setOnClickListener { toggleTakeover(!takeoverActive) }
+        }
         val sizeBtn = TextView(service).apply {
             text = "放大"
-            textSize = 11f
+            textSize = 10.5f
             setTextColor(Color.rgb(190, 212, 230))
-            setPadding(dp(6), dp(2), dp(6), dp(2))
+            setPadding(dp(5), dp(2), dp(5), dp(2))
             setOnClickListener {
                 expandedSize = !expandedSize
                 applyViewportDimensions()
@@ -221,12 +259,13 @@ internal class SecondaryPreviewOverlay(
         }
         val close = TextView(service).apply {
             text = "收起"
-            textSize = 11f
+            textSize = 10.5f
             setTextColor(Color.rgb(225, 233, 242))
             setPadding(dp(4), dp(2), dp(2), dp(2))
             setOnClickListener { engine.setMiniPreviewVisible(false) }
         }
         header.addView(title)
+        header.addView(takeoverBtn)
         header.addView(sizeBtn)
         header.addView(close)
         card.addView(header)
@@ -246,6 +285,59 @@ internal class SecondaryPreviewOverlay(
             layoutParams = LinearLayout.LayoutParams(dp(COMPACT_WIDTH_DP), dp(COMPACT_HEIGHT_DP)).apply {
                 topMargin = dp(6)
                 bottomMargin = dp(6)
+            }
+        }
+
+        // Manual touch forwarding inside viewport when takeover mode is active.
+        var downX = 0f
+        var downY = 0f
+        var downAt = 0L
+        viewport.setOnTouchListener { view, event ->
+            if (!takeoverActive) return@setOnTouchListener false
+            val targetId = boundDisplayId ?: return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    downAt = SystemClock.uptimeMillis()
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val elapsed = (SystemClock.uptimeMillis() - downAt).coerceAtLeast(40L)
+                    val displayStatus = engine.snapshot.value.displayStatus
+                    val dispW = displayStatus.width.takeIf { it > 0 } ?: 720
+                    val dispH = displayStatus.height.takeIf { it > 0 } ?: 1280
+                    val gesture = SecondaryTouchMapper.classifyGesture(
+                        downX = downX,
+                        downY = downY,
+                        upX = event.x,
+                        upY = event.y,
+                        durationMs = elapsed,
+                        viewportWidth = view.width,
+                        viewportHeight = view.height,
+                        displayWidth = dispW,
+                        displayHeight = dispH,
+                    )
+                    if (gesture != null) {
+                        scope.launch {
+                            val result = runCatching { phoneService?.dispatchUserSecondaryGesture(targetId, gesture) }
+                            manualFeedback = if (result.isSuccess) {
+                                when (gesture) {
+                                    is SecondaryTouchGesture.Tap -> "已点副屏 (${gesture.x.toInt()},${gesture.y.toInt()})"
+                                    is SecondaryTouchGesture.LongPress -> "已长按副屏 (${gesture.x.toInt()},${gesture.y.toInt()})"
+                                    is SecondaryTouchGesture.Swipe -> "已滑动副屏"
+                                }
+                            } else {
+                                "手势未执行：${result.exceptionOrNull()?.message.orEmpty()}"
+                            }
+                            updateViews(engine.snapshot.value)
+                            scheduleQuickRefresh(targetId)
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_CANCEL -> true
+                else -> false
             }
         }
 
@@ -292,6 +384,56 @@ internal class SecondaryPreviewOverlay(
             layoutParams = LinearLayout.LayoutParams(dp(COMPACT_WIDTH_DP), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         card.addView(status)
+
+        // Manual takeover action bar: Secondary Back + Hand back to AI
+        val takeoverBar = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(COMPACT_WIDTH_DP), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+            }
+        }
+        val backBtn = TextView(service).apply {
+            text = "副屏返回"
+            textSize = 10.5f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(44, 72, 102))
+                cornerRadius = dp(999).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(4)
+            }
+            setOnClickListener {
+                val targetId = boundDisplayId ?: return@setOnClickListener
+                scope.launch {
+                    val ok = runCatching { phoneService?.dispatchUserSecondaryBack(targetId) }.isSuccess
+                    manualFeedback = if (ok) "已向副屏 #$targetId 返回" else "副屏返回未执行"
+                    updateViews(engine.snapshot.value)
+                    scheduleQuickRefresh(targetId)
+                }
+            }
+        }
+        val doneBtn = TextView(service).apply {
+            text = "完成接管"
+            textSize = 10.5f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(12, 30, 24))
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(66, 214, 164))
+                cornerRadius = dp(999).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(4)
+            }
+            setOnClickListener { toggleTakeover(false) }
+        }
+        takeoverBar.addView(backBtn)
+        takeoverBar.addView(doneBtn)
+        card.addView(takeoverBar)
 
         val stop = TextView(service).apply {
             text = "暂停副屏任务"
@@ -354,16 +496,39 @@ internal class SecondaryPreviewOverlay(
             layoutParams = params
             titleView = title
             modeBadgeView = modeBadge
+            takeoverToggleView = takeoverBtn
             sizeToggleView = sizeBtn
             statusView = status
             viewportContainer = viewport
             textureView = tv
             imageView = iv
+            takeoverBarView = takeoverBar
             stopButtonView = stop
+            updateTakeoverStyling()
             val initialMode = SecondaryStreamModeSelector.choose(snapshot.displayStatus, snapshot.shizuku.isConnected)
             switchStreamMode(snapshot, displayId, initialMode)
             updateViews(snapshot)
         }
+    }
+
+    private fun updateTakeoverStyling() {
+        val density = service.resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        rootView?.background = GradientDrawable().apply {
+            setColor(Color.argb(242, 15, 23, 34))
+            cornerRadius = dp(16).toFloat()
+            val strokeColor = if (takeoverActive) Color.argb(230, 245, 166, 35) else Color.argb(175, 48, 213, 168)
+            setStroke(dp(if (takeoverActive) 2 else 1), strokeColor)
+        }
+        takeoverToggleView?.apply {
+            text = if (takeoverActive) "接管中" else "接管"
+            setTextColor(if (takeoverActive) Color.rgb(25, 18, 8) else Color.rgb(255, 206, 130))
+            background = GradientDrawable().apply {
+                setColor(if (takeoverActive) Color.rgb(245, 166, 35) else Color.argb(70, 245, 166, 35))
+                cornerRadius = dp(999).toFloat()
+            }
+        }
+        takeoverBarView?.visibility = if (takeoverActive) View.VISIBLE else View.GONE
     }
 
     private fun applyViewportDimensions() {
@@ -376,6 +541,9 @@ internal class SecondaryPreviewOverlay(
             height = h
         }
         statusView?.layoutParams = (statusView?.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            width = w
+        }
+        takeoverBarView?.layoutParams = (takeoverBarView?.layoutParams as? LinearLayout.LayoutParams)?.apply {
             width = w
         }
         stopButtonView?.layoutParams = (stopButtonView?.layoutParams as? LinearLayout.LayoutParams)?.apply {
@@ -391,9 +559,18 @@ internal class SecondaryPreviewOverlay(
 
     private fun updateViews(snapshot: SecondaryEngineSnapshot) {
         val displayId = snapshot.displayStatus.displayId
-        titleView?.text = if (snapshot.runningTask) "● 副屏 #$displayId 执行中" else "● 副屏 #$displayId LIVE"
-        modeBadgeView?.text = activeMode.badge
+        titleView?.text = when {
+            takeoverActive -> "● 副屏 #$displayId 手动接管"
+            snapshot.runningTask -> "● 副屏 #$displayId 执行中"
+            else -> "● 副屏 #$displayId LIVE"
+        }
+        modeBadgeView?.text = if (takeoverActive) {
+            "${activeMode.badge} · 点/滑画面控副屏"
+        } else {
+            activeMode.badge
+        }
         statusView?.text = when {
+            takeoverActive && manualFeedback.isNotBlank() -> manualFeedback
             snapshot.stepSummary.isNotBlank() -> snapshot.stepSummary
             snapshot.activePackage.isNotBlank() -> "前台：${snapshot.activePackage}"
             else -> "${snapshot.displayStatus.transport} ${snapshot.displayStatus.resolutionSummary}".trim()
@@ -404,7 +581,7 @@ internal class SecondaryPreviewOverlay(
                 imageView?.setImageBitmap(bitmap)
             }
         }
-        stopButtonView?.visibility = if (snapshot.runningTask) View.VISIBLE else View.GONE
+        stopButtonView?.visibility = if (snapshot.runningTask && !takeoverActive) View.VISIBLE else View.GONE
     }
 
     fun destroy() {
@@ -414,9 +591,9 @@ internal class SecondaryPreviewOverlay(
 
     private companion object {
         const val POLL_INTERVAL_MS = 1100L
-        const val COMPACT_WIDTH_DP = 144
-        const val COMPACT_HEIGHT_DP = 256
-        const val EXPANDED_WIDTH_DP = 210
-        const val EXPANDED_HEIGHT_DP = 374
+        const val COMPACT_WIDTH_DP = 152
+        const val COMPACT_HEIGHT_DP = 270
+        const val EXPANDED_WIDTH_DP = 216
+        const val EXPANDED_HEIGHT_DP = 384
     }
 }
