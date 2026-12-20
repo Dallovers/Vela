@@ -236,6 +236,29 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
         return ok
     }
 
+    private var reclaimJob: Job? = null
+
+    /**
+     * Reclaims an orphaned VelaVirtualDisplay left behind by a previous shell service process
+     * (e.g. after app update/restart) so 60 FPS hardware Surface streaming attaches cleanly.
+     * Runs on engine scope so temporary display removal during handover never cancels recreation.
+     */
+    fun requestReclaimOrphanedWirelessDisplay(orphanDisplayId: Int): Boolean {
+        if (reclaimJob?.isActive == true) return true
+        idleDestroyJob?.cancel()
+        reclaimJob = scope.launch {
+            val wasPreviewVisible = _snapshot.value.miniPreviewVisible
+            _snapshot.update { it.copy(notice = "检测到旧版残留副屏 #$orphanDisplayId，正在自动重连 60fps 硬件通道…") }
+            shizukuBridge.destroyVirtualDisplay(orphanDisplayId)
+            delay(280)
+            val created = createWirelessDisplay()
+            if (created.isSuccess && wasPreviewVisible) {
+                setMiniPreviewVisible(true)
+            }
+        }
+        return true
+    }
+
     /**
      * Ensures a valid secondary display is ready before running a secondary task.
      * Automatically provisions a Vela virtual display via Shizuku if Shizuku is granted.
@@ -318,6 +341,25 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     fun getPreferredOverlayWidthDp(): Int =
         SecondaryResizeCalculator.clampWidthDp(prefs.getInt(KEY_OVERLAY_WIDTH_DP, SecondaryResizeCalculator.COMPACT_WIDTH_DP))
 
+    fun getPreferredOverlaySizeDp(displayWidth: Int, displayHeight: Int): Pair<Int, Int> {
+        val savedW = prefs.getInt(KEY_OVERLAY_WIDTH_DP, -1)
+        val savedH = prefs.getInt(KEY_OVERLAY_HEIGHT_DP, -1)
+        return if (savedW > 0 && savedH > 0) {
+            SecondaryResizeCalculator.clampSizeDp(savedW, savedH)
+        } else {
+            val baseW = if (savedW > 0) savedW else SecondaryResizeCalculator.COMPACT_WIDTH_DP
+            SecondaryResizeCalculator.computeViewportSizeDp(baseW, displayWidth, displayHeight)
+        }
+    }
+
+    fun savePreferredOverlaySizeDp(widthDp: Int, heightDp: Int) {
+        val (clampedW, clampedH) = SecondaryResizeCalculator.clampSizeDp(widthDp, heightDp)
+        prefs.edit()
+            .putInt(KEY_OVERLAY_WIDTH_DP, clampedW)
+            .putInt(KEY_OVERLAY_HEIGHT_DP, clampedH)
+            .apply()
+    }
+
     fun savePreferredOverlayWidthDp(widthDp: Int) {
         prefs.edit().putInt(KEY_OVERLAY_WIDTH_DP, SecondaryResizeCalculator.clampWidthDp(widthDp)).apply()
     }
@@ -349,6 +391,7 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
         private const val KEY_PROFILE_ID = "profile_id"
         private const val KEY_AUTO_DESTROY_IDLE = "auto_destroy_idle"
         private const val KEY_OVERLAY_WIDTH_DP = "overlay_width_dp"
+        private const val KEY_OVERLAY_HEIGHT_DP = "overlay_height_dp"
         private const val IDLE_AUTO_DESTROY_MS = 90_000L
     }
 }

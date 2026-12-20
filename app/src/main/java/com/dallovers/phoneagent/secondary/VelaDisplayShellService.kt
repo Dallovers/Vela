@@ -7,9 +7,11 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.util.Log
 import android.view.Display
 import android.view.Surface
+import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
@@ -55,6 +57,7 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
             }
 
             releaseVirtualDisplayLocked()
+            reapStaleSiblingProcessesLocked()
 
             // Strategy 1: Native trusted VirtualDisplay (zero overlay window on main screen).
             val dm = resolveDisplayManager()
@@ -97,6 +100,9 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
             if (managedOverlayDisplayId != null && (displayId <= 0 || managedOverlayDisplayId == displayId)) {
                 runAllowlistedCommand(SecondaryShellCommandPolicy.buildOverlayDestroyCommand())
                 managedOverlayDisplayId = null
+                destroyed = true
+            }
+            if (reapStaleSiblingProcessesLocked()) {
                 destroyed = true
             }
             return destroyed
@@ -239,6 +245,33 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
         imageReader = null
         runCatching { readerThread?.quitSafely() }
         readerThread = null
+    }
+
+    /**
+     * Cleans up any stale previous `:vela_display_shell` sibling process (same shell uid=2000)
+     * that may still hold an orphaned VelaVirtualDisplay after an app reinstall or restart.
+     */
+    private fun reapStaleSiblingProcessesLocked(): Boolean {
+        val myPid = Process.myPid()
+        var reaped = false
+        runCatching {
+            File("/proc").listFiles()?.forEach { entry ->
+                val pid = entry.name.toIntOrNull() ?: return@forEach
+                if (pid == myPid) return@forEach
+                val cmdline = runCatching {
+                    File(entry, "cmdline").readText().replace('\u0000', ' ').trim()
+                }.getOrDefault("")
+                if (cmdline.endsWith(":vela_display_shell")) {
+                    Log.i("VelaDisplayShell", "Reaping stale sibling shell process pid=$pid ($cmdline)")
+                    Process.killProcess(pid)
+                    reaped = true
+                }
+            }
+        }
+        if (reaped) {
+            runCatching { Thread.sleep(180) }
+        }
+        return reaped
     }
 
     private fun resolveDisplayManager(): DisplayManager? {

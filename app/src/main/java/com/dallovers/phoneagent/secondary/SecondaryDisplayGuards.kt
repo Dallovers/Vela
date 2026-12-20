@@ -263,14 +263,18 @@ object SecondaryStreamModeSelector {
     }
 }
 
-/** Pure aspect-ratio-preserving free-resize math for the floating secondary live window. */
+/** Pure free-resize math for the floating secondary live window (supports both proportional snap and independent W×H drag). */
 object SecondaryResizeCalculator {
-    const val MIN_WIDTH_DP = 140
-    const val MAX_WIDTH_DP = 300
-    const val COMPACT_WIDTH_DP = 168
-    const val EXPANDED_WIDTH_DP = 232
+    const val MIN_WIDTH_DP = 156
+    const val MAX_WIDTH_DP = 320
+    const val MIN_HEIGHT_DP = 160
+    const val MAX_HEIGHT_DP = 520
+    const val COMPACT_WIDTH_DP = 176
+    const val EXPANDED_WIDTH_DP = 240
 
     fun clampWidthDp(widthDp: Int): Int = widthDp.coerceIn(MIN_WIDTH_DP, MAX_WIDTH_DP)
+    fun clampHeightDp(heightDp: Int): Int = heightDp.coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP)
+    fun clampSizeDp(widthDp: Int, heightDp: Int): Pair<Int, Int> = clampWidthDp(widthDp) to clampHeightDp(heightDp)
 
     fun computeViewportSizeDp(
         widthDp: Int,
@@ -283,10 +287,30 @@ object SecondaryResizeCalculator {
         } else {
             16f / 9f
         }
-        val heightDp = (clampedW * aspect).toInt().coerceIn(210, 480)
+        val heightDp = (clampedW * aspect).toInt().coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP)
         return clampedW to heightDp
     }
 
+    /**
+     * Independent (non-proportional) free resizing from either bottom corner.
+     * Dragging horizontally adjusts width only; dragging vertically adjusts height only.
+     */
+    fun applyFreeCornerDrag(
+        startWidthDp: Int,
+        startHeightDp: Int,
+        deltaXPx: Float,
+        deltaYPx: Float,
+        density: Float,
+        fromLeftCorner: Boolean = false,
+    ): Pair<Int, Int> {
+        val safeDensity = density.coerceAtLeast(1f)
+        val signedDeltaX = if (fromLeftCorner) -deltaXPx else deltaXPx
+        val nextW = clampWidthDp((startWidthDp + signedDeltaX / safeDensity).toInt())
+        val nextH = clampHeightDp((startHeightDp + deltaYPx / safeDensity).toInt())
+        return nextW to nextH
+    }
+
+    /** Proportional helper retained for backward-compatible snap/tests. */
     fun applyCornerDrag(
         startWidthDp: Int,
         deltaXPx: Float,
@@ -294,6 +318,7 @@ object SecondaryResizeCalculator {
         density: Float,
         displayWidth: Int,
         displayHeight: Int,
+        fromLeftCorner: Boolean = false,
     ): Pair<Int, Int> {
         val safeDensity = density.coerceAtLeast(1f)
         val aspect = if (displayWidth > 0 && displayHeight > 0) {
@@ -301,7 +326,8 @@ object SecondaryResizeCalculator {
         } else {
             16f / 9f
         }
-        val deltaWFromX = deltaXPx / safeDensity
+        val signedDeltaX = if (fromLeftCorner) -deltaXPx else deltaXPx
+        val deltaWFromX = signedDeltaX / safeDensity
         val deltaWFromY = (deltaYPx / safeDensity) / aspect
         val combinedDelta = deltaWFromX * 0.65f + deltaWFromY * 0.35f
         return computeViewportSizeDp((startWidthDp + combinedDelta).toInt(), displayWidth, displayHeight)
@@ -333,8 +359,14 @@ object SecondaryTouchMapper {
         viewportHeight: Int,
         displayWidth: Int,
         displayHeight: Int,
+        fillViewport: Boolean = false,
     ): Pair<Float, Float>? {
         if (viewportWidth <= 1 || viewportHeight <= 1 || displayWidth <= 1 || displayHeight <= 1) return null
+        if (fillViewport) {
+            val normX = (touchX / viewportWidth.toFloat()).coerceIn(0f, 1f)
+            val normY = (touchY / viewportHeight.toFloat()).coerceIn(0f, 1f)
+            return (normX * (displayWidth - 1)) to (normY * (displayHeight - 1))
+        }
         val scale = minOf(
             viewportWidth.toFloat() / displayWidth.toFloat(),
             viewportHeight.toFloat() / displayHeight.toFloat(),
@@ -360,9 +392,10 @@ object SecondaryTouchMapper {
         displayHeight: Int,
         touchSlopPx: Float = 16f,
         longPressThresholdMs: Long = 450L,
+        fillViewport: Boolean = false,
     ): SecondaryTouchGesture? {
-        val start = mapPoint(downX, downY, viewportWidth, viewportHeight, displayWidth, displayHeight) ?: return null
-        val end = mapPoint(upX, upY, viewportWidth, viewportHeight, displayWidth, displayHeight) ?: return null
+        val start = mapPoint(downX, downY, viewportWidth, viewportHeight, displayWidth, displayHeight, fillViewport) ?: return null
+        val end = mapPoint(upX, upY, viewportWidth, viewportHeight, displayWidth, displayHeight, fillViewport) ?: return null
         val dx = upX - downX
         val dy = upY - downY
         val distanceSq = dx * dx + dy * dy

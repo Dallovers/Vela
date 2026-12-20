@@ -249,18 +249,57 @@ class SecondaryDisplayEngineTest {
 
         val (maxW, maxH) = SecondaryResizeCalculator.computeViewportSizeDp(500, 720, 1280)
         assertEquals(SecondaryResizeCalculator.MAX_WIDTH_DP, maxW)
-        assertTrue(maxH <= 480)
+        assertTrue(maxH <= SecondaryResizeCalculator.MAX_HEIGHT_DP)
 
         val (grownW, grownH) = SecondaryResizeCalculator.applyCornerDrag(
-            startWidthDp = 168,
+            startWidthDp = 176,
             deltaXPx = 140f,
             deltaYPx = 200f,
             density = 3.5f,
             displayWidth = 720,
             displayHeight = 1280,
+            fromLeftCorner = false,
         )
-        assertTrue("Dragging outward should grow width ($grownW > 168)", grownW > 168)
-        assertTrue("Height should scale proportionally ($grownH > 298)", grownH > 298)
+        assertTrue("Dragging bottom-right outward should grow width ($grownW > 176)", grownW > 176)
+        assertTrue("Height should scale proportionally ($grownH > 312)", grownH > 312)
+
+        val (leftGrownW, _) = SecondaryResizeCalculator.applyCornerDrag(
+            startWidthDp = 176,
+            deltaXPx = -160f,
+            deltaYPx = 120f,
+            density = 3.5f,
+            displayWidth = 720,
+            displayHeight = 1280,
+            fromLeftCorner = true,
+        )
+        assertTrue("Dragging bottom-left leftward should grow width ($leftGrownW > 176)", leftGrownW > 176)
+
+        // Independent (non-proportional) free resizing: dragging horizontally changes width only; vertically changes height only.
+        val (wideW, sameH) = SecondaryResizeCalculator.applyFreeCornerDrag(
+            startWidthDp = 180,
+            startHeightDp = 280,
+            deltaXPx = -210f,
+            deltaYPx = 0f,
+            density = 3.5f,
+            fromLeftCorner = true,
+        )
+        assertEquals(240, wideW)
+        assertEquals(280, sameH)
+
+        val (sameW, shortH) = SecondaryResizeCalculator.applyFreeCornerDrag(
+            startWidthDp = 240,
+            startHeightDp = 280,
+            deltaXPx = 0f,
+            deltaYPx = -210f,
+            density = 3.5f,
+            fromLeftCorner = true,
+        )
+        assertEquals(240, sameW)
+        assertEquals(220, shortH)
+
+        val directPoint = SecondaryTouchMapper.mapPoint(100f, 50f, 200, 100, 720, 1280, fillViewport = true)!!
+        assertEquals(359.5f, directPoint.first, 1.5f)
+        assertEquals(639.5f, directPoint.second, 1.5f)
     }
 
     @Test

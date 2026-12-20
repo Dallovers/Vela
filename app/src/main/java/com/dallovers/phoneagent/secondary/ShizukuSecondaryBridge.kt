@@ -242,7 +242,7 @@ class ShizukuSecondaryBridge(
     }
 
     suspend fun destroyVirtualDisplay(displayId: Int = -1): Boolean = withContext(Dispatchers.IO) {
-        val service = remote ?: return@withContext false
+        val service = ensureConnected() ?: return@withContext false
         val ok = runCatching { service.destroyVirtualDisplay(displayId) }.getOrDefault(false)
         refreshStatus()
         onStateChanged()

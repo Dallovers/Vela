@@ -64,7 +64,9 @@ internal class SecondaryPreviewOverlay(
     private var headerView: LinearLayout? = null
     private var statusPillView: TextView? = null
     private var sizeIconView: ImageView? = null
-    private var resizeGripView: View? = null
+    private var resizeFooterView: LinearLayout? = null
+    private var leftGripView: View? = null
+    private var rightGripView: View? = null
     private var captionView: TextView? = null
     private var viewportContainer: FrameLayout? = null
     private var textureView: TextureView? = null
@@ -75,6 +77,7 @@ internal class SecondaryPreviewOverlay(
     private var takeoverDockView: LinearLayout? = null
 
     private var currentWidthDp: Int = SecondaryResizeCalculator.COMPACT_WIDTH_DP
+    private var currentHeightDp: Int = 312
     private var manualFeedback: String = ""
     private var pollingJob: Job? = null
     private var rippleJob: Job? = null
@@ -82,6 +85,8 @@ internal class SecondaryPreviewOverlay(
     private var boundDisplayId: Int? = null
     private var boundSurface: Surface? = null
     private var hardwareSurfaceAttached = false
+    private var hardwareFallbackDisplayId: Int? = null
+    private var reclaimedOrphanDisplayId: Int? = null
 
     val visible: Boolean get() = rootFrame != null
     var activeMode: SecondaryStreamMode = SecondaryStreamMode.IDLE
@@ -97,14 +102,27 @@ internal class SecondaryPreviewOverlay(
         }
         val displayId = snapshot.displayStatus.displayId!!
         if (rootFrame == null) {
-            currentWidthDp = engine.getPreferredOverlayWidthDp()
+            val (savedW, savedH) = engine.getPreferredOverlaySizeDp(
+                snapshot.displayStatus.width,
+                snapshot.displayStatus.height,
+            )
+            currentWidthDp = savedW
+            currentHeightDp = savedH
             attach(snapshot, displayId)
         }
-        val desiredMode = SecondaryStreamModeSelector.choose(
+        if (boundDisplayId != displayId) {
+            hardwareFallbackDisplayId = null
+        }
+        val rawDesiredMode = SecondaryStreamModeSelector.choose(
             status = snapshot.displayStatus,
             shizukuConnected = snapshot.shizuku.isConnected,
             shizukuGranted = snapshot.shizuku.isGranted,
         )
+        val desiredMode = if (rawDesiredMode == SecondaryStreamMode.HARDWARE_SURFACE && hardwareFallbackDisplayId == displayId) {
+            SecondaryStreamMode.LIVE_POLLING
+        } else {
+            rawDesiredMode
+        }
         if (boundDisplayId != displayId || activeMode != desiredMode) {
             switchStreamMode(snapshot, displayId, desiredMode)
         }
@@ -124,7 +142,9 @@ internal class SecondaryPreviewOverlay(
         headerView = null
         statusPillView = null
         sizeIconView = null
-        resizeGripView = null
+        resizeFooterView = null
+        leftGripView = null
+        rightGripView = null
         captionView = null
         viewportContainer = null
         textureView = null
@@ -137,6 +157,8 @@ internal class SecondaryPreviewOverlay(
         takeoverActive = false
         manualFeedback = ""
         boundDisplayId = null
+        hardwareFallbackDisplayId = null
+        reclaimedOrphanDisplayId = null
     }
 
     private fun toggleTakeover(enable: Boolean) {
@@ -209,6 +231,7 @@ internal class SecondaryPreviewOverlay(
                 return@launch
             }
             if (ok) {
+                hardwareFallbackDisplayId = null
                 hardwareSurfaceAttached = true
                 activeMode = SecondaryStreamMode.HARDWARE_SURFACE
                 textureView?.visibility = View.VISIBLE
@@ -217,6 +240,19 @@ internal class SecondaryPreviewOverlay(
             } else {
                 runCatching { surface.release() }
                 boundSurface = null
+                val latest = engine.snapshot.value
+                val isOrphanManagedDisplay = status.managedByVela &&
+                    latest.shizuku.isGranted &&
+                    latest.shizuku.managedDisplayId != displayId &&
+                    reclaimedOrphanDisplayId != displayId
+                if (isOrphanManagedDisplay) {
+                    reclaimedOrphanDisplayId = displayId
+                    hardwareFallbackDisplayId = displayId
+                    captionView?.text = "正在重连 60fps 无线副屏通道…"
+                    engine.requestReclaimOrphanedWirelessDisplay(displayId)
+                    return@launch
+                }
+                hardwareFallbackDisplayId = displayId
                 activeMode = SecondaryStreamMode.LIVE_POLLING
                 textureView?.visibility = View.GONE
                 imageView?.visibility = View.VISIBLE
@@ -280,23 +316,20 @@ internal class SecondaryPreviewOverlay(
         val density = service.resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
 
-        val initialSizeDp = SecondaryResizeCalculator.computeViewportSizeDp(
-            widthDp = currentWidthDp,
-            displayWidth = snapshot.displayStatus.width,
-            displayHeight = snapshot.displayStatus.height,
-        )
-        val initialW = dp(initialSizeDp.first)
-        val initialH = dp(initialSizeDp.second)
+        val (initialWidthDp, initialHeightDp) = SecondaryResizeCalculator.clampSizeDp(currentWidthDp, currentHeightDp)
+        currentWidthDp = initialWidthDp
+        currentHeightDp = initialHeightDp
+        val initialW = dp(initialWidthDp)
+        val initialH = dp(initialHeightDp)
 
         val outerFrame = FrameLayout(service).apply {
             clipChildren = false
             clipToPadding = false
-            setPadding(0, 0, dp(6), dp(6))
         }
 
         val card = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setPadding(dp(10), dp(10), dp(10), dp(6))
             elevation = dp(12).toFloat()
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -304,7 +337,7 @@ internal class SecondaryPreviewOverlay(
             )
         }
 
-        // Roomy top header bar: left status pill + flexible drag handle + two 34dp custom vector icon buttons
+        // Roomy top header bar: flexible weighted status pill + two ALWAYS-VISIBLE 32dp custom vector icon buttons
         val header = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -312,31 +345,29 @@ internal class SecondaryPreviewOverlay(
         }
 
         val statusPill = TextView(service).apply {
-            textSize = 11.5f
+            textSize = 11f
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
-
-        val dragSpacer = View(service).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
         }
 
         fun vectorCircleButton(drawable: Drawable, description: String, onClick: () -> Unit): ImageView =
             ImageView(service).apply {
                 contentDescription = description
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setPadding(dp(7), dp(7), dp(7), dp(7))
+                setPadding(dp(6), dp(6), dp(6), dp(6))
                 setImageDrawable(drawable)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(Color.rgb(30, 48, 68))
                     setStroke(dp(1), Color.argb(105, 130, 165, 196))
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
                 setOnClickListener { onClick() }
             }
 
@@ -351,9 +382,11 @@ internal class SecondaryPreviewOverlay(
             } else {
                 SecondaryResizeCalculator.EXPANDED_WIDTH_DP
             }
-            applyWidthDp(nextWidth, persist = true)
+            val status = engine.snapshot.value.displayStatus
+            val (snapW, snapH) = SecondaryResizeCalculator.computeViewportSizeDp(nextWidth, status.width, status.height)
+            applySizeDp(snapW, snapH, persist = true)
         }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6)
         }
 
         val closeBtn = vectorCircleButton(
@@ -364,7 +397,6 @@ internal class SecondaryPreviewOverlay(
         }
 
         header.addView(statusPill)
-        header.addView(dragSpacer)
         header.addView(sizeBtn)
         header.addView(closeBtn)
         card.addView(header)
@@ -415,6 +447,7 @@ internal class SecondaryPreviewOverlay(
                         viewportHeight = view.height,
                         displayWidth = dispW,
                         displayHeight = dispH,
+                        fillViewport = true,
                     )
                     if (gesture != null) {
                         scope.launch {
@@ -472,7 +505,7 @@ internal class SecondaryPreviewOverlay(
             }
         }
         val iv = ImageView(service).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            scaleType = ImageView.ScaleType.FIT_XY
             visibility = View.VISIBLE
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         }
@@ -599,15 +632,36 @@ internal class SecondaryPreviewOverlay(
         takeoverDock.addView(cancelTakeoverBtn)
         card.addView(takeoverDock)
 
-        outerFrame.addView(card)
-
-        // Glowing bottom-right corner drag-to-resize grip (34dp touch target)
-        val resizeGrip = View(service).apply {
-            contentDescription = "拖动右下角自由调节副屏窗口大小"
-            background = CornerResizeGripDrawable(Color.rgb(46, 229, 165))
-            layoutParams = FrameLayout.LayoutParams(dp(30), dp(30), Gravity.BOTTOM or Gravity.END)
+        // Dedicated bottom resize bar (zero touch collision with action pills; works on both left & right screen edges!)
+        val resizeFooter = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(initialW, dp(26)).apply {
+                topMargin = dp(4)
+            }
         }
-        outerFrame.addView(resizeGrip)
+        val leftGrip = View(service).apply {
+            contentDescription = "拖动左下角自由调节大小"
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(26))
+        }
+        val resizeHint = TextView(service).apply {
+            text = "拖两角调大小"
+            textSize = 9.5f
+            setTextColor(Color.argb(150, 162, 184, 206))
+            gravity = Gravity.CENTER
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val rightGrip = View(service).apply {
+            contentDescription = "拖动右下角自由调节大小"
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(26))
+        }
+        resizeFooter.addView(leftGrip)
+        resizeFooter.addView(resizeHint)
+        resizeFooter.addView(rightGrip)
+        card.addView(resizeFooter)
+
+        outerFrame.addView(card)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -621,7 +675,7 @@ internal class SecondaryPreviewOverlay(
             y = dp(116)
         }
 
-        // Move window via header status pill / spacer
+        // Move window via header status pill or bottom center hint
         var moveDownX = 0f
         var moveDownY = 0f
         var moveStartX = 0
@@ -645,46 +699,56 @@ internal class SecondaryPreviewOverlay(
             }
         }
         statusPill.setOnTouchListener(dragMoveListener)
-        dragSpacer.setOnTouchListener(dragMoveListener)
+        resizeHint.setOnTouchListener(dragMoveListener)
 
-        // Free aspect-ratio-locked resize via bottom-right corner grip
-        var resizeDownX = 0f
-        var resizeDownY = 0f
-        var resizeStartWidthDp = currentWidthDp
-        var resizeStartParamsX = 0
-        resizeGrip.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    resizeDownX = event.rawX
-                    resizeDownY = event.rawY
-                    resizeStartWidthDp = currentWidthDp
-                    resizeStartParamsX = params.x
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val status = engine.snapshot.value.displayStatus
-                    val (newWidthDp, _) = SecondaryResizeCalculator.applyCornerDrag(
-                        startWidthDp = resizeStartWidthDp,
-                        deltaXPx = event.rawX - resizeDownX,
-                        deltaYPx = event.rawY - resizeDownY,
-                        density = density,
-                        displayWidth = status.width,
-                        displayHeight = status.height,
-                    )
-                    if (newWidthDp != currentWidthDp) {
-                        val deltaPx = ((newWidthDp - resizeStartWidthDp) * density).toInt()
-                        params.x = (resizeStartParamsX - deltaPx).coerceAtLeast(0)
-                        applyWidthDp(newWidthDp, persist = false)
+        // Free INDEPENDENT (non-proportional) width × height resize via BOTH bottom-left and bottom-right corner grips!
+        fun attachCornerResize(view: View, fromLeftCorner: Boolean) {
+            var rDownX = 0f
+            var rDownY = 0f
+            var rStartWidthDp = currentWidthDp
+            var rStartHeightDp = currentHeightDp
+            var rStartParamsX = 0
+            view.setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        rDownX = event.rawX
+                        rDownY = event.rawY
+                        rStartWidthDp = currentWidthDp
+                        rStartHeightDp = currentHeightDp
+                        rStartParamsX = params.x
+                        true
                     }
-                    true
+                    MotionEvent.ACTION_MOVE -> {
+                        val (newW, newH) = SecondaryResizeCalculator.applyFreeCornerDrag(
+                            startWidthDp = rStartWidthDp,
+                            startHeightDp = rStartHeightDp,
+                            deltaXPx = event.rawX - rDownX,
+                            deltaYPx = event.rawY - rDownY,
+                            density = density,
+                            fromLeftCorner = fromLeftCorner,
+                        )
+                        if (newW != currentWidthDp || newH != currentHeightDp) {
+                            if (!fromLeftCorner) {
+                                // Keep left edge anchored when dragging bottom-right corner.
+                                val deltaPx = ((newW - rStartWidthDp) * density).toInt()
+                                params.x = (rStartParamsX - deltaPx).coerceAtLeast(0)
+                            }
+                            applySizeDp(newW, newH, persist = false)
+                            captionView?.text = "自由尺寸 ${newW}×${newH}dp"
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        engine.savePreferredOverlaySizeDp(currentWidthDp, currentHeightDp)
+                        updateViews(engine.snapshot.value)
+                        true
+                    }
+                    else -> false
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    engine.savePreferredOverlayWidthDp(currentWidthDp)
-                    true
-                }
-                else -> false
             }
         }
+        attachCornerResize(leftGrip, fromLeftCorner = true)
+        attachCornerResize(rightGrip, fromLeftCorner = false)
 
         val added = runCatching {
             windowManager?.addView(outerFrame, params)
@@ -697,7 +761,9 @@ internal class SecondaryPreviewOverlay(
             headerView = header
             statusPillView = statusPill
             sizeIconView = sizeBtn
-            resizeGripView = resizeGrip
+            resizeFooterView = resizeFooter
+            leftGripView = leftGrip
+            rightGripView = rightGrip
             captionView = caption
             viewportContainer = viewport
             textureView = tv
@@ -734,27 +800,23 @@ internal class SecondaryPreviewOverlay(
                 setStroke(dp(1), if (takeoverActive) Color.argb(130, 245, 166, 35) else Color.argb(115, 46, 229, 165))
             }
         }
-        resizeGripView?.background = CornerResizeGripDrawable(
-            if (takeoverActive) Color.rgb(245, 166, 35) else Color.rgb(46, 229, 165)
-        )
+        val gripColor = if (takeoverActive) Color.rgb(245, 166, 35) else Color.rgb(46, 229, 165)
+        leftGripView?.background = CornerResizeGripDrawable(gripColor, isLeftCorner = true)
+        rightGripView?.background = CornerResizeGripDrawable(gripColor, isLeftCorner = false)
         watchDockView?.visibility = if (takeoverActive) View.GONE else View.VISIBLE
         takeoverDockView?.visibility = if (takeoverActive) View.VISIBLE else View.GONE
     }
 
-    private fun applyWidthDp(widthDp: Int, persist: Boolean) {
+    private fun applySizeDp(widthDp: Int, heightDp: Int, persist: Boolean) {
         val density = service.resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
-        val status = engine.snapshot.value.displayStatus
-        val (clampedW, computedH) = SecondaryResizeCalculator.computeViewportSizeDp(
-            widthDp = widthDp,
-            displayWidth = status.width,
-            displayHeight = status.height,
-        )
+        val (clampedW, clampedH) = SecondaryResizeCalculator.clampSizeDp(widthDp, heightDp)
         currentWidthDp = clampedW
-        if (persist) engine.savePreferredOverlayWidthDp(clampedW)
+        currentHeightDp = clampedH
+        if (persist) engine.savePreferredOverlaySizeDp(clampedW, clampedH)
 
         val w = dp(clampedW)
-        val h = dp(computedH)
+        val h = dp(clampedH)
         headerView?.layoutParams = (headerView?.layoutParams as? LinearLayout.LayoutParams)?.apply { width = w }
         viewportContainer?.layoutParams = (viewportContainer?.layoutParams as? LinearLayout.LayoutParams)?.apply {
             width = w
@@ -763,6 +825,7 @@ internal class SecondaryPreviewOverlay(
         captionView?.layoutParams = (captionView?.layoutParams as? LinearLayout.LayoutParams)?.apply { width = w }
         watchDockView?.layoutParams = (watchDockView?.layoutParams as? LinearLayout.LayoutParams)?.apply { width = w }
         takeoverDockView?.layoutParams = (takeoverDockView?.layoutParams as? LinearLayout.LayoutParams)?.apply { width = w }
+        resizeFooterView?.layoutParams = (resizeFooterView?.layoutParams as? LinearLayout.LayoutParams)?.apply { width = w }
 
         val mid = (SecondaryResizeCalculator.COMPACT_WIDTH_DP + SecondaryResizeCalculator.EXPANDED_WIDTH_DP) / 2
         val expanded = clampedW >= mid
@@ -781,13 +844,13 @@ internal class SecondaryPreviewOverlay(
     private fun updateViews(snapshot: SecondaryEngineSnapshot) {
         val displayId = snapshot.displayStatus.displayId
         statusPillView?.text = when {
-            takeoverActive -> "● 手动接管中"
+            takeoverActive -> "● 接管中"
             activeMode == SecondaryStreamMode.HARDWARE_SURFACE -> "● LIVE · 60fps"
             else -> "● LIVE · 连续流"
         }
         captionView?.text = when {
             takeoverActive && manualFeedback.isNotBlank() -> manualFeedback
-            takeoverActive -> "点/滑画面控副屏 · 拖右下角调大小"
+            takeoverActive -> "点/滑画面控副屏 · 拖底角调大小"
             snapshot.stepSummary.isNotBlank() -> snapshot.stepSummary
             activeMode == SecondaryStreamMode.HARDWARE_SURFACE -> "副屏 #$displayId · 硬件直播中"
             snapshot.activePackage.isNotBlank() -> "副屏 #$displayId · ${snapshot.activePackage.substringAfterLast('.')}"
@@ -901,8 +964,11 @@ internal class SecondaryPreviewOverlay(
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
-    /** Sleek glowing bottom-right curved corner resize arc. */
-    private class CornerResizeGripDrawable(tint: Int) : Drawable() {
+    /** Sleek glowing bottom-left or bottom-right curved corner resize arc. */
+    private class CornerResizeGripDrawable(
+        tint: Int,
+        private val isLeftCorner: Boolean = false,
+    ) : Drawable() {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = tint
             style = Paint.Style.STROKE
@@ -911,17 +977,25 @@ internal class SecondaryPreviewOverlay(
 
         override fun draw(canvas: Canvas) {
             val b = bounds
-            val size = minOf(b.width(), b.height()).toFloat()
-            if (size <= 0f) return
-            paint.strokeWidth = maxOf(3f, size * 0.13f)
-            val inset = paint.strokeWidth * 0.7f
-            val arcRect = RectF(
-                b.left - size * 0.25f,
-                b.top - size * 0.25f,
-                b.right - inset,
-                b.bottom - inset,
-            )
-            canvas.drawArc(arcRect, 10f, 70f, false, paint)
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            if (w <= 0f || h <= 0f) return
+            paint.strokeWidth = maxOf(3f, h * 0.14f)
+            val pad = paint.strokeWidth * 0.9f
+            val r = minOf(w, h) * 0.55f
+            val path = Path()
+            if (isLeftCorner) {
+                val x0 = b.left + pad
+                val y0 = b.bottom - pad
+                path.moveTo(x0, y0 - r)
+                path.quadTo(x0, y0, x0 + r * 1.4f, y0)
+            } else {
+                val x0 = b.right - pad
+                val y0 = b.bottom - pad
+                path.moveTo(x0, y0 - r)
+                path.quadTo(x0, y0, x0 - r * 1.4f, y0)
+            }
+            canvas.drawPath(path, paint)
         }
 
         override fun setAlpha(alpha: Int) { paint.alpha = alpha }
