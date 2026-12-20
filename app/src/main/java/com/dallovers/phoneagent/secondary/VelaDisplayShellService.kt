@@ -1,5 +1,7 @@
 package com.dallovers.phoneagent.secondary
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -7,11 +9,13 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.Process
 import android.util.Log
 import android.view.Display
 import android.view.Surface
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
@@ -191,6 +195,33 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
         return runAllowlistedCommand(cmd).exitCode == 0
     }
 
+    override fun pasteTextOnDisplay(displayId: Int, text: String): Boolean {
+        if (displayId <= Display.DEFAULT_DISPLAY || text.isEmpty()) return false
+        val shellCtx = resolveShellContext() ?: return false
+        var clipSet = false
+        val latch = CountDownLatch(1)
+        val mainLooper = Looper.getMainLooper()
+        if (mainLooper != null) {
+            Handler(mainLooper).post {
+                clipSet = runCatching {
+                    val cm = shellCtx.getSystemService(ClipboardManager::class.java)
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("vela_secondary_input", text))
+                        true
+                    } else false
+                }.onFailure { err ->
+                    Log.w("VelaDisplayShell", "setPrimaryClip failed: ${err.message}")
+                }.getOrDefault(false)
+                latch.countDown()
+            }
+            latch.await(2, TimeUnit.SECONDS)
+        }
+        if (!clipSet) return false
+        runCatching { Thread.sleep(80) }
+        val pasteCmd = SecondaryShellCommandPolicy.buildKeyEventCommand(displayId, KEYCODE_PASTE)
+        return runAllowlistedCommand(pasteCmd).exitCode == 0
+    }
+
     override fun moveTopTaskToMainDisplay(sourceDisplayId: Int): String {
         if (sourceDisplayId <= Display.DEFAULT_DISPLAY) return "ERR:invalid_display"
         val listResult = runAllowlistedCommand(
@@ -238,8 +269,11 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
             runCatching { r.acquireLatestImage()?.close() }
         }, handler)
 
-        // Progressively try trusted/touch-enabled flag combinations across Android 11-17.
+        // Progressively try trusted/touch/IME-enabled flag combinations across Android 11-17.
         val flagSets = listOf(
+            FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
+                FLAG_ROTATES_WITH_CONTENT or FLAG_DESTROY_CONTENT_ON_REMOVAL or
+                FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS or FLAG_TRUSTED,
             FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
                 FLAG_ROTATES_WITH_CONTENT or FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_TRUSTED,
             FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
@@ -306,11 +340,16 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
         return reaped
     }
 
-    private fun resolveDisplayManager(): DisplayManager? {
+    private fun resolveShellContext(): Context? {
         val base = context ?: return null
-        val shellCtx = runCatching {
+        return runCatching {
             base.createPackageContext("com.android.shell", Context.CONTEXT_IGNORE_SECURITY)
         }.getOrNull() ?: base
+    }
+
+    private fun resolveDisplayManager(): DisplayManager? {
+        val base = context ?: return null
+        val shellCtx = resolveShellContext() ?: base
         return shellCtx.getSystemService(DisplayManager::class.java)
             ?: base.getSystemService(DisplayManager::class.java)
     }
@@ -340,6 +379,8 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
         const val FLAG_SUPPORTS_TOUCH = 1 shl 6
         const val FLAG_ROTATES_WITH_CONTENT = 1 shl 7
         const val FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
+        const val FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS = 1 shl 9
         const val FLAG_TRUSTED = 1 shl 10
+        const val KEYCODE_PASTE = 279
     }
 }

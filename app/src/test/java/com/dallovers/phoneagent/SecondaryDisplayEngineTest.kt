@@ -354,6 +354,10 @@ class SecondaryDisplayEngineTest {
             listOf("input", "-d", "12", "swipe", "100", "800", "100", "200", "320"),
             SecondaryShellCommandPolicy.buildSwipeCommand(12, 100, 800, 100, 200, 320),
         )
+        assertEquals(
+            listOf("input", "-d", "12", "keyevent", "279"),
+            SecondaryShellCommandPolicy.buildKeyEventCommand(12, 279),
+        )
         assertThrowsIllegalArgument {
             SecondaryShellCommandPolicy.buildMoveStackToMainDisplayCommand(0)
         }

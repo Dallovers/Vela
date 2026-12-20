@@ -299,6 +299,12 @@ class ShizukuSecondaryBridge(
         runCatching { service.injectSwipeOnDisplay(displayId, startX, startY, endX, endY, durationMs) }.getOrDefault(false)
     }
 
+    suspend fun pasteTextOnDisplay(displayId: Int, text: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val service = ensureConnected() ?: return@withContext false
+            runCatching { service.pasteTextOnDisplay(displayId, text) }.getOrDefault(false)
+        }
+
     suspend fun moveTopTaskToMainDisplay(sourceDisplayId: Int): Result<String> =
         withContext(Dispatchers.IO) {
             val service = ensureConnected()

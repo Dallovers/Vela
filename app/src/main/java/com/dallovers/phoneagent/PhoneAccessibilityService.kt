@@ -950,6 +950,25 @@ class PhoneAccessibilityService : AccessibilityService() {
                 connection = method?.currentInputConnection
             }
         }
+        val inputConnectionReady = method?.currentInputStarted == true &&
+            editor != null &&
+            connection != null &&
+            editor.inputType != InputType.TYPE_NULL &&
+            targetPackage != null &&
+            editor.packageName == targetPackage
+        if (!inputConnectionReady && isSecondary && secondaryEngine.shizukuBridge.snapshot.value.isGranted) {
+            // Tier 3 fallback for apps (e.g. WeChat search / WebView) that expose neither editable
+            // AccessibilityNodeInfo nor AccessibilityInputMethod on a virtual display: paste UTF-8
+            // directly via Shizuku shell ClipboardManager + KEYCODE_PASTE (279).
+            val pasted = secondaryEngine.shizukuBridge.pasteTextOnDisplay(displayId, text)
+            if (pasted) {
+                lastInputDiagnostic += " method=shizuku_paste"
+                delay(320)
+                lastInputDiagnostic += " verified=submitted"
+                controller.log("文字已通过副屏剪贴板输入（副屏 #$displayId）")
+                return
+            }
+        }
         if (method?.currentInputStarted != true || editor == null || connection == null || editor.inputType == InputType.TYPE_NULL) {
             throw TextInputUnavailableException("当前页面没有文字输入连接；若有拨号盘或数字键盘，请点击对应按键；普通输入框需先点击编辑区域")
         }

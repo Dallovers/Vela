@@ -13,6 +13,7 @@ interface IVelaDisplayShellService {
     boolean sendKeyEventOnDisplay(int displayId, int keyCode);
     boolean injectTapOnDisplay(int displayId, int x, int y);
     boolean injectSwipeOnDisplay(int displayId, int startX, int startY, int endX, int endY, int durationMs);
+    boolean pasteTextOnDisplay(int displayId, String text);
     String moveTopTaskToMainDisplay(int sourceDisplayId);
     void destroy();
 }

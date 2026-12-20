@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
+import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
@@ -69,7 +70,7 @@ internal class SecondaryPreviewOverlay(
     private var rightGripView: View? = null
     private var captionView: TextView? = null
     private var viewportContainer: FrameLayout? = null
-    private var textureView: TextureView? = null
+    private var textureView: FullFrameTextureView? = null
     private var imageView: ImageView? = null
     private var rippleView: View? = null
     private var watchDockView: LinearLayout? = null
@@ -221,7 +222,9 @@ internal class SecondaryPreviewOverlay(
     private fun bindHardwareTexture(displayId: Int, surfaceTexture: SurfaceTexture, status: SecondaryDisplayStatus) {
         val w = status.width.takeIf { it > 0 } ?: 720
         val h = status.height.takeIf { it > 0 } ?: 1280
+        textureView?.setSourceBufferSize(w, h)
         runCatching { surfaceTexture.setDefaultBufferSize(w, h) }
+        textureView?.setTransform(Matrix())
         val surface = Surface(surfaceTexture)
         runCatching { boundSurface?.release() }
         boundSurface = surface
@@ -474,18 +477,35 @@ internal class SecondaryPreviewOverlay(
             }
         }
 
-        val tv = TextureView(service).apply {
+        val initialDispW = snapshot.displayStatus.width.takeIf { it > 0 } ?: 720
+        val initialDispH = snapshot.displayStatus.height.takeIf { it > 0 } ?: 1280
+        val tv = FullFrameTextureView(service, initialDispW, initialDispH).apply {
             visibility = View.GONE
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                     val currentId = boundDisplayId ?: return
+                    val status = engine.snapshot.value.displayStatus
+                    val dispW = status.width.takeIf { it > 0 } ?: 720
+                    val dispH = status.height.takeIf { it > 0 } ?: 1280
+                    setSourceBufferSize(dispW, dispH)
+                    runCatching { surface.setDefaultBufferSize(dispW, dispH) }
+                    setTransform(Matrix())
                     if (activeMode == SecondaryStreamMode.HARDWARE_SURFACE) {
-                        bindHardwareTexture(currentId, surface, engine.snapshot.value.displayStatus)
+                        bindHardwareTexture(currentId, surface, status)
                     }
                 }
 
-                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                    // Re-pin SurfaceTexture BufferQueue to VirtualDisplay's native resolution so
+                    // SurfaceFlinger never crops the 720x1280 stream when the user resizes the overlay.
+                    val status = engine.snapshot.value.displayStatus
+                    val dispW = status.width.takeIf { it > 0 } ?: 720
+                    val dispH = status.height.takeIf { it > 0 } ?: 1280
+                    setSourceBufferSize(dispW, dispH)
+                    runCatching { surface.setDefaultBufferSize(dispW, dispH) }
+                    setTransform(Matrix())
+                }
 
                 override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
                     val currentId = boundDisplayId
@@ -866,6 +886,16 @@ internal class SecondaryPreviewOverlay(
                 runCatching { windowManager?.updateViewLayout(frame, params) }
             }
         }
+        val status = engine.snapshot.value.displayStatus
+        val dispW = status.width.takeIf { it > 0 } ?: 720
+        val dispH = status.height.takeIf { it > 0 } ?: 1280
+        textureView?.let { tv ->
+            tv.setSourceBufferSize(dispW, dispH)
+            tv.post {
+                runCatching { tv.surfaceTexture?.setDefaultBufferSize(dispW, dispH) }
+                tv.setTransform(Matrix())
+            }
+        }
     }
 
     private fun updateViews(snapshot: SecondaryEngineSnapshot) {
@@ -1030,6 +1060,29 @@ internal class SecondaryPreviewOverlay(
         override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
         @Deprecated("Deprecated in Java")
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    /**
+     * TextureView subclass that pins its SurfaceTexture BufferQueue to the VirtualDisplay's native
+     * resolution (e.g. 720x1280) across every layout/resize pass so SurfaceFlinger always renders
+     * 100% of the virtual screen and GPU texture scaling maps the entire frame with zero cropping.
+     */
+    private class FullFrameTextureView(
+        context: android.content.Context,
+        private var sourceWidth: Int,
+        private var sourceHeight: Int,
+    ) : TextureView(context) {
+        fun setSourceBufferSize(width: Int, height: Int) {
+            sourceWidth = width.coerceAtLeast(1)
+            sourceHeight = height.coerceAtLeast(1)
+            runCatching { surfaceTexture?.setDefaultBufferSize(sourceWidth, sourceHeight) }
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            runCatching { surfaceTexture?.setDefaultBufferSize(sourceWidth, sourceHeight) }
+            setTransform(Matrix())
+        }
     }
 
     private companion object {

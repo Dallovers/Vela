@@ -180,7 +180,7 @@ object SecondaryShellCommandPolicy {
 
     fun buildKeyEventCommand(displayId: Int, keyCode: Int): List<String> {
         require(displayId > 0) { "副屏 displayId 必须大于 0" }
-        require(keyCode in setOf(3, 4, 66, 67, 82)) { "仅允许导航与基础按键 keyCode=$keyCode" }
+        require(keyCode in setOf(3, 4, 66, 67, 82, 279)) { "仅允许导航与基础按键 keyCode=$keyCode" }
         return listOf("input", "-d", displayId.toString(), "keyevent", keyCode.toString())
     }
 
