@@ -85,6 +85,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     private var lastInputDiagnostic = "尚未执行文字输入"
     private val screenReader = ScreenReader()
     private var screenSequence = 0L
+    private var lastScreenshotAtMs = 0L
     private var lastObservation: ScreenObservation? = null
     private var lastTargetDiagnostic = "尚未执行目标点击"
     private val windowManager get() = getSystemService(WindowManager::class.java)
@@ -217,12 +218,14 @@ class PhoneAccessibilityService : AccessibilityService() {
             // The image has already been captured; keep the stop control available during OCR.
             if (!isSecondary) stopButton?.visibility = View.VISIBLE
             val dWindows = displayWindows(targetDisplayId)
+            val imeWindowVisible = dWindows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            val inputReady = isSecondary && hasActiveInputConnectionFor(packageName)
             val observation = screenReader.observe(
                 bitmap = bitmap,
                 root = root,
                 area = contentArea(targetDisplayId, bitmap),
                 packageName = packageName,
-                keyboardVisible = dWindows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD },
+                keyboardVisible = imeWindowVisible || inputReady,
                 id = screenId,
             )
             lastObservation = observation
@@ -243,7 +246,27 @@ class PhoneAccessibilityService : AccessibilityService() {
     internal suspend fun runSecondaryCalculator(calculation: SecondaryCalculation, onStep: (Int, Int) -> Unit): Int =
         SecondaryCalculatorPractice(this, screenReader, ::readDisplayBitmap).run(calculation, onStep)
 
-    private suspend fun readDisplayBitmap(displayId: Int): Bitmap = suspendCancellableCoroutine { continuation ->
+    private suspend fun readDisplayBitmap(displayId: Int): Bitmap {
+        repeat(3) { attempt ->
+            val elapsed = SystemClock.elapsedRealtime() - lastScreenshotAtMs
+            if (lastScreenshotAtMs > 0L && elapsed in 0L..349L) {
+                delay(350L - elapsed)
+            }
+            try {
+                return readDisplayBitmapOnce(displayId).also {
+                    lastScreenshotAtMs = SystemClock.elapsedRealtime()
+                }
+            } catch (throttled: ScreenshotIntervalShortException) {
+                if (attempt == 2) throw IllegalStateException(throttled.message)
+                delay(650L)
+            }
+        }
+        error("截图间隔过短，请稍后重试")
+    }
+
+    private class ScreenshotIntervalShortException : IllegalStateException("截图间隔过短，请稍后重试")
+
+    private suspend fun readDisplayBitmapOnce(displayId: Int): Bitmap = suspendCancellableCoroutine { continuation ->
         takeScreenshot(displayId, mainExecutor, object : TakeScreenshotCallback {
             override fun onSuccess(result: ScreenshotResult) {
                 val buffer = result.hardwareBuffer
@@ -263,8 +286,11 @@ class PhoneAccessibilityService : AccessibilityService() {
             // API 34 adds the secure-window code, which the callback's IntDef omits.
             @SuppressLint("SwitchIntDef")
             override fun onFailure(errorCode: Int) {
+                if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                    if (continuation.isActive) continuation.resumeWithException(ScreenshotIntervalShortException())
+                    return
+                }
                 val message = when (errorCode) {
-                    ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "截图间隔过短，请稍后重试"
                     ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> "请重新启用无障碍操作服务"
                     ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "当前页面受到系统保护，请切换到普通界面后重试"
                     else -> if (displayId != Display.DEFAULT_DISPLAY && !isDisplayValid(displayId)) {
@@ -282,6 +308,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         action: AgentAction,
         frame: ScreenFrame? = null,
         targetDisplayId: Int = frame?.displayId ?: Display.DEFAULT_DISPLAY,
+        skipCoordinateRecheck: Boolean = false,
     ) {
         val isSecondary = targetDisplayId != Display.DEFAULT_DISPLAY
         check(controller.state.value.sessions.none { it.status == SessionStatus.NEEDS_USER && it.question != null }) { "正在等待你的答复，手机操作已暂停" }
@@ -313,7 +340,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
         when (action.kind) {
             "tap", "long_press", "swipe" -> {
-                if (frame != null) verifyCoordinateFrame(frame, action, targetDisplayId)
+                if (frame != null && !skipCoordinateRecheck) verifyCoordinateFrame(frame, action, targetDisplayId)
                 val bounds = displayBounds(targetDisplayId, frame?.bitmap)
                 val width = frame?.bitmap?.width ?: bounds.width()
                 val height = frame?.bitmap?.height ?: bounds.height()
@@ -633,6 +660,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                 ),
                 frame = fresh,
                 targetDisplayId = displayId,
+                skipCoordinateRecheck = true,
             )
         } finally { fresh.bitmap.recycle() }
     }
@@ -825,6 +853,16 @@ class PhoneAccessibilityService : AccessibilityService() {
             }
         }
         error("文字已提交但未能确认写入，请核对当前输入框后重试")
+    }
+
+    internal fun hasActiveInputConnectionFor(packageName: String): Boolean {
+        if (Build.VERSION.SDK_INT < 33 || packageName.isBlank()) return false
+        val method = inputMethod ?: return false
+        val editor = method.currentInputEditorInfo ?: return false
+        return method.currentInputStarted &&
+            method.currentInputConnection != null &&
+            editor.inputType != InputType.TYPE_NULL &&
+            editor.packageName == packageName
     }
 
     private fun editorIdentity(displayId: Int = Display.DEFAULT_DISPLAY): String? {

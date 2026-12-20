@@ -611,6 +611,7 @@ class AgentController(
                                 resolution = secondaryStatus?.resolutionSummary.orEmpty(),
                                 mainDisplayPackage = activeService.foregroundPackage(Display.DEFAULT_DISPLAY),
                                 shizukuConnected = secondaryEngine?.shizukuBridge?.snapshot?.value?.isConnected == true,
+                                inputConnectionReady = activeService.hasActiveInputConnectionFor(observed?.packageName.orEmpty()),
                             )
                         } else ""
                         modelClient.nextDecision(settings, live.executionContext(live.tasks.first { it.id == task.id }) + secondaryHint + "\n应用操作参考：" + AppPlaybooks.forScreen(observed?.packageName.orEmpty(), task.title) + "\n可直接打开的应用（open_app 仅接受此列表中的 package_name）：" +

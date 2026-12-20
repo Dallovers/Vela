@@ -201,6 +201,7 @@ object SecondaryPromptContext {
         resolution: String,
         mainDisplayPackage: String?,
         shizukuConnected: Boolean,
+        inputConnectionReady: Boolean = false,
     ): String = buildString {
         append("【副屏不打扰执行模式】当前运行在独立虚拟副屏 displayId=").append(displayId)
         if (transport.isNotBlank()) append("（").append(transport).append("）")
@@ -215,6 +216,11 @@ object SecondaryPromptContext {
             append("返回与切应用均已绑定到当前副屏通道。")
         } else {
             append("避免使用 home 动作；需要返回时优先点击页面内返回按钮或使用 back。")
+        }
+        if (inputConnectionReady) {
+            append("当前副屏输入框已建立无障碍文字输入连接（虚拟副屏不弹出可见软键盘属正常现象），无需再点输入框或等待键盘画面，可直接调用 type_text 填写文字。")
+        } else {
+            append("注意：虚拟副屏可能不弹出可见软键盘，点击输入框后若键盘状态显示为 true 即可直接调用 type_text 填写文字。")
         }
     }
 }

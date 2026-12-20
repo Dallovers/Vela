@@ -191,10 +191,12 @@ class SecondaryDisplayEngineTest {
             resolution = "720×1560 · 300dpi",
             mainDisplayPackage = "com.tencent.mm",
             shizukuConnected = true,
+            inputConnectionReady = true,
         )
         assertTrue(context.contains("displayId=4"))
         assertTrue(context.contains("com.tencent.mm"))
         assertTrue(context.contains("open_app"))
+        assertTrue(context.contains("无需再点输入框"))
 
         val velaMainContext = SecondaryPromptContext.build(
             displayId = 2,
