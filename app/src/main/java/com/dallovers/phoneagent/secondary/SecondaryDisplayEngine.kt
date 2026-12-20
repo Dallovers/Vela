@@ -30,6 +30,7 @@ data class SecondaryEngineSnapshot(
     val stepCount: Int = 0,
     val previewBitmap: Bitmap? = null,
     val miniPreviewVisible: Boolean = false,
+    val liveStreamMode: SecondaryStreamMode = SecondaryStreamMode.IDLE,
     val selectedProfile: VirtualDisplayProfile = VirtualDisplayProfile.STANDARD_HD,
     val autoDestroyIdle: Boolean = true,
     val queuedTasks: Int = 0,
@@ -138,10 +139,15 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
             shizukuGranted = shizuku.isGranted,
         )
         _snapshot.update { current ->
+            val visible = current.miniPreviewVisible && status.available
+            val streamMode = if (visible) {
+                SecondaryStreamModeSelector.choose(status, shizuku.isConnected)
+            } else SecondaryStreamMode.IDLE
             current.copy(
                 displayStatus = status,
                 shizuku = shizuku,
-                miniPreviewVisible = current.miniPreviewVisible && status.available,
+                miniPreviewVisible = visible,
+                liveStreamMode = streamMode,
             )
         }
         return status
@@ -161,10 +167,19 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     fun setMiniPreviewVisible(visible: Boolean) {
         val status = refreshEnvironment()
         if (visible && !status.available) {
-            _snapshot.update { it.copy(miniPreviewVisible = false, notice = "当前没有已连接的副屏，无法开启实时缩略预览") }
+            _snapshot.update {
+                it.copy(
+                    miniPreviewVisible = false,
+                    liveStreamMode = SecondaryStreamMode.IDLE,
+                    notice = "当前没有已连接的副屏，无法开启实时直播小窗",
+                )
+            }
             return
         }
-        _snapshot.update { it.copy(miniPreviewVisible = visible) }
+        val mode = if (visible) {
+            SecondaryStreamModeSelector.choose(status, _snapshot.value.shizuku.isConnected)
+        } else SecondaryStreamMode.IDLE
+        _snapshot.update { it.copy(miniPreviewVisible = visible, liveStreamMode = mode) }
     }
 
     fun requestShizukuPermission(): Boolean {
@@ -258,10 +273,6 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     fun updateLiveFrame(displayId: Int, sourceBitmap: Bitmap, packageName: String, step: Int, summary: String) {
         val thumbnail = scaleThumbnail(sourceBitmap)
         _snapshot.update { current ->
-            val previous = current.previewBitmap
-            if (previous != null && previous !== thumbnail && !previous.isRecycled) {
-                // Keep lifecycle safe for Compose/ImageView by letting GC reclaim old bitmaps rather than hard-recycling while drawn.
-            }
             current.copy(
                 activeDisplayId = displayId,
                 activePackage = packageName,
@@ -269,6 +280,15 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
                 stepSummary = summary,
                 previewBitmap = thumbnail,
             )
+        }
+    }
+
+    /** Updates only the live preview thumbnail from the continuous polling loop without altering step logs. */
+    fun updatePreviewFrameOnly(displayId: Int, sourceBitmap: Bitmap) {
+        val thumbnail = scaleThumbnail(sourceBitmap, maxWidth = 420f)
+        _snapshot.update { current ->
+            if (current.displayStatus.displayId != displayId) current
+            else current.copy(previewBitmap = thumbnail)
         }
     }
 
@@ -311,8 +331,7 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
         }
     }
 
-    private fun scaleThumbnail(source: Bitmap): Bitmap {
-        val maxWidth = 360f
+    private fun scaleThumbnail(source: Bitmap, maxWidth: Float = 360f): Bitmap {
         val scale = minOf(1f, maxWidth / source.width.coerceAtLeast(1))
         val targetW = (source.width * scale).roundToInt().coerceAtLeast(1)
         val targetH = (source.height * scale).roundToInt().coerceAtLeast(1)

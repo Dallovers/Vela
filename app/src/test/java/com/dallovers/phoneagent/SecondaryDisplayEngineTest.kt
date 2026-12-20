@@ -10,6 +10,8 @@ import com.dallovers.phoneagent.secondary.SecondaryDisplayDetector
 import com.dallovers.phoneagent.secondary.SecondaryNavigationPlanner
 import com.dallovers.phoneagent.secondary.SecondaryPromptContext
 import com.dallovers.phoneagent.secondary.SecondaryShellCommandPolicy
+import com.dallovers.phoneagent.secondary.SecondaryStreamMode
+import com.dallovers.phoneagent.secondary.SecondaryStreamModeSelector
 import com.dallovers.phoneagent.secondary.SecondaryTransportKind
 import com.dallovers.phoneagent.secondary.VirtualDisplayProfile
 import org.junit.Assert.assertEquals
@@ -212,6 +214,26 @@ class SecondaryDisplayEngineTest {
         assertEquals(0.0, SecondaryCoordinateScaler.pixelToNormalized(-10.0, 720), 0.0001)
         assertEquals(1.0, SecondaryCoordinateScaler.pixelToNormalized(900.0, 720), 0.0001)
         assertEquals(ExecutionChannel.SECONDARY_DISPLAY, ExecutionChannel.fromWire("secondary"))
+    }
+
+    @Test
+    fun streamModeSelectorChoosesHardwareSurfaceForVelaShizukuAndPollingForScrcpy() {
+        val disconnected = SecondaryDisplayDetector.selectBest(emptyList())
+        assertEquals(SecondaryStreamMode.IDLE, SecondaryStreamModeSelector.choose(disconnected, shizukuConnected = false))
+
+        val shizukuDisplay = SecondaryDisplayDetector.selectBest(
+            candidates = listOf(SecondaryDisplayCandidate(displayId = 5, name = "VelaVirtualDisplay", valid = true)),
+            managedDisplayId = 5,
+            shizukuAvailable = true,
+            shizukuGranted = true,
+        )
+        assertEquals(SecondaryStreamMode.HARDWARE_SURFACE, SecondaryStreamModeSelector.choose(shizukuDisplay, shizukuConnected = true))
+        assertEquals(SecondaryStreamMode.LIVE_POLLING, SecondaryStreamModeSelector.choose(shizukuDisplay, shizukuConnected = false))
+
+        val scrcpyDisplay = SecondaryDisplayDetector.selectBest(
+            candidates = listOf(SecondaryDisplayCandidate(displayId = 3, name = "scrcpy", valid = true)),
+        )
+        assertEquals(SecondaryStreamMode.LIVE_POLLING, SecondaryStreamModeSelector.choose(scrcpyDisplay, shizukuConnected = true))
     }
 
     private fun assertThrowsIllegalArgument(block: () -> Unit) {

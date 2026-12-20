@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
+import android.view.Surface
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -274,6 +275,18 @@ class ShizukuSecondaryBridge(
         withContext(Dispatchers.IO) {
             val service = ensureConnected() ?: return@withContext false
             runCatching { service.sendKeyEventOnDisplay(displayId, keyCode) }.getOrDefault(false)
+        }
+
+    suspend fun attachPreviewSurface(displayId: Int, surface: Surface): Boolean =
+        withContext(Dispatchers.IO) {
+            val service = ensureConnected() ?: return@withContext false
+            runCatching { service.attachPreviewSurface(displayId, surface) }.getOrDefault(false)
+        }
+
+    suspend fun detachPreviewSurface(displayId: Int): Boolean =
+        withContext(Dispatchers.IO) {
+            val service = remote ?: return@withContext false
+            runCatching { service.detachPreviewSurface(displayId) }.getOrDefault(false)
         }
 
     private fun hasShizukuPermission(): Boolean = runCatching {

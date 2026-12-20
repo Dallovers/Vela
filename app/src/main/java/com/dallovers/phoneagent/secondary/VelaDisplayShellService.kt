@@ -8,6 +8,7 @@ import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Display
+import android.view.Surface
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
@@ -33,6 +34,7 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
     private val lock = Any()
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+    private var previewSurface: Surface? = null
     private var readerThread: HandlerThread? = null
     private var managedOverlayDisplayId: Int? = null
 
@@ -109,6 +111,41 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
                 managedOverlayDisplayId = null
             }
             return -1
+        }
+    }
+
+    override fun attachPreviewSurface(displayId: Int, surface: Surface?): Boolean {
+        synchronized(lock) {
+            val vd = virtualDisplay ?: return false
+            val currentDisplay = vd.display ?: return false
+            if (!currentDisplay.isValid) return false
+            if (displayId > 0 && currentDisplay.displayId != displayId) return false
+            if (surface == null || !surface.isValid) return false
+            return runCatching {
+                vd.surface = surface
+                if (previewSurface !== surface) {
+                    runCatching { previewSurface?.release() }
+                    previewSurface = surface
+                }
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    override fun detachPreviewSurface(displayId: Int): Boolean {
+        synchronized(lock) {
+            val vd = virtualDisplay ?: return false
+            val currentDisplay = vd.display
+            if (displayId > 0 && currentDisplay != null && currentDisplay.displayId != displayId) return false
+            return runCatching {
+                val fallback = imageReader?.surface
+                if (fallback != null && fallback.isValid) {
+                    vd.surface = fallback
+                }
+                runCatching { previewSurface?.release() }
+                previewSurface = null
+                true
+            }.getOrDefault(false)
         }
     }
 
@@ -192,6 +229,8 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
     private fun releaseVirtualDisplayLocked() {
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
+        runCatching { previewSurface?.release() }
+        previewSurface = null
         runCatching { imageReader?.close() }
         imageReader = null
         runCatching { readerThread?.quitSafely() }

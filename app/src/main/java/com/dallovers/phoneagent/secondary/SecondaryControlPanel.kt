@@ -219,8 +219,13 @@ fun SecondaryEngineControlSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("悬浮缩略小窗偷看", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                    Text("在主屏角落实时查看副屏画面，不抢占主屏焦点", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    Text("副屏实时直播小窗", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    val modeDesc = if (snap.miniPreviewVisible) {
+                        snap.liveStreamMode.detail
+                    } else {
+                        "Shizuku 副屏走 Surface 硬件直播（30–60fps），USB 副屏自动连续流刷新"
+                    }
+                    Text(modeDesc, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                 }
                 Switch(
                     checked = snap.miniPreviewVisible,
@@ -355,7 +360,7 @@ fun SecondaryPeekBottomSheet(
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
-                ) { Text(if (snap.miniPreviewVisible) "关闭悬浮小窗" else "悬浮小窗偷看") }
+                ) { Text(if (snap.miniPreviewVisible) "关闭直播小窗" else "开启直播小窗") }
             }
             if (state.running) {
                 OutlinedButton(

@@ -47,6 +47,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -86,6 +88,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     private val screenReader = ScreenReader()
     private var screenSequence = 0L
     private var lastScreenshotAtMs = 0L
+    private val screenshotMutex = Mutex()
     private var lastObservation: ScreenObservation? = null
     private var lastTargetDiagnostic = "尚未执行目标点击"
     private val windowManager get() = getSystemService(WindowManager::class.java)
@@ -124,6 +127,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         controller.dump(writer)
         writer.println("questionOverlayVisible=${questionOverlay.visible}")
         writer.println("secondaryPreviewVisible=${previewOverlay.visible}")
+        writer.println("secondaryStreamMode=${previewOverlay.activeMode}")
         writer.println("secondaryStatus=${secondaryEngine.currentStatus()}")
         writer.println("input=$lastInputDiagnostic")
         writer.println("observation=${screenReader.diagnostic}")
@@ -155,7 +159,7 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         questionOverlay.clear()
-        previewOverlay.hide()
+        previewOverlay.destroy()
         hideStopControl()
         if (receiverRegistered) { unregisterReceiver(lockReceiver); receiverRegistered = false }
         overlayScope.cancel()
@@ -243,17 +247,38 @@ class PhoneAccessibilityService : AccessibilityService() {
         return readDisplayBitmap(displayId)
     }
 
+    /**
+     * Non-intrusive frame grabber for external secondary display live polling (~1 FPS).
+     * Immediately yields if an AI step screenshot is already running or within the throttle window.
+     */
+    internal suspend fun tryCapturePreviewBitmap(displayId: Int): Bitmap? {
+        if (displayId == Display.DEFAULT_DISPLAY || !isDisplayValid(displayId)) return null
+        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return null
+        if (!screenshotMutex.tryLock()) return null
+        return try {
+            val elapsed = SystemClock.elapsedRealtime() - lastScreenshotAtMs
+            if (lastScreenshotAtMs > 0L && elapsed in 0L..1049L) return null
+            runCatching {
+                readDisplayBitmapOnce(displayId).also {
+                    lastScreenshotAtMs = SystemClock.elapsedRealtime()
+                }
+            }.getOrNull()
+        } finally {
+            screenshotMutex.unlock()
+        }
+    }
+
     internal suspend fun runSecondaryCalculator(calculation: SecondaryCalculation, onStep: (Int, Int) -> Unit): Int =
         SecondaryCalculatorPractice(this, screenReader, ::readDisplayBitmap).run(calculation, onStep)
 
-    private suspend fun readDisplayBitmap(displayId: Int): Bitmap {
+    private suspend fun readDisplayBitmap(displayId: Int): Bitmap = screenshotMutex.withLock {
         repeat(3) { attempt ->
             val elapsed = SystemClock.elapsedRealtime() - lastScreenshotAtMs
             if (lastScreenshotAtMs > 0L && elapsed in 0L..349L) {
                 delay(350L - elapsed)
             }
             try {
-                return readDisplayBitmapOnce(displayId).also {
+                return@withLock readDisplayBitmapOnce(displayId).also {
                     lastScreenshotAtMs = SystemClock.elapsedRealtime()
                 }
             } catch (throttled: ScreenshotIntervalShortException) {

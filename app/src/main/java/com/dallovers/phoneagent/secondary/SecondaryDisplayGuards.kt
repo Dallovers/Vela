@@ -240,3 +240,21 @@ object SecondaryCoordinateScaler {
     fun isInsideBounds(x: Int, y: Int, bounds: TargetBounds): Boolean =
         x in bounds.left..bounds.right && y in bounds.top..bounds.bottom
 }
+
+/** Live streaming transport chosen for the floating secondary preview window. */
+enum class SecondaryStreamMode(val badge: String, val detail: String) {
+    IDLE("未开启", "尚未开启副屏直播"),
+    HARDWARE_SURFACE("LIVE · 硬件直播", "Surface 直通 30–60 FPS 零拷贝实时画面"),
+    LIVE_POLLING("LIVE · 连续流", "外部副屏连续刷新（约 1 FPS，不干扰 AI 截屏）"),
+}
+
+object SecondaryStreamModeSelector {
+    fun choose(status: SecondaryDisplayStatus, shizukuConnected: Boolean): SecondaryStreamMode {
+        if (!status.available || status.displayId == null) return SecondaryStreamMode.IDLE
+        return if (status.managedByVela && shizukuConnected) {
+            SecondaryStreamMode.HARDWARE_SURFACE
+        } else {
+            SecondaryStreamMode.LIVE_POLLING
+        }
+    }
+}
