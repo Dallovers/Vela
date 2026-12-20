@@ -91,6 +91,8 @@ data class ProactiveSnapshot(
     val proposals: List<ProactiveProposal> = emptyList(),
     val rules: List<ProactiveRule> = defaultRules(),
     val actionLogs: List<ProactiveActionLog> = emptyList(),
+    /** Raw triggers captured by Member B's listeners, newest first. */
+    val signals: List<ProactiveSignal> = emptyList(),
 ) {
     val pendingProposals: List<ProactiveProposal>
         get() = proposals.filter { it.status == ProposalStatus.PENDING }
@@ -145,6 +147,28 @@ class ProactiveStore(private val storageFile: File) {
         update { current ->
             val next = (listOf(proposal) + current.proposals).take(80)
             current.copy(proposals = next)
+        }
+    }
+
+    /**
+     * Records a captured trigger: keeps the raw signal for auditing, optionally appends
+     * the proposal produced by the decision engine, and writes one action-log entry.
+     */
+    @Synchronized
+    fun recordSignal(signal: ProactiveSignal, proposal: ProactiveProposal?) {
+        update { current ->
+            val signals = (listOf(signal) + current.signals).take(120)
+            val proposals = if (proposal != null) (listOf(proposal) + current.proposals).take(80) else current.proposals
+            val log = ProactiveActionLog(
+                triggerSummary = "${signal.source.label} · ${signal.sourceApp.ifBlank { "系统" }}",
+                actionTaken = "捕获主动信号",
+                outcome = if (proposal != null) "已生成待确认建议" else "仅记录信号",
+            )
+            current.copy(
+                signals = signals,
+                proposals = proposals,
+                actionLogs = (listOf(log) + current.actionLogs).take(120),
+            )
         }
     }
 
@@ -243,7 +267,8 @@ class ProactiveStore(private val storageFile: File) {
             val proposals = root.optJSONArray("proposals").toProposalList()
             val rules = root.optJSONArray("rules").toRuleList().ifEmpty { ProactiveSnapshot.defaultRules() }
             val logs = root.optJSONArray("actionLogs").toLogList()
-            ProactiveSnapshot(proposals = proposals, rules = rules, actionLogs = logs)
+            val signals = root.optJSONArray("signals").toSignalList()
+            ProactiveSnapshot(proposals = proposals, rules = rules, actionLogs = logs, signals = signals)
         }.getOrElse { ProactiveSnapshot() }
     }
 
@@ -289,6 +314,19 @@ class ProactiveStore(private val storageFile: File) {
                             put("actionTaken", l.actionTaken)
                             put("outcome", l.outcome)
                             put("timestamp", l.timestamp)
+                        })
+                    }
+                })
+                put("signals", JSONArray().apply {
+                    snapshot.signals.forEach { s ->
+                        put(JSONObject().apply {
+                            put("id", s.id)
+                            put("source", s.source.wireName)
+                            put("sourceApp", s.sourceApp)
+                            put("title", s.title)
+                            put("content", s.content)
+                            put("dedupKey", s.dedupKey)
+                            put("createdAt", s.createdAt)
                         })
                     }
                 })
@@ -357,6 +395,26 @@ class ProactiveStore(private val storageFile: File) {
                         actionTaken = obj.optString("actionTaken"),
                         outcome = obj.optString("outcome"),
                         timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
+                    )
+                )
+            }
+        }
+    }
+
+    private fun JSONArray?.toSignalList(): List<ProactiveSignal> {
+        if (this == null) return emptyList()
+        return buildList {
+            for (i in 0 until length()) {
+                val obj = optJSONObject(i) ?: continue
+                add(
+                    ProactiveSignal(
+                        id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        source = SignalSource.fromWire(obj.optString("source")),
+                        sourceApp = obj.optString("sourceApp"),
+                        title = obj.optString("title"),
+                        content = obj.optString("content"),
+                        dedupKey = obj.optString("dedupKey"),
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                     )
                 )
             }
