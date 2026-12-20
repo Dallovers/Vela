@@ -281,6 +281,19 @@ class ShizukuSecondaryBridge(
             runCatching { service.sendKeyEventOnDisplay(displayId, keyCode) }.getOrDefault(false)
         }
 
+    suspend fun moveTopTaskToMainDisplay(sourceDisplayId: Int): Result<String> =
+        withContext(Dispatchers.IO) {
+            val service = ensureConnected()
+                ?: return@withContext Result.failure(IllegalStateException("Shizuku 通道未连接"))
+            val reply = runCatching {
+                service.moveTopTaskToMainDisplay(sourceDisplayId)
+            }.getOrElse { error ->
+                return@withContext Result.failure(error)
+            }
+            if (reply.startsWith("OK:")) Result.success(reply.removePrefix("OK:"))
+            else Result.failure(IllegalStateException(reply))
+        }
+
     suspend fun attachPreviewSurface(displayId: Int, surface: Surface): Boolean =
         withContext(Dispatchers.IO) {
             surfaceMutex.withLock {

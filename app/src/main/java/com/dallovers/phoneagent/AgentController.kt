@@ -863,6 +863,32 @@ class AgentController(
         }
     }
 
+    /** Moves the currently active page on the secondary display straight to Display #0 for direct user control. */
+    fun switchSecondaryToMainDisplay(onDone: (() -> Unit)? = null) {
+        val engine = secondaryEngine ?: return
+        val displayId = engine.currentStatus().displayId ?: run {
+            status("当前未连接虚拟副屏")
+            return
+        }
+        if (state.value.running) {
+            stop("已将副屏页面切到主屏供你直接操作")
+        }
+        val fallbackPkg = service?.foregroundPackage(displayId).orEmpty()
+            .ifBlank { engine.snapshot.value.activePackage }
+        scope.launch {
+            val result = engine.moveTopAppToMainDisplay(displayId, fallbackPackage = fallbackPkg)
+            result.onSuccess { msg ->
+                status("已将副屏页面切到主屏，可直接操作")
+                log("副屏 #$displayId 切到主屏成功 · $msg")
+                onDone?.invoke()
+            }.onFailure { err ->
+                val msg = err.message ?: "切换主屏失败"
+                status(msg)
+                log("副屏 #$displayId 切到主屏失败 · $msg")
+            }
+        }
+    }
+
     internal suspend fun executeSecondaryTask(
         goal: String,
         targetPackage: String?,

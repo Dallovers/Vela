@@ -322,6 +322,35 @@ class SecondaryDisplayEngineTest {
         assertTrue("Swipe up should move from lower Y to upper Y", s.startY > s.endY)
     }
 
+    @Test
+    fun shellCommandPolicyParsesTopSecondaryRootTaskAndBuildsMoveToMainDisplay() {
+        val sampleStackList = """
+            RootTask id=10631 bounds=[0,0][1080,2344] displayId=0 userId=0
+              configuration={ mActivityType=standard }
+              taskId=10631: com.dallovers.phoneagent/.MainActivity visible=true
+
+            RootTask id=10633 bounds=[0,0][720,1280] displayId=11 userId=0
+              configuration={ mActivityType=standard }
+              taskId=10633: com.android.settings/.Settings${'$'}StorageDashboardActivity visible=true
+
+            RootTask id=10620 bounds=[0,0][720,1280] displayId=11 userId=0
+              configuration={ mActivityType=standard }
+              taskId=10620: com.tencent.mm/.ui.LauncherUI visible=false
+        """.trimIndent()
+
+        assertEquals(10633, SecondaryShellCommandPolicy.parseTopRootTaskIdOnDisplay(sampleStackList, displayId = 11))
+        assertNull(SecondaryShellCommandPolicy.parseTopRootTaskIdOnDisplay(sampleStackList, displayId = 99))
+        assertNull(SecondaryShellCommandPolicy.parseTopRootTaskIdOnDisplay(sampleStackList, displayId = 0))
+
+        assertEquals(
+            listOf("cmd", "activity", "display", "move-stack", "10633", "0"),
+            SecondaryShellCommandPolicy.buildMoveStackToMainDisplayCommand(10633),
+        )
+        assertThrowsIllegalArgument {
+            SecondaryShellCommandPolicy.buildMoveStackToMainDisplayCommand(0)
+        }
+    }
+
     private fun assertThrowsIllegalArgument(block: () -> Unit) {
         val threw = try {
             block()

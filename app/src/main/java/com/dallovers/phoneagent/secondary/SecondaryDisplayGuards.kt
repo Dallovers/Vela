@@ -191,6 +191,51 @@ object SecondaryShellCommandPolicy {
 
     fun buildOverlayDestroyCommand(): List<String> =
         listOf("settings", "delete", "global", "overlay_display_devices")
+
+    fun buildStackListCommand(): List<String> =
+        listOf("cmd", "activity", "stack", "list")
+
+    fun buildMoveStackToMainDisplayCommand(rootTaskId: Int): List<String> {
+        require(rootTaskId > 0) { "无效的副屏任务栈编号: $rootTaskId" }
+        return listOf("cmd", "activity", "display", "move-stack", rootTaskId.toString(), "0")
+    }
+
+    /**
+     * Parses `cmd activity stack list` output and returns the top-most RootTask/Stack id on [displayId],
+     * preserving the exact live activity page when teleported to Display #0.
+     */
+    fun parseTopRootTaskIdOnDisplay(stackListOutput: String, displayId: Int): Int? {
+        if (displayId <= 0 || stackListOutput.isBlank()) return null
+        val headerRegex = Regex("""(?:RootTask|Stack)\s+id=(\d+)\b.*\bdisplayId=$displayId\b""")
+        var pendingCandidateId: Int? = null
+        var firstFallbackId: Int? = null
+        for (rawLine in stackListOutput.lineSequence()) {
+            val line = rawLine.trim()
+            val headerMatch = headerRegex.find(line)
+            if (headerMatch != null) {
+                val id = headerMatch.groupValues[1].toIntOrNull()
+                if (id != null && id > 0) {
+                    if (firstFallbackId == null) firstFallbackId = id
+                    pendingCandidateId = id
+                }
+                continue
+            }
+            if (pendingCandidateId != null) {
+                if (line.startsWith("RootTask ") || line.startsWith("Stack ")) {
+                    pendingCandidateId = null
+                    continue
+                }
+                if (line.contains("mActivityType=home")) {
+                    pendingCandidateId = null
+                    continue
+                }
+                if (line.contains("taskId=")) {
+                    return pendingCandidateId
+                }
+            }
+        }
+        return firstFallbackId
+    }
 }
 
 /** Formats concise secondary display prompt context injected into the AI decision loop. */

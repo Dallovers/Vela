@@ -73,6 +73,7 @@ internal class SecondaryPreviewOverlay(
     private var imageView: ImageView? = null
     private var rippleView: View? = null
     private var watchDockView: LinearLayout? = null
+    private var watchSwitchMainBtnView: TextView? = null
     private var pauseBtnView: TextView? = null
     private var takeoverDockView: LinearLayout? = null
 
@@ -151,6 +152,7 @@ internal class SecondaryPreviewOverlay(
         imageView = null
         rippleView = null
         watchDockView = null
+        watchSwitchMainBtnView = null
         pauseBtnView = null
         takeoverDockView = null
         activeMode = SecondaryStreamMode.IDLE
@@ -536,7 +538,25 @@ internal class SecondaryPreviewOverlay(
         }
         card.addView(caption)
 
-        // Bottom Dock A: Watching Mode ("接管操控" + optional "暂停")
+        fun triggerSwitchToMainScreen() {
+            val targetId = boundDisplayId ?: return
+            if (engine.snapshot.value.runningTask) {
+                controller.stop("已将副屏页面切到主屏供你直接操作")
+            }
+            val fallbackPkg = phoneService?.foregroundPackage(targetId).orEmpty()
+                .ifBlank { engine.snapshot.value.activePackage }
+            manualFeedback = "正在切到主屏…"
+            updateViews(engine.snapshot.value)
+            scope.launch {
+                val res = engine.moveTopAppToMainDisplay(targetId, fallbackPackage = fallbackPkg)
+                if (res.isFailure) {
+                    manualFeedback = res.exceptionOrNull()?.message ?: "副屏当前无打开页面"
+                    updateViews(engine.snapshot.value)
+                }
+            }
+        }
+
+        // Bottom Dock A: Watching Mode ("接管操控" + "切到主屏" / "暂停")
         val watchDock = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -544,19 +564,37 @@ internal class SecondaryPreviewOverlay(
         }
         val takeoverStartBtn = TextView(service).apply {
             text = "接管操控"
-            textSize = 13f
+            textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(248, 206, 124))
             minHeight = dp(40)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(46, 39, 28))
                 cornerRadius = dp(999).toFloat()
                 setStroke(dp(1), Color.argb(170, 212, 155, 68))
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1.35f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
             setOnClickListener { toggleTakeover(true) }
+        }
+        val watchSwitchMainBtn = TextView(service).apply {
+            text = "切到主屏"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(122, 245, 200))
+            minHeight = dp(40)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(21, 56, 54))
+                cornerRadius = dp(999).toFloat()
+                setStroke(dp(1), Color.argb(160, 46, 229, 165))
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                marginStart = dp(8)
+            }
+            setOnClickListener { triggerSwitchToMainScreen() }
         }
         val pauseBtn = TextView(service).apply {
             text = "暂停"
@@ -570,52 +608,45 @@ internal class SecondaryPreviewOverlay(
                 setColor(Color.rgb(184, 58, 58))
                 cornerRadius = dp(999).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 0.75f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 0.78f).apply {
                 marginStart = dp(8)
             }
             visibility = View.GONE
             setOnClickListener { controller.stop("已从直播小窗暂停副屏任务") }
         }
         watchDock.addView(takeoverStartBtn)
+        watchDock.addView(watchSwitchMainBtn)
         watchDock.addView(pauseBtn)
         card.addView(watchDock)
 
-        // Bottom Dock B: Takeover Mode ("← 返回" + high-contrast "取消接管")
+        // Bottom Dock B: Takeover Mode ("切到主屏" + high-contrast "取消接管")
         val takeoverDock = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(initialW, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
-        val backBtn = TextView(service).apply {
-            text = "← 返回"
-            textSize = 13f
+        val switchMainBtn = TextView(service).apply {
+            text = "切到主屏"
+            textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(230, 239, 248))
+            setTextColor(Color.rgb(122, 245, 200))
             minHeight = dp(40)
             setPadding(dp(8), dp(8), dp(8), dp(8))
             background = GradientDrawable().apply {
-                setColor(Color.rgb(31, 51, 71))
+                setColor(Color.rgb(21, 56, 54))
                 cornerRadius = dp(999).toFloat()
-                setStroke(dp(1), Color.argb(130, 96, 134, 170))
+                setStroke(dp(1), Color.argb(165, 46, 229, 165))
             }
             layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
                 marginEnd = dp(8)
             }
-            setOnClickListener {
-                val targetId = boundDisplayId ?: return@setOnClickListener
-                scope.launch {
-                    val ok = runCatching { phoneService?.dispatchUserSecondaryBack(targetId) }.isSuccess
-                    manualFeedback = if (ok) "已向副屏 #$targetId 返回" else "副屏返回未执行"
-                    updateViews(engine.snapshot.value)
-                    scheduleQuickRefresh(targetId)
-                }
-            }
+            setOnClickListener { triggerSwitchToMainScreen() }
         }
         val cancelTakeoverBtn = TextView(service).apply {
             text = "取消接管"
-            textSize = 13f
+            textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(22, 18, 10))
@@ -625,10 +656,10 @@ internal class SecondaryPreviewOverlay(
                 setColor(Color.rgb(245, 166, 35))
                 cornerRadius = dp(999).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1.15f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1.05f)
             setOnClickListener { toggleTakeover(false) }
         }
-        takeoverDock.addView(backBtn)
+        takeoverDock.addView(switchMainBtn)
         takeoverDock.addView(cancelTakeoverBtn)
         card.addView(takeoverDock)
 
@@ -770,6 +801,7 @@ internal class SecondaryPreviewOverlay(
             imageView = iv
             rippleView = ripple
             watchDockView = watchDock
+            watchSwitchMainBtnView = watchSwitchMainBtn
             pauseBtnView = pauseBtn
             takeoverDockView = takeoverDock
             updateModeStyling()
@@ -863,6 +895,7 @@ internal class SecondaryPreviewOverlay(
             }
         }
         pauseBtnView?.visibility = if (snapshot.runningTask && !takeoverActive) View.VISIBLE else View.GONE
+        watchSwitchMainBtnView?.visibility = if (!snapshot.runningTask && !takeoverActive) View.VISIBLE else View.GONE
     }
 
     fun destroy() {

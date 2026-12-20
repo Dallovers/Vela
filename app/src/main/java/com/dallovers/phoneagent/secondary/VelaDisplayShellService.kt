@@ -181,6 +181,28 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
         return runAllowlistedCommand(cmd).exitCode == 0
     }
 
+    override fun moveTopTaskToMainDisplay(sourceDisplayId: Int): String {
+        if (sourceDisplayId <= Display.DEFAULT_DISPLAY) return "ERR:invalid_display"
+        val listResult = runAllowlistedCommand(
+            command = SecondaryShellCommandPolicy.buildStackListCommand(),
+            maxOutputChars = 200_000,
+        )
+        if (listResult.exitCode != 0) {
+            return "ERR:stack_list(${listResult.exitCode}):${listResult.output.take(200)}"
+        }
+        val rootTaskId = SecondaryShellCommandPolicy.parseTopRootTaskIdOnDisplay(listResult.output, sourceDisplayId)
+            ?: return "ERR:no_task_on_display_$sourceDisplayId"
+        val moveResult = runAllowlistedCommand(
+            command = SecondaryShellCommandPolicy.buildMoveStackToMainDisplayCommand(rootTaskId),
+        )
+        return if (moveResult.exitCode == 0) {
+            Log.i("VelaDisplayShell", "Moved RootTask #$rootTaskId from display #$sourceDisplayId to Display #0")
+            "OK:moved_task=$rootTaskId"
+        } else {
+            "ERR:move_stack(${moveResult.exitCode}):${moveResult.output.take(200)}"
+        }
+    }
+
     override fun destroy() {
         synchronized(lock) {
             releaseVirtualDisplayLocked()
@@ -285,7 +307,7 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
 
     private data class CommandOutput(val exitCode: Int, val output: String)
 
-    private fun runAllowlistedCommand(command: List<String>): CommandOutput {
+    private fun runAllowlistedCommand(command: List<String>, maxOutputChars: Int = 500): CommandOutput {
         return runCatching {
             val process = ProcessBuilder(command)
                 .redirectErrorStream(true)
@@ -295,7 +317,7 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
                 process.destroyForcibly()
                 return CommandOutput(-1, "command timeout")
             }
-            val text = process.inputStream.bufferedReader().use { it.readText() }.trim().take(500)
+            val text = process.inputStream.bufferedReader().use { it.readText() }.trim().take(maxOutputChars)
             CommandOutput(process.exitValue(), text)
         }.getOrElse { error ->
             CommandOutput(-1, error.message ?: "exec failed")

@@ -252,11 +252,11 @@ fun SecondaryEngineControlSection(
                         shape = RoundedCornerShape(999.dp),
                     ) { Text("副屏开设置") }
                     OutlinedButton(
-                        onClick = { controller.sendSecondaryBack() },
+                        onClick = { controller.switchSecondaryToMainDisplay() },
                         enabled = !state.running,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp),
-                    ) { Text("副屏返回") }
+                    ) { Text("切到主屏") }
                 }
                 snap.previewBitmap?.takeIf { !it.isRecycled }?.let { bitmap ->
                     Surface(
@@ -469,11 +469,11 @@ fun SecondaryPeekBottomSheet(
                     ) { Text("暂停任务", color = colors.danger) }
                 } else {
                     OutlinedButton(
-                        onClick = { controller.sendSecondaryBack() },
+                        onClick = { controller.switchSecondaryToMainDisplay(onDone = onDismiss) },
                         enabled = displayStatus.available && state.connected,
                         modifier = Modifier.weight(1f).height(42.dp),
                         shape = RoundedCornerShape(999.dp),
-                    ) { Text("副屏返回") }
+                    ) { Text("切到主屏") }
                 }
             }
         }

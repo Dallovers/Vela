@@ -1,6 +1,8 @@
 package com.dallovers.phoneagent.secondary
 
+import android.app.ActivityOptions
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
 import android.os.Handler
@@ -257,6 +259,53 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
             }
         }
         return true
+    }
+
+    /**
+     * Teleports the active task stack on [sourceDisplayId] directly to Display #0 (preserving
+     * exact subpage/scroll/draft state via Shizuku `cmd activity display move-stack`), falling
+     * back to launching [fallbackPackage] on Display #0 when Shizuku is unavailable.
+     */
+    suspend fun moveTopAppToMainDisplay(
+        sourceDisplayId: Int,
+        fallbackPackage: String = "",
+    ): Result<String> {
+        if (sourceDisplayId <= Display.DEFAULT_DISPLAY) {
+            return Result.failure(IllegalStateException("当前没有可切换的副屏"))
+        }
+        val moved = shizukuBridge.moveTopTaskToMainDisplay(sourceDisplayId)
+        if (moved.isSuccess) {
+            setMiniPreviewVisible(false)
+            _snapshot.update { it.copy(notice = "已将副屏当前页面切到主屏，可直接操作") }
+            return Result.success("已将副屏当前页面切到主屏（${moved.getOrDefault("")}）")
+        }
+        val pkg = fallbackPackage.ifBlank { _snapshot.value.activePackage }.trim()
+        if (pkg.isNotEmpty() && pkg != appContext.packageName) {
+            val launchIntent = appContext.packageManager.getLaunchIntentForPackage(pkg)
+            if (launchIntent != null) {
+                val launched = runCatching {
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    val opts = ActivityOptions.makeBasic().apply {
+                        launchDisplayId = Display.DEFAULT_DISPLAY
+                    }
+                    appContext.startActivity(launchIntent, opts.toBundle())
+                    true
+                }.getOrDefault(false)
+                if (launched) {
+                    setMiniPreviewVisible(false)
+                    _snapshot.update { it.copy(notice = "已在主屏打开副屏应用，可直接操作") }
+                    return Result.success("已在主屏打开 $pkg")
+                }
+            }
+        }
+        val reason = moved.exceptionOrNull()?.message.orEmpty()
+        val msg = if (reason.contains("no_task_on_display")) {
+            "副屏当前暂无打开的应用页面"
+        } else {
+            "未能将副屏页面切到主屏：$reason"
+        }
+        _snapshot.update { it.copy(notice = msg) }
+        return Result.failure(IllegalStateException(msg))
     }
 
     /**
