@@ -722,6 +722,7 @@ class AgentController(
                                     updateSession(sessionId) { s -> s.copy(tasks = s.tasks.map { t -> if (t.id == task.id) t.checkpoint(action, observed, "rejected") else t }) }
                                     journal.record("action", sessionId, task.id, action.kind, "rejected", observed?.packageName.orEmpty())
                                     journal.record("action_rejected", sessionId, task.id, action.kind, FailureCodes.of(unavailable.message.orEmpty()), observed?.packageName.orEmpty())
+                                    log("动作未执行 · ${action.kind} · ${unavailable.message.orEmpty()}")
                                     inputFailures++
                                     if (inputFailures >= 3) {
                                         requestRecovery(sessionId, "多次无法执行这一步。最近一次未执行的原因是：${unavailable.message.orEmpty()}")

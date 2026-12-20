@@ -652,10 +652,12 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
 
     private fun displayWindows(displayId: Int): List<AccessibilityWindowInfo> {
+        val byDisplay = windowsOnAllDisplays.get(displayId)
+        if (!byDisplay.isNullOrEmpty()) return byDisplay
         return if (displayId == Display.DEFAULT_DISPLAY) {
-            windows
+            windows.filter { it.displayId == Display.DEFAULT_DISPLAY }
         } else {
-            windowsOnAllDisplays.get(displayId).orEmpty()
+            emptyList()
         }
     }
 
@@ -865,21 +867,22 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
 
     private fun applicationRoot(displayId: Int = Display.DEFAULT_DISPLAY): AccessibilityNodeInfo? {
-        if (displayId == Display.DEFAULT_DISPLAY) {
-            return windows.firstOrNull {
-                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
-            }?.root ?: windows.firstOrNull {
-                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
-            }?.root ?: rootInActiveWindow
-        }
         val dWindows = displayWindows(displayId)
-        return dWindows.firstOrNull {
+        val appWindow = dWindows.firstOrNull {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
-        }?.root ?: dWindows.firstOrNull {
+        } ?: dWindows.firstOrNull {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
-        }?.root ?: dWindows.firstOrNull {
+        } ?: dWindows.firstOrNull {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION
-        }?.root
+        }
+        if (appWindow != null) return appWindow.root
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            val active = rootInActiveWindow
+            if (active != null && active.window?.displayId == Display.DEFAULT_DISPLAY) {
+                return active
+            }
+        }
+        return null
     }
 
     private suspend fun typeText(text: String, displayId: Int) {
