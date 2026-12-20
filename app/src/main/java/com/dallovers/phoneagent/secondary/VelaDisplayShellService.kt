@@ -1,0 +1,231 @@
+package com.dallovers.phoneagent.secondary
+
+import android.content.Context
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.Display
+import java.util.concurrent.TimeUnit
+import kotlin.system.exitProcess
+
+/**
+ * Privileged Shizuku UserService (runs in shell uid=2000) responsible for:
+ * 1) Creating / destroying untethered virtual secondary displays locally on device;
+ * 2) Launching apps onto a specific displayId without hitting OEM background restrictions;
+ * 3) Dispatching display-scoped key events (BACK / HOME) without touching the main display.
+ */
+class VelaDisplayShellService : IVelaDisplayShellService.Stub {
+    private val context: Context?
+
+    @Suppress("unused")
+    constructor() {
+        this.context = null
+    }
+
+    @Suppress("unused")
+    constructor(context: Context) {
+        this.context = context
+    }
+
+    private val lock = Any()
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var readerThread: HandlerThread? = null
+    private var managedOverlayDisplayId: Int? = null
+
+    override fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int): Int {
+        synchronized(lock) {
+            val safeWidth = width.coerceIn(360, 1440)
+            val safeHeight = height.coerceIn(480, 2880)
+            val safeDpi = densityDpi.coerceIn(160, 560)
+            val safeName = name.ifBlank { "VelaVirtualDisplay" }.take(40)
+
+            // Reuse existing live managed display if still valid.
+            virtualDisplay?.display?.takeIf { it.isValid }?.let { return it.displayId }
+            managedOverlayDisplayId?.let { existingId ->
+                val dm = resolveDisplayManager()
+                if (dm?.getDisplay(existingId)?.isValid == true) return existingId
+                managedOverlayDisplayId = null
+            }
+
+            releaseVirtualDisplayLocked()
+
+            // Strategy 1: Native trusted VirtualDisplay (zero overlay window on main screen).
+            val dm = resolveDisplayManager()
+            if (dm != null) {
+                val created = createDirectVirtualDisplayLocked(dm, safeName, safeWidth, safeHeight, safeDpi)
+                if (created != null && created > Display.DEFAULT_DISPLAY) {
+                    return created
+                }
+            }
+
+            // Strategy 2: Android system overlay secondary display fallback via shell settings.
+            val spec = "${safeWidth}x${safeHeight}/$safeDpi"
+            val beforeIds = dm?.displays?.map { it.displayId }?.toSet().orEmpty()
+            val result = runAllowlistedCommand(SecondaryShellCommandPolicy.buildOverlayCreateCommand(spec))
+            if (result.exitCode == 0 && dm != null) {
+                val deadline = System.currentTimeMillis() + 2500L
+                while (System.currentTimeMillis() < deadline) {
+                    val added = dm.displays.firstOrNull {
+                        it.displayId != Display.DEFAULT_DISPLAY && it.isValid && it.displayId !in beforeIds
+                    }
+                    if (added != null) {
+                        managedOverlayDisplayId = added.displayId
+                        return added.displayId
+                    }
+                    runCatching { Thread.sleep(150) }
+                }
+            }
+            return -1
+        }
+    }
+
+    override fun destroyVirtualDisplay(displayId: Int): Boolean {
+        synchronized(lock) {
+            var destroyed = false
+            val currentId = virtualDisplay?.display?.displayId
+            if (currentId != null && (displayId <= 0 || currentId == displayId)) {
+                releaseVirtualDisplayLocked()
+                destroyed = true
+            }
+            if (managedOverlayDisplayId != null && (displayId <= 0 || managedOverlayDisplayId == displayId)) {
+                runAllowlistedCommand(SecondaryShellCommandPolicy.buildOverlayDestroyCommand())
+                managedOverlayDisplayId = null
+                destroyed = true
+            }
+            return destroyed
+        }
+    }
+
+    override fun getActiveVirtualDisplayId(): Int {
+        synchronized(lock) {
+            virtualDisplay?.display?.takeIf { it.isValid }?.let { return it.displayId }
+            managedOverlayDisplayId?.let { id ->
+                val dm = resolveDisplayManager()
+                if (dm?.getDisplay(id)?.isValid == true) return id
+                managedOverlayDisplayId = null
+            }
+            return -1
+        }
+    }
+
+    override fun launchPackageOnDisplay(displayId: Int, packageName: String, componentName: String?): String {
+        val cmd = SecondaryShellCommandPolicy.buildLaunchCommand(displayId, packageName, componentName)
+        val result = runAllowlistedCommand(cmd)
+        return if (result.exitCode == 0) {
+            "OK:${result.output}"
+        } else {
+            "ERR(${result.exitCode}):${result.output}"
+        }
+    }
+
+    override fun launchSettingsOnDisplay(displayId: Int): String {
+        val cmd = SecondaryShellCommandPolicy.buildSettingsLaunchCommand(displayId)
+        val result = runAllowlistedCommand(cmd)
+        return if (result.exitCode == 0) {
+            "OK:${result.output}"
+        } else {
+            "ERR(${result.exitCode}):${result.output}"
+        }
+    }
+
+    override fun sendKeyEventOnDisplay(displayId: Int, keyCode: Int): Boolean {
+        val cmd = SecondaryShellCommandPolicy.buildKeyEventCommand(displayId, keyCode)
+        return runAllowlistedCommand(cmd).exitCode == 0
+    }
+
+    override fun destroy() {
+        synchronized(lock) {
+            releaseVirtualDisplayLocked()
+            if (managedOverlayDisplayId != null) {
+                runCatching { runAllowlistedCommand(SecondaryShellCommandPolicy.buildOverlayDestroyCommand()) }
+                managedOverlayDisplayId = null
+            }
+        }
+        exitProcess(0)
+    }
+
+    private fun createDirectVirtualDisplayLocked(
+        dm: DisplayManager,
+        name: String,
+        width: Int,
+        height: Int,
+        dpi: Int,
+    ): Int? {
+        val thread = HandlerThread("VelaVirtualDisplayDrain").apply { start() }
+        val handler = Handler(thread.looper)
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        reader.setOnImageAvailableListener({ r ->
+            runCatching { r.acquireLatestImage()?.close() }
+        }, handler)
+
+        // Progressively try trusted/touch-enabled flag combinations across Android 11-17.
+        val flagSets = listOf(
+            FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
+                FLAG_ROTATES_WITH_CONTENT or FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_TRUSTED,
+            FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
+                FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_TRUSTED,
+            FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_DESTROY_CONTENT_ON_REMOVAL,
+        )
+
+        for (flags in flagSets) {
+            val created = runCatching {
+                dm.createVirtualDisplay(name, width, height, dpi, reader.surface, flags)
+            }.getOrNull()
+            if (created != null && created.display != null && created.display.isValid) {
+                readerThread = thread
+                imageReader = reader
+                virtualDisplay = created
+                return created.display.displayId
+            }
+            runCatching { created?.release() }
+        }
+
+        runCatching { reader.close() }
+        runCatching { thread.quitSafely() }
+        return null
+    }
+
+    private fun releaseVirtualDisplayLocked() {
+        runCatching { virtualDisplay?.release() }
+        virtualDisplay = null
+        runCatching { imageReader?.close() }
+        imageReader = null
+        runCatching { readerThread?.quitSafely() }
+        readerThread = null
+    }
+
+    private fun resolveDisplayManager(): DisplayManager? =
+        context?.getSystemService(DisplayManager::class.java)
+
+    private data class CommandOutput(val exitCode: Int, val output: String)
+
+    private fun runAllowlistedCommand(command: List<String>): CommandOutput {
+        return runCatching {
+            val process = ProcessBuilder(command)
+                .redirectErrorStream(true)
+                .start()
+            val finished = process.waitFor(5, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                return CommandOutput(-1, "command timeout")
+            }
+            val text = process.inputStream.bufferedReader().use { it.readText() }.trim().take(500)
+            CommandOutput(process.exitValue(), text)
+        }.getOrElse { error ->
+            CommandOutput(-1, error.message ?: "exec failed")
+        }
+    }
+
+    private companion object {
+        const val FLAG_PUBLIC = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+        const val FLAG_OWN_CONTENT_ONLY = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+        const val FLAG_SUPPORTS_TOUCH = 1 shl 6
+        const val FLAG_ROTATES_WITH_CONTENT = 1 shl 7
+        const val FLAG_DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
+        const val FLAG_TRUSTED = 1 shl 10
+    }
+}

@@ -1,0 +1,370 @@
+package com.dallovers.phoneagent.secondary
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dallovers.phoneagent.AgentController
+import com.dallovers.phoneagent.AgentState
+import com.dallovers.phoneagent.ui.components.VelaCard
+import com.dallovers.phoneagent.ui.components.VelaSectionHeader
+import com.dallovers.phoneagent.ui.components.VelaStatusPill
+import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
+import kotlinx.coroutines.launch
+
+/**
+ * Self-contained Secondary Display Engine control panel owned by Member A.
+ * Plugged into PhoneControlScreen with a single call to minimize cross-team merge conflicts.
+ */
+@Composable
+fun SecondaryEngineControlSection(
+    engine: SecondaryDisplayEngine,
+    controller: AgentController,
+    state: AgentState,
+    onRefreshEnvironment: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val snap by engine.snapshot.collectAsStateWithLifecycle()
+    val colors = VelaThemeTokens.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        VelaSectionHeader(
+            title = "副屏引擎与拔线无线通道",
+            trailing = {
+                TextButton(
+                    onClick = {
+                        engine.refreshEnvironment()
+                        onRefreshEnvironment()
+                    },
+                ) { Text("重新检测") }
+            },
+        )
+
+        VelaCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (snap.displayStatus.available) {
+                            "${snap.displayStatus.transport}（#${snap.displayStatus.displayId}）"
+                        } else {
+                            "当前未连接虚拟副屏"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                    )
+                    val subtitle = buildString {
+                        if (snap.displayStatus.available) {
+                            append(snap.displayStatus.displayName)
+                            if (snap.displayStatus.resolutionSummary.isNotBlank()) {
+                                append(" · ").append(snap.displayStatus.resolutionSummary)
+                            }
+                            if (snap.activePackage.isNotBlank()) {
+                                append(" · ").append(snap.activePackage)
+                            }
+                        } else {
+                            append(snap.shizuku.detail)
+                        }
+                    }
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                }
+                VelaStatusPill(
+                    text = snap.shizuku.status.label,
+                    dotColor = if (snap.shizuku.isGranted) colors.mintPulse else colors.warning,
+                    containerColor = if (snap.shizuku.isGranted) colors.mintContainer else colors.surfaceElevated,
+                    contentColor = if (snap.shizuku.isGranted) colors.onMintContainer else colors.textSecondary,
+                )
+            }
+
+            if (snap.notice.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.outlineSubtle),
+                ) {
+                    Text(
+                        text = snap.notice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textPrimary,
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    )
+                }
+            }
+
+            // Adaptive display resolution & DPI presets (OPPO / vivo / iQOO / Standard)
+            Text("虚拟副屏规格（机型自适应）", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                VirtualDisplayProfile.presets.forEach { preset ->
+                    val selected = snap.selectedProfile.id == preset.id
+                    FilterChip(
+                        selected = selected,
+                        onClick = { engine.selectProfile(preset) },
+                        label = { Text(preset.label) },
+                    )
+                }
+            }
+            Text(snap.selectedProfile.note, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+
+            // Untethered Shizuku / Wireless virtual display controls
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (snap.shizuku.status) {
+                    ShizukuBridgeStatus.NOT_INSTALLED, ShizukuBridgeStatus.NOT_RUNNING -> {
+                        OutlinedButton(
+                            onClick = {
+                                val launch = context.packageManager.getLaunchIntentForPackage(ShizukuSecondaryBridge.SHIZUKU_PACKAGE)
+                                if (launch != null) {
+                                    runCatching { context.startActivity(launch) }
+                                } else {
+                                    runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(if (snap.shizuku.status == ShizukuBridgeStatus.NOT_RUNNING) "打开 Shizuku" else "开发者无线调试")
+                        }
+                    }
+                    ShizukuBridgeStatus.PERMISSION_REQUIRED -> {
+                        Button(
+                            onClick = { engine.requestShizukuPermission() },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
+                        ) { Text("授权 Shizuku") }
+                    }
+                    ShizukuBridgeStatus.READY, ShizukuBridgeStatus.CONNECTED -> {
+                        if (!snap.displayStatus.managedByVela) {
+                            Button(
+                                onClick = {
+                                    if (!busy) {
+                                        busy = true
+                                        scope.launch {
+                                            engine.createWirelessDisplay()
+                                            onRefreshEnvironment()
+                                            busy = false
+                                        }
+                                    }
+                                },
+                                enabled = !busy && !state.running,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
+                            ) { Text(if (busy) "建屏中…" else "一键创建无线副屏") }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    if (!busy) {
+                                        busy = true
+                                        scope.launch {
+                                            engine.destroyWirelessDisplay()
+                                            onRefreshEnvironment()
+                                            busy = false
+                                        }
+                                    }
+                                },
+                                enabled = !busy && !state.running,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(999.dp),
+                            ) { Text("销毁无线副屏") }
+                        }
+                    }
+                }
+            }
+
+            // Auto-sleep toggle & Floating mini-preview toggle
+            HorizontalDivider(color = colors.outlineSubtle)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("任务后自动休眠销毁", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text("无线副屏空闲 90 秒后自动释放，降低后台耗电", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                }
+                Switch(
+                    checked = snap.autoDestroyIdle,
+                    onCheckedChange = engine::setAutoDestroyIdle,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("悬浮缩略小窗偷看", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text("在主屏角落实时查看副屏画面，不抢占主屏焦点", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                }
+                Switch(
+                    checked = snap.miniPreviewVisible,
+                    enabled = snap.displayStatus.available && state.connected,
+                    onCheckedChange = engine::setMiniPreviewVisible,
+                )
+            }
+
+            // Real secondary-display quick actions & live preview thumbnail
+            if (snap.displayStatus.available && state.connected) {
+                HorizontalDivider(color = colors.outlineSubtle)
+                Text("副屏实时画面与隔离验证", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { controller.captureSecondaryPreview() },
+                        enabled = !state.running,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(999.dp),
+                    ) { Text("刷新画面") }
+                    OutlinedButton(
+                        onClick = { controller.launchSettingsOnSecondary() },
+                        enabled = !state.running,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(999.dp),
+                    ) { Text("副屏开设置") }
+                    OutlinedButton(
+                        onClick = { controller.sendSecondaryBack() },
+                        enabled = !state.running,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(999.dp),
+                    ) { Text("副屏返回") }
+                }
+                snap.previewBitmap?.takeIf { !it.isRecycled }?.let { bitmap ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, colors.outlineSubtle),
+                        color = colors.surfaceElevated,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = "虚拟副屏实时缩略画面",
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                            )
+                            if (snap.stepSummary.isNotBlank()) {
+                                Text(snap.stepSummary, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Compact live peek sheet opened from the Chat secondary banner. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SecondaryPeekBottomSheet(
+    engine: SecondaryDisplayEngine,
+    controller: AgentController,
+    state: AgentState,
+    onOpenControl: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val snap by engine.snapshot.collectAsStateWithLifecycle()
+    val colors = VelaThemeTokens.colors
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = if (snap.displayStatus.available) "副屏实时预览 · #${snap.displayStatus.displayId}" else "副屏未连接",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = snap.stepSummary.ifBlank { "${snap.displayStatus.transport} ${snap.displayStatus.resolutionSummary}".trim() },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+                TextButton(onClick = { onDismiss(); onOpenControl() }) { Text("通道管理") }
+            }
+
+            val bitmap = snap.previewBitmap?.takeIf { !it.isRecycled }
+            if (bitmap != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, colors.outlineSubtle),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = "副屏实时预览",
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    )
+                }
+            } else {
+                Text(
+                    text = "暂无副屏截图，点击下方“刷新画面”或在副屏发起任务后自动更新。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = { controller.captureSecondaryPreview() },
+                    enabled = snap.displayStatus.available && state.connected && !state.running,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(999.dp),
+                ) { Text("刷新画面") }
+                Button(
+                    onClick = {
+                        engine.setMiniPreviewVisible(!snap.miniPreviewVisible)
+                        onDismiss()
+                    },
+                    enabled = snap.displayStatus.available && state.connected,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
+                ) { Text(if (snap.miniPreviewVisible) "关闭悬浮小窗" else "悬浮小窗偷看") }
+            }
+            if (state.running) {
+                OutlinedButton(
+                    onClick = { controller.stop("已暂停副屏任务"); onDismiss() },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(999.dp),
+                ) { Text("暂停当前副屏任务", color = colors.danger) }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}

@@ -1,0 +1,236 @@
+package com.dallovers.phoneagent.secondary
+
+import com.dallovers.phoneagent.ScreenTarget
+import com.dallovers.phoneagent.TargetBounds
+
+/**
+ * Pure JVM-testable guard & navigation rules for secondary display execution.
+ * Keeps main-screen isolation invariants explicit and verifiable without Android instrumentation.
+ */
+sealed interface ConflictCheckResult {
+    data object Safe : ConflictCheckResult
+    data class BlockedSelfLaunch(val message: String) : ConflictCheckResult
+    data class SameAppOnMainScreen(
+        val packageName: String,
+        val appLabel: String,
+        val message: String,
+    ) : ConflictCheckResult
+}
+
+object SecondaryConflictGuard {
+    const val VELA_PACKAGE = "com.dallovers.phoneagent"
+
+    /**
+     * Checks whether launching [targetPackage] onto the secondary display risks
+     * stealing focus or yanking an active task away from the user's main display.
+     */
+    fun checkAppLaunch(
+        mainDisplayPackage: String?,
+        targetPackage: String,
+        appLabel: String = targetPackage,
+        secondaryCurrentPackage: String? = null,
+    ): ConflictCheckResult {
+        val cleanTarget = targetPackage.trim()
+        if (cleanTarget.isEmpty()) return ConflictCheckResult.Safe
+        if (cleanTarget == VELA_PACKAGE) {
+            return ConflictCheckResult.BlockedSelfLaunch(
+                "不能在副屏重复打开 Vela 自身，请直接指定要操作的目标应用。"
+            )
+        }
+        val cleanMain = mainDisplayPackage?.trim().orEmpty()
+        if (cleanMain.isNotEmpty() && cleanMain == cleanTarget && secondaryCurrentPackage != cleanTarget) {
+            val readable = appLabel.ifBlank { cleanTarget }
+            return ConflictCheckResult.SameAppOnMainScreen(
+                packageName = cleanTarget,
+                appLabel = readable,
+                message = "主屏当前正在使用「$readable」，在副屏启动同一应用可能会把主屏窗口切走。请先把主屏切到其他页面再继续，或在设置中改用主屏执行。",
+            )
+        }
+        return ConflictCheckResult.Safe
+    }
+}
+
+/** Explicit navigation plan for secondary displays so GLOBAL_ACTION_BACK/HOME never hit main screen. */
+sealed interface SecondaryBackPlan {
+    data class ShizukuKeyEvent(val displayId: Int, val keyCode: Int = KEYCODE_BACK) : SecondaryBackPlan
+    data class TapBackControl(val target: ScreenTarget) : SecondaryBackPlan
+    data class EdgeSwipeBack(
+        val displayId: Int,
+        val startX: Float,
+        val endX: Float,
+        val y: Float,
+    ) : SecondaryBackPlan
+
+    companion object {
+        const val KEYCODE_HOME = 3
+        const val KEYCODE_BACK = 4
+    }
+}
+
+object SecondaryNavigationPlanner {
+    private val backLabels = setOf(
+        "返回",
+        "返回上一页",
+        "向上导航",
+        "转到上一层级",
+        "上一页",
+        "后退",
+        "关闭",
+        "back",
+        "navigate up",
+        "close",
+    )
+
+    private val backViewIdHints = listOf(
+        "back",
+        "nav_up",
+        "home_up",
+        "btn_back",
+        "iv_back",
+        "toolbar_back",
+    )
+
+    /**
+     * Locates an unambiguous top-left back / navigate-up button on the secondary display.
+     * Restricts search to the top 18% and left 30% of the display to avoid mistaking
+     * content words (like "返回顶部" in an article) for navigation controls.
+     */
+    fun findTopLeftBackControl(
+        targets: List<ScreenTarget>,
+        displayWidth: Int,
+        displayHeight: Int,
+    ): ScreenTarget? {
+        if (displayWidth <= 0 || displayHeight <= 0) return null
+        val maxX = displayWidth * 0.32
+        val maxY = displayHeight * 0.18
+        val candidates = targets.filter { target ->
+            target.source == "native" &&
+                target.role == "control" &&
+                target.bounds.centerX <= maxX &&
+                target.bounds.centerY <= maxY &&
+                target.bounds.width <= displayWidth * 0.35 &&
+                isBackControl(target)
+        }
+        return candidates.minByOrNull { it.bounds.left + it.bounds.top }
+    }
+
+    private fun isBackControl(target: ScreenTarget): Boolean {
+        val normalized = target.label.trim().lowercase()
+        if (normalized in backLabels) return true
+        if (normalized.startsWith("返回") && normalized.length <= 6) return true
+        val viewId = target.viewId.substringAfterLast('/').lowercase()
+        return viewId.isNotEmpty() && backViewIdHints.any { viewId.contains(it) }
+    }
+
+    /**
+     * Plans a secondary-display-only Back operation. Never falls back to GLOBAL_ACTION_BACK.
+     */
+    fun planBack(
+        displayId: Int,
+        shizukuConnected: Boolean,
+        targets: List<ScreenTarget>,
+        displayWidth: Int,
+        displayHeight: Int,
+    ): SecondaryBackPlan {
+        if (shizukuConnected) {
+            return SecondaryBackPlan.ShizukuKeyEvent(displayId, SecondaryBackPlan.KEYCODE_BACK)
+        }
+        val uiBack = findTopLeftBackControl(targets, displayWidth, displayHeight)
+        if (uiBack != null) {
+            return SecondaryBackPlan.TapBackControl(uiBack)
+        }
+        val safeWidth = displayWidth.coerceAtLeast(320)
+        val safeHeight = displayHeight.coerceAtLeast(480)
+        return SecondaryBackPlan.EdgeSwipeBack(
+            displayId = displayId,
+            startX = (safeWidth * 0.015f).coerceIn(4f, 18f),
+            endX = (safeWidth * 0.28f).coerceIn(120f, 320f),
+            y = safeHeight * 0.48f,
+        )
+    }
+}
+
+/** Validates shell command allowlist inside Shizuku UserService to prevent arbitrary execution. */
+object SecondaryShellCommandPolicy {
+    private val safePackageRegex = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
+    private val safeComponentRegex = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+/[a-zA-Z0-9_.\\$]+$")
+    private val safeDisplaySpecRegex = Regex("^\\d{3,4}x\\d{3,4}/\\d{2,3}$")
+
+    fun buildLaunchCommand(displayId: Int, packageName: String, componentName: String? = null): List<String> {
+        require(displayId > 0) { "副屏 displayId 必须大于 0" }
+        require(safePackageRegex.matches(packageName)) { "无效的包名: $packageName" }
+        return if (!componentName.isNullOrBlank()) {
+            require(safeComponentRegex.matches(componentName)) { "无效的组件名: $componentName" }
+            listOf("am", "start", "--display", displayId.toString(), "-n", componentName)
+        } else {
+            listOf(
+                "am", "start",
+                "--display", displayId.toString(),
+                "-a", "android.intent.action.MAIN",
+                "-c", "android.intent.category.LAUNCHER",
+                "-p", packageName,
+            )
+        }
+    }
+
+    fun buildSettingsLaunchCommand(displayId: Int): List<String> {
+        require(displayId > 0) { "副屏 displayId 必须大于 0" }
+        return listOf("am", "start", "--display", displayId.toString(), "-a", "android.settings.SETTINGS")
+    }
+
+    fun buildKeyEventCommand(displayId: Int, keyCode: Int): List<String> {
+        require(displayId > 0) { "副屏 displayId 必须大于 0" }
+        require(keyCode in setOf(3, 4, 66, 67, 82)) { "仅允许导航与基础按键 keyCode=$keyCode" }
+        return listOf("input", "-d", displayId.toString(), "keyevent", keyCode.toString())
+    }
+
+    fun buildOverlayCreateCommand(spec: String): List<String> {
+        require(safeDisplaySpecRegex.matches(spec)) { "无效的虚拟副屏规格: $spec" }
+        return listOf("settings", "put", "global", "overlay_display_devices", spec)
+    }
+
+    fun buildOverlayDestroyCommand(): List<String> =
+        listOf("settings", "delete", "global", "overlay_display_devices")
+}
+
+/** Formats concise secondary display prompt context injected into the AI decision loop. */
+object SecondaryPromptContext {
+    fun build(
+        displayId: Int,
+        transport: String,
+        resolution: String,
+        mainDisplayPackage: String?,
+        shizukuConnected: Boolean,
+    ): String = buildString {
+        append("【副屏不打扰执行模式】当前运行在独立虚拟副屏 displayId=").append(displayId)
+        if (transport.isNotBlank()) append("（").append(transport).append("）")
+        if (resolution.isNotBlank()) append("，分辨率 ").append(resolution)
+        append("。主人正在独立使用主屏，你的所有读屏、点击、滑动和输入仅作用于该虚拟副屏。")
+        if (!mainDisplayPackage.isNullOrBlank() && mainDisplayPackage != SecondaryConflictGuard.VELA_PACKAGE) {
+            append("当前主屏前台应用为 ").append(mainDisplayPackage)
+            append("，切勿在副屏启动同一应用以免抢占主屏焦点。")
+        }
+        append("如需打开应用，请直接使用 open_app（优先于回桌面查找）；")
+        if (shizukuConnected) {
+            append("返回与切应用均已绑定到当前副屏通道。")
+        } else {
+            append("避免使用 home 动作；需要返回时优先点击页面内返回按钮或使用 back。")
+        }
+    }
+}
+
+/** Computes scaled target coordinates cleanly across differing virtual display resolutions. */
+object SecondaryCoordinateScaler {
+    fun normalizedToPixel(normalized: Double, dimension: Int): Float {
+        if (dimension <= 1) return 0f
+        return (normalized.coerceIn(0.0, 1.0) * (dimension - 1)).toFloat()
+    }
+
+    fun pixelToNormalized(pixel: Double, dimension: Int): Double {
+        if (dimension <= 1) return 0.0
+        return (pixel / (dimension - 1)).coerceIn(0.0, 1.0)
+    }
+
+    fun isInsideBounds(x: Int, y: Int, bounds: TargetBounds): Boolean =
+        x in bounds.left..bounds.right && y in bounds.top..bounds.bottom
+}

@@ -3,46 +3,61 @@ package com.dallovers.phoneagent
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
-import android.app.KeyguardManager
 import android.annotation.SuppressLint
+import android.app.ActivityOptions
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.IntentFilter
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
-import android.os.Bundle
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.InputType
 import android.view.Display
 import android.view.Gravity
+import android.view.Surface
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.WindowManager
 import android.view.WindowInsets
-import android.text.InputType
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
+import com.dallovers.phoneagent.secondary.ConflictCheckResult
+import com.dallovers.phoneagent.secondary.SecondaryBackPlan
+import com.dallovers.phoneagent.secondary.SecondaryConflictGuard
+import com.dallovers.phoneagent.secondary.SecondaryCoordinateScaler
+import com.dallovers.phoneagent.secondary.SecondaryNavigationPlanner
+import com.dallovers.phoneagent.secondary.SecondaryPreviewOverlay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-data class ScreenFrame(val bitmap: Bitmap, val rotation: Int, val observation: ScreenObservation? = null, val editorIdentity: String? = null)
+data class ScreenFrame(
+    val bitmap: Bitmap,
+    val rotation: Int,
+    val observation: ScreenObservation? = null,
+    val editorIdentity: String? = null,
+    val displayId: Int = Display.DEFAULT_DISPLAY,
+)
 
 // Only raised before an action has been dispatched. The agent can safely choose another action.
 open class InputActionUnavailableException(message: String) : IllegalStateException(message)
@@ -50,14 +65,21 @@ class TextInputUnavailableException(message: String) : InputActionUnavailableExc
 
 class PhoneAccessibilityService : AccessibilityService() {
     private val controller get() = (application as AgentApplication).controller
+    private val secondaryEngine get() = (application as AgentApplication).secondaryEngine
     private var stopButton: View? = null
     private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val questionOverlay by lazy { QuestionOverlay(this, controller) }
+    private val previewOverlay by lazy { SecondaryPreviewOverlay(this, secondaryEngine, controller) }
     private var receiverRegistered = false
     private val lockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) questionOverlay.conceal()
-            else questionOverlay.screenAvailable()
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                questionOverlay.conceal()
+                previewOverlay.hide()
+                secondaryEngine.onScreenLocked()
+            } else {
+                questionOverlay.screenAvailable()
+            }
         }
     }
     private var lastInputDiagnostic = "尚未执行文字输入"
@@ -66,6 +88,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     private var lastObservation: ScreenObservation? = null
     private var lastTargetDiagnostic = "尚未执行目标点击"
     private val windowManager get() = getSystemService(WindowManager::class.java)
+    private val displayManager get() = getSystemService(DisplayManager::class.java)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -83,6 +106,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             else registerReceiver(lockReceiver, filter)
             receiverRegistered = true
             overlayScope.launch { controller.state.collect { questionOverlay.render(it) } }
+            overlayScope.launch { secondaryEngine.snapshot.collect { previewOverlay.render(it) } }
         }
         questionOverlay.screenAvailable()
     }
@@ -98,6 +122,8 @@ class PhoneAccessibilityService : AccessibilityService() {
     override fun dump(fd: java.io.FileDescriptor, writer: java.io.PrintWriter, args: Array<out String>?) {
         controller.dump(writer)
         writer.println("questionOverlayVisible=${questionOverlay.visible}")
+        writer.println("secondaryPreviewVisible=${previewOverlay.visible}")
+        writer.println("secondaryStatus=${secondaryEngine.currentStatus()}")
         writer.println("input=$lastInputDiagnostic")
         writer.println("observation=${screenReader.diagnostic}")
         writer.println("target=$lastTargetDiagnostic")
@@ -121,12 +147,14 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         questionOverlay.clear()
+        previewOverlay.hide()
         controller.detach(this)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         questionOverlay.clear()
+        previewOverlay.hide()
         hideStopControl()
         if (receiverRegistered) { unregisterReceiver(lockReceiver); receiverRegistered = false }
         overlayScope.cancel()
@@ -135,30 +163,81 @@ class PhoneAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun rotation(): Int = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).rotation
+    fun isDisplayValid(displayId: Int): Boolean {
+        if (displayId == Display.DEFAULT_DISPLAY) return true
+        return displayManager?.getDisplay(displayId)?.isValid == true
+    }
 
-    suspend fun capture(): ScreenFrame {
-        check(!questionOverlay.visible) { "请先回答浮层中的问题，再继续读取屏幕" }
-        check(!getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "手机已锁屏，请解锁后重新开始" }
-        stopButton?.visibility = View.INVISIBLE
+    fun rotation(displayId: Int = Display.DEFAULT_DISPLAY): Int {
+        val display = displayManager?.getDisplay(displayId)
+        if (display == null || !display.isValid) {
+            if (displayId != Display.DEFAULT_DISPLAY) error("副屏已断开，任务已安全暂停")
+            return Surface.ROTATION_0
+        }
+        return display.rotation
+    }
+
+    fun foregroundPackage(displayId: Int = Display.DEFAULT_DISPLAY): String? =
+        applicationRoot(displayId)?.packageName?.toString()
+
+    suspend fun capture(targetDisplayId: Int = Display.DEFAULT_DISPLAY): ScreenFrame {
+        val isSecondary = targetDisplayId != Display.DEFAULT_DISPLAY
+        if (!isSecondary) {
+            check(!questionOverlay.visible) { "请先回答浮层中的问题，再继续读取屏幕" }
+        }
+        check(!getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+            if (isSecondary) "手机已锁屏，副屏任务已安全暂停" else "手机已锁屏，请解锁后重新开始"
+        }
+        if (isSecondary) {
+            check(isDisplayValid(targetDisplayId)) { "副屏已断开，任务已安全暂停" }
+        } else {
+            stopButton?.visibility = View.INVISIBLE
+        }
         try {
-            delay(120)
-            val rotationBefore = rotation()
-            val bitmap = readDisplayBitmap(Display.DEFAULT_DISPLAY)
-            if (rotationBefore != rotation()) {
-                bitmap.recycle()
-                error("截图期间屏幕方向发生变化，请重新开始")
+            delay(if (isSecondary) 90 else 120)
+            val rotationBefore = rotation(targetDisplayId)
+            val bitmap = try {
+                readDisplayBitmap(targetDisplayId)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (isSecondary && !isDisplayValid(targetDisplayId)) {
+                    error("副屏已断开，任务已安全暂停")
+                }
+                throw failure
             }
-            val root = applicationRoot()
+            if (rotationBefore != rotation(targetDisplayId)) {
+                bitmap.recycle()
+                error(if (isSecondary) "副屏截图期间方向发生变化，任务已暂停" else "截图期间屏幕方向发生变化，请重新开始")
+            }
+            val root = applicationRoot(targetDisplayId)
             val packageName = root?.packageName?.toString().orEmpty()
-            val screenId = "s${SystemClock.elapsedRealtime().toString(36)}-${++screenSequence}"
+            val prefix = if (isSecondary) "d$targetDisplayId-" else "s"
+            val screenId = "$prefix${SystemClock.elapsedRealtime().toString(36)}-${++screenSequence}"
             // The image has already been captured; keep the stop control available during OCR.
-            stopButton?.visibility = View.VISIBLE
-            val observation = screenReader.observe(bitmap, root, contentArea(), packageName,
-                windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }, screenId)
+            if (!isSecondary) stopButton?.visibility = View.VISIBLE
+            val dWindows = displayWindows(targetDisplayId)
+            val observation = screenReader.observe(
+                bitmap = bitmap,
+                root = root,
+                area = contentArea(targetDisplayId, bitmap),
+                packageName = packageName,
+                keyboardVisible = dWindows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD },
+                id = screenId,
+            )
             lastObservation = observation
-            return ScreenFrame(bitmap, rotationBefore, observation, editorIdentity())
-        } finally { stopButton?.visibility = View.VISIBLE }
+            return ScreenFrame(bitmap, rotationBefore, observation, editorIdentity(targetDisplayId), targetDisplayId)
+        } finally {
+            if (!isSecondary) stopButton?.visibility = View.VISIBLE
+        }
+    }
+
+    internal suspend fun captureDisplayBitmap(displayId: Int): Bitmap {
+        check(!getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "手机已锁屏" }
+        if (displayId != Display.DEFAULT_DISPLAY) {
+            check(isDisplayValid(displayId)) { "副屏已断开" }
+        }
+        return readDisplayBitmap(displayId)
     }
 
     internal suspend fun runSecondaryCalculator(calculation: SecondaryCalculation, onStep: (Int, Int) -> Unit): Int =
@@ -188,152 +267,379 @@ class PhoneAccessibilityService : AccessibilityService() {
                     ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "截图间隔过短，请稍后重试"
                     ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> "请重新启用无障碍操作服务"
                     ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "当前页面受到系统保护，请切换到普通界面后重试"
-                    else -> "截图失败，错误码 $errorCode，请重新启用操作服务后重试"
+                    else -> if (displayId != Display.DEFAULT_DISPLAY && !isDisplayValid(displayId)) {
+                        "副屏已断开，任务已安全暂停"
+                    } else {
+                        "截图失败，错误码 $errorCode，请重新启用操作服务后重试"
+                    }
                 }
                 if (continuation.isActive) continuation.resumeWithException(IllegalStateException(message))
             }
         })
     }
 
-    suspend fun execute(action: AgentAction, frame: ScreenFrame? = null) {
+    suspend fun execute(
+        action: AgentAction,
+        frame: ScreenFrame? = null,
+        targetDisplayId: Int = frame?.displayId ?: Display.DEFAULT_DISPLAY,
+    ) {
+        val isSecondary = targetDisplayId != Display.DEFAULT_DISPLAY
         check(controller.state.value.sessions.none { it.status == SessionStatus.NEEDS_USER && it.question != null }) { "正在等待你的答复，手机操作已暂停" }
         check(!questionOverlay.visible) { "待答浮层尚未收起，手机操作未执行" }
+        check(!getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+            if (isSecondary) "手机已锁屏，副屏任务已安全暂停" else "手机已锁屏，请解锁后继续"
+        }
+        if (isSecondary) {
+            check(isDisplayValid(targetDisplayId)) { "副屏已断开，任务已安全暂停" }
+        }
 
         currentCoroutineContext().ensureActive()
-        if (frame != null) check(frame.rotation == rotation()) { "屏幕方向已变化，请重新开始任务" }
+        if (frame != null) check(frame.rotation == rotation(targetDisplayId)) {
+            if (isSecondary) "副屏方向已变化，任务已暂停" else "屏幕方向已变化，请重新开始任务"
+        }
         frame?.observation?.let { observed ->
-            if (action.kind !in setOf("home", "back", "open_settings", "wait", "finish") &&
-                applicationRoot()?.packageName?.toString() != observed.packageName) {
-                throw InputActionUnavailableException("前台应用已变化，动作尚未执行，请重新观察屏幕")
+            val exemptActions = if (isSecondary) {
+                setOf("home", "back", "open_settings", "open_app", "wait", "finish")
+            } else {
+                setOf("home", "back", "open_settings", "wait", "finish")
+            }
+            if (action.kind !in exemptActions && observed.packageName.isNotEmpty() &&
+                applicationRoot(targetDisplayId)?.packageName?.toString() != observed.packageName) {
+                throw InputActionUnavailableException(
+                    if (isSecondary) "副屏前台应用已变化，动作尚未执行，请重新观察副屏"
+                    else "前台应用已变化，动作尚未执行，请重新观察屏幕"
+                )
             }
         }
         when (action.kind) {
             "tap", "long_press", "swipe" -> {
-                if (frame != null) verifyCoordinateFrame(frame, action)
-                val bounds = windowManager.maximumWindowMetrics.bounds
+                if (frame != null) verifyCoordinateFrame(frame, action, targetDisplayId)
+                val bounds = displayBounds(targetDisplayId, frame?.bitmap)
                 val width = frame?.bitmap?.width ?: bounds.width()
                 val height = frame?.bitmap?.height ?: bounds.height()
                 val path = Path().apply {
-                    moveTo((action.x * (width - 1)).toFloat(), (action.y * (height - 1)).toFloat())
-                    if (action.kind == "swipe") lineTo((action.endX * (width - 1)).toFloat(), (action.endY * (height - 1)).toFloat())
+                    moveTo(
+                        SecondaryCoordinateScaler.normalizedToPixel(action.x, width),
+                        SecondaryCoordinateScaler.normalizedToPixel(action.y, height),
+                    )
+                    if (action.kind == "swipe") {
+                        lineTo(
+                            SecondaryCoordinateScaler.normalizedToPixel(action.endX, width),
+                            SecondaryCoordinateScaler.normalizedToPixel(action.endY, height),
+                        )
+                    }
                 }
                 val duration = when (action.kind) {
                     "tap" -> 80L
                     "long_press" -> maxOf(action.duration, ViewConfiguration.getLongPressTimeout().toLong() + 100)
                     else -> action.duration
                 }
-                val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build()
-                stopButton?.visibility = View.INVISIBLE
+                val builder = GestureDescription.Builder()
+                if (isSecondary) builder.setDisplayId(targetDisplayId)
+                val gesture = builder.addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build()
+                if (!isSecondary) stopButton?.visibility = View.INVISIBLE
                 try {
-                    delay(80)
+                    delay(if (isSecondary) 40 else 80)
                     currentCoroutineContext().ensureActive()
-                    if (frame != null && frame.rotation != rotation())
-                        throw InputActionUnavailableException("手势提交前屏幕方向已变化，未执行")
-                    if (frame?.observation != null && applicationRoot()?.packageName?.toString() != frame.observation.packageName)
-                        throw InputActionUnavailableException("手势提交前应用已变化，未执行")
-                    suspendCancellableCoroutine<Unit> { continuation ->
-                        val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
-                            override fun onCompleted(gestureDescription: GestureDescription?) {
-                                if (continuation.isActive) continuation.resume(Unit)
-                            }
-                            override fun onCancelled(gestureDescription: GestureDescription?) {
-                                if (continuation.isActive) continuation.resumeWithException(IllegalStateException("手势被中断，请重新开始"))
-                            }
-                        }, null)
-                        if (!accepted && continuation.isActive) continuation.resumeWithException(IllegalStateException("系统暂时无法执行手势，请重试"))
+                    if (isSecondary && !isDisplayValid(targetDisplayId)) {
+                        error("副屏已断开，任务已安全暂停")
                     }
-                } finally { stopButton?.visibility = View.VISIBLE }
+                    if (frame != null && frame.rotation != rotation(targetDisplayId)) {
+                        throw InputActionUnavailableException("手势提交前屏幕方向已变化，未执行")
+                    }
+                    if (frame?.observation != null && frame.observation.packageName.isNotEmpty() &&
+                        applicationRoot(targetDisplayId)?.packageName?.toString() != frame.observation.packageName) {
+                        throw InputActionUnavailableException(
+                            if (isSecondary) "手势提交前副屏应用已变化，未执行" else "手势提交前应用已变化，未执行"
+                        )
+                    }
+                    dispatchGestureAwaited(gesture, isSecondary)
+                } finally {
+                    if (!isSecondary) stopButton?.visibility = View.VISIBLE
+                }
             }
-            "back" -> check(performGlobalAction(GLOBAL_ACTION_BACK)) { "系统未接受返回动作" }
-            "home" -> check(performGlobalAction(GLOBAL_ACTION_HOME)) { "系统未接受回桌面动作" }
-            "open_settings" -> startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            "open_app" -> openApp(action.text)
+            "back" -> {
+                if (!isSecondary) {
+                    check(performGlobalAction(GLOBAL_ACTION_BACK)) { "系统未接受返回动作" }
+                } else {
+                    performSecondaryBack(targetDisplayId, frame)
+                }
+            }
+            "home" -> {
+                if (!isSecondary) {
+                    check(performGlobalAction(GLOBAL_ACTION_HOME)) { "系统未接受回桌面动作" }
+                } else {
+                    performSecondaryHome(targetDisplayId)
+                }
+            }
+            "open_settings" -> openSettings(targetDisplayId)
+            "open_app" -> openApp(action.text, targetDisplayId)
             "type_text" -> {
-                if (frame != null && frame.editorIdentity != editorIdentity()) throw TextInputUnavailableException("观察之后输入焦点已变化，未填写文字，请重新点击输入框")
-                typeText(action.text)
+                if (!isSecondary && frame != null && frame.editorIdentity != editorIdentity(targetDisplayId)) {
+                    throw TextInputUnavailableException("观察之后输入焦点已变化，未填写文字，请重新点击输入框")
+                }
+                typeText(action.text, targetDisplayId)
             }
-            "tap_element" -> tapElement(action, frame)
-            "scroll" -> scroll(action, frame)
+            "tap_element" -> tapElement(action, frame, targetDisplayId)
+            "scroll" -> scroll(action, frame, targetDisplayId)
             "tap_key" -> {
-                val bounds = applicationRoot()?.let(::numericKeypad)?.get(action.text)
+                val bounds = applicationRoot(targetDisplayId)?.let(::numericKeypad)?.get(action.text)
                     ?: throw InputActionUnavailableException("没有找到可唯一定位的数字键 ${action.text}，请根据截图使用 tap 点击对应按键")
-                val screen = windowManager.maximumWindowMetrics.bounds
+                val screen = displayBounds(targetDisplayId, frame?.bitmap)
                 controller.log("按键定位 · ${action.text} · ${bounds.toShortString()}")
-                execute(AgentAction("tap", action.reason,
-                    x = bounds.exactCenterX().toDouble() / (screen.width() - 1),
-                    y = bounds.exactCenterY().toDouble() / (screen.height() - 1)), frame)
+                execute(
+                    AgentAction(
+                        kind = "tap",
+                        reason = action.reason,
+                        x = SecondaryCoordinateScaler.pixelToNormalized(bounds.exactCenterX().toDouble(), screen.width()),
+                        y = SecondaryCoordinateScaler.pixelToNormalized(bounds.exactCenterY().toDouble(), screen.height()),
+                    ),
+                    frame = frame,
+                    targetDisplayId = targetDisplayId,
+                )
             }
             "wait" -> delay(action.duration)
             "finish" -> Unit
         }
     }
 
-    private fun contentArea(): Rect {
-        val metrics = windowManager.maximumWindowMetrics
-        val screen = metrics.bounds
-        val insets = metrics.windowInsets.getInsets(WindowInsets.Type.systemBars())
-        val area = Rect(screen.left + insets.left, screen.top + insets.top,
-            screen.right - insets.right, screen.bottom - insets.bottom)
-        windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }?.let {
-            val app = Rect().also(it::getBoundsInScreen)
-            if (!app.isEmpty) check(area.intersect(app)) { "当前应用不在可操作区域" }
+    private suspend fun dispatchGestureAwaited(gesture: GestureDescription, isSecondary: Boolean) {
+        val timeoutMs = if (isSecondary) 4000L else 10000L
+        try {
+            withTimeout(timeoutMs) {
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            if (continuation.isActive) continuation.resume(Unit)
+                        }
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(
+                                    IllegalStateException(if (isSecondary) "副屏手势被系统中断" else "手势被中断，请重新开始")
+                                )
+                            }
+                        }
+                    }, null)
+                    if (!accepted && continuation.isActive) {
+                        continuation.resumeWithException(
+                            IllegalStateException(if (isSecondary) "系统未接受副屏手势，请检查副屏连接" else "系统暂时无法执行手势，请重试")
+                        )
+                    }
+                }
+            }
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            error(if (isSecondary) "副屏手势未收到系统回执，任务已暂停" else "手势未收到系统回执，请重试")
         }
-        windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let {
+    }
+
+    private suspend fun performSecondaryBack(displayId: Int, frame: ScreenFrame?) {
+        val bounds = displayBounds(displayId, frame?.bitmap)
+        val targets = frame?.observation?.targets.orEmpty()
+        val plan = SecondaryNavigationPlanner.planBack(
+            displayId = displayId,
+            shizukuConnected = secondaryEngine.shizukuBridge.snapshot.value.isConnected,
+            targets = targets,
+            displayWidth = bounds.width(),
+            displayHeight = bounds.height(),
+        )
+        when (plan) {
+            is SecondaryBackPlan.ShizukuKeyEvent -> {
+                if (secondaryEngine.shizukuBridge.sendKeyEventOnDisplay(plan.displayId, plan.keyCode)) {
+                    controller.log("副屏 #$displayId 已发送独立返回键（Shizuku 通道，不影响主屏）")
+                    return
+                }
+                // Fallback to UI back control or secondary edge swipe without touching main display.
+                val fallback = SecondaryNavigationPlanner.planBack(
+                    displayId = displayId,
+                    shizukuConnected = false,
+                    targets = targets,
+                    displayWidth = bounds.width(),
+                    displayHeight = bounds.height(),
+                )
+                executeNonShellBackPlan(displayId, fallback)
+            }
+            else -> executeNonShellBackPlan(displayId, plan)
+        }
+    }
+
+    private suspend fun executeNonShellBackPlan(displayId: Int, plan: SecondaryBackPlan) {
+        when (plan) {
+            is SecondaryBackPlan.TapBackControl -> {
+                val root = applicationRoot(displayId)
+                val node = screenReader.nativeNode(root, plan.target)
+                if (node != null && node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    controller.log("副屏 #$displayId 已点击应用内返回控件「${plan.target.label}」")
+                    return
+                }
+                val path = Path().apply {
+                    moveTo(plan.target.bounds.centerX.toFloat(), plan.target.bounds.centerY.toFloat())
+                }
+                val gesture = GestureDescription.Builder()
+                    .setDisplayId(displayId)
+                    .addStroke(GestureDescription.StrokeDescription(path, 0, 80L))
+                    .build()
+                dispatchGestureAwaited(gesture, isSecondary = true)
+                controller.log("副屏 #$displayId 已点击顶部返回位置（保护主屏）")
+            }
+            is SecondaryBackPlan.EdgeSwipeBack -> {
+                val path = Path().apply {
+                    moveTo(plan.startX, plan.y)
+                    lineTo(plan.endX, plan.y)
+                }
+                val gesture = GestureDescription.Builder()
+                    .setDisplayId(displayId)
+                    .addStroke(GestureDescription.StrokeDescription(path, 0, 220L))
+                    .build()
+                dispatchGestureAwaited(gesture, isSecondary = true)
+                controller.log("副屏 #$displayId 已执行副屏左边缘返回手势（保护主屏）")
+            }
+            is SecondaryBackPlan.ShizukuKeyEvent -> Unit
+        }
+    }
+
+    private suspend fun performSecondaryHome(displayId: Int) {
+        if (secondaryEngine.shizukuBridge.snapshot.value.isConnected &&
+            secondaryEngine.shizukuBridge.sendKeyEventOnDisplay(displayId, SecondaryBackPlan.KEYCODE_HOME)) {
+            controller.log("副屏 #$displayId 已发送副屏桌面键（Shizuku 通道，不影响主屏）")
+            return
+        }
+        throw InputActionUnavailableException("副屏模式下为保护主屏不调用全局回桌面；请直接使用 open_app 打开目标应用，或使用 back 返回上一页")
+    }
+
+    private fun displayWindows(displayId: Int): List<AccessibilityWindowInfo> {
+        return if (displayId == Display.DEFAULT_DISPLAY) {
+            windows
+        } else {
+            windowsOnAllDisplays.get(displayId).orEmpty()
+        }
+    }
+
+    private fun displayBounds(displayId: Int, fallbackBitmap: Bitmap? = null): Rect {
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            return windowManager.maximumWindowMetrics.bounds
+        }
+        if (fallbackBitmap != null && fallbackBitmap.width > 0 && fallbackBitmap.height > 0) {
+            return Rect(0, 0, fallbackBitmap.width, fallbackBitmap.height)
+        }
+        val display = displayManager?.getDisplay(displayId)
+        if (display != null && display.isValid) {
+            runCatching {
+                val ctx = createDisplayContext(display)
+                val wmBounds = ctx.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds
+                if (wmBounds != null && !wmBounds.isEmpty) return wmBounds
+            }
+            runCatching {
+                val mode = display.mode
+                if (mode != null && mode.physicalWidth > 0 && mode.physicalHeight > 0) {
+                    val swapped = display.rotation == Surface.ROTATION_90 || display.rotation == Surface.ROTATION_270
+                    return if (swapped) Rect(0, 0, mode.physicalHeight, mode.physicalWidth)
+                    else Rect(0, 0, mode.physicalWidth, mode.physicalHeight)
+                }
+            }
+        }
+        return Rect(0, 0, 720, 1280)
+    }
+
+    private fun contentArea(displayId: Int = Display.DEFAULT_DISPLAY, bitmap: Bitmap? = null): Rect {
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            val metrics = windowManager.maximumWindowMetrics
+            val screen = metrics.bounds
+            val insets = metrics.windowInsets.getInsets(WindowInsets.Type.systemBars())
+            val area = Rect(
+                screen.left + insets.left, screen.top + insets.top,
+                screen.right - insets.right, screen.bottom - insets.bottom,
+            )
+            windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }?.let {
+                val app = Rect().also(it::getBoundsInScreen)
+                if (!app.isEmpty) check(area.intersect(app)) { "当前应用不在可操作区域" }
+            }
+            windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let {
+                val ime = Rect().also(it::getBoundsInScreen)
+                if (ime.top > area.top && ime.top < area.bottom) area.bottom = ime.top
+            }
+            return area
+        }
+        val screen = displayBounds(displayId, bitmap)
+        val area = Rect(screen)
+        val dWindows = displayWindows(displayId)
+        val appWindow = dWindows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }
+            ?: dWindows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }
+            ?: dWindows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        appWindow?.let {
+            val app = Rect().also(it::getBoundsInScreen)
+            if (!app.isEmpty && Rect.intersects(area, app)) {
+                area.intersect(app)
+            }
+        }
+        dWindows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let {
             val ime = Rect().also(it::getBoundsInScreen)
             if (ime.top > area.top && ime.top < area.bottom) area.bottom = ime.top
         }
         return area
     }
 
-    private suspend fun tapElement(action: AgentAction, frame: ScreenFrame?) {
+    private suspend fun tapElement(action: AgentAction, frame: ScreenFrame?, displayId: Int) {
         val expected = frame?.observation ?: throw InputActionUnavailableException("缺少目标所属的屏幕观察")
         if (action.screenId != expected.id) throw InputActionUnavailableException("目标来自旧屏幕，已拒绝点击，请重新观察")
         val target = expected.targets.singleOrNull { it.id == action.targetId }
             ?: throw InputActionUnavailableException("本次屏幕没有这个目标编号，请使用当前列表中的编号")
         if (target.source == "native" && target.role == "control") {
-            val root = applicationRoot()
-            val freshKeyboard = windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-            val current = screenReader.nativeTargets(root, contentArea()).singleOrNull(target::matches)
-            if (root?.packageName?.toString() != expected.packageName || freshKeyboard != expected.keyboardVisible || current == null)
+            val root = applicationRoot(displayId)
+            val freshKeyboard = displayWindows(displayId).any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            val current = screenReader.nativeTargets(root, contentArea(displayId, frame.bitmap)).singleOrNull(target::matches)
+            if (root?.packageName?.toString() != expected.packageName || freshKeyboard != expected.keyboardVisible || current == null) {
                 throw InputActionUnavailableException("原生控件、前台窗口或键盘已变化，未点击")
+            }
             val node = screenReader.nativeNode(root, current)
                 ?: throw InputActionUnavailableException("原生控件已失效或不唯一，未点击")
             currentCoroutineContext().ensureActive()
             if (node.isClickable) {
-                if (!node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                if (!node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     error("系统未确认控件点击，可能已产生效果；已暂停，请核对后再继续")
-                lastTargetDiagnostic = "screen=${expected.id} id=${target.id} source=native rechecked=true"
-                controller.log("目标点击已复核 · ${target.id} · 原生控件方式")
+                }
+                lastTargetDiagnostic = "display=$displayId screen=${expected.id} id=${target.id} source=native rechecked=true"
+                controller.log("目标点击已复核 · ${target.id} · 原生控件方式" + if (displayId != Display.DEFAULT_DISPLAY) "（副屏 #$displayId）" else "")
                 return
             }
         }
-        val fresh = capture()
+        val fresh = capture(displayId)
         try {
             val current = fresh.observation?.let { expected.findUnchangedTarget(target, it) }
                 ?: throw InputActionUnavailableException("目标文字、位置或输入法状态已变化，已拒绝旧位置点击，请重新观察")
-            lastTargetDiagnostic = "screen=${expected.id} id=${target.id} source=${current.source} bounds=${current.bounds} rechecked=true"
-            controller.log("目标点击已复核 · ${target.id} · ${current.source} · (${current.bounds.centerX.toInt()},${current.bounds.centerY.toInt()})")
+            lastTargetDiagnostic = "display=$displayId screen=${expected.id} id=${target.id} source=${current.source} bounds=${current.bounds} rechecked=true"
+            controller.log("目标点击已复核 · ${target.id} · ${current.source} · (${current.bounds.centerX.toInt()},${current.bounds.centerY.toInt()})" +
+                if (displayId != Display.DEFAULT_DISPLAY) " · 副屏 #$displayId" else "")
             currentCoroutineContext().ensureActive()
-            if (applicationRoot()?.packageName?.toString() != expected.packageName)
+            if (applicationRoot(displayId)?.packageName?.toString() != expected.packageName) {
                 throw InputActionUnavailableException("点击前应用已变化，未执行")
+            }
             if (current.source == "native") {
-                val node = screenReader.nativeNode(applicationRoot(), current)
+                val node = screenReader.nativeNode(applicationRoot(displayId), current)
                     ?: throw InputActionUnavailableException("原生控件已失效或不唯一，未点击")
                 if (node.isClickable) {
-                    if (!node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) error("系统未确认控件点击，可能已产生效果；已暂停，请核对后再继续")
+                    if (!node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        error("系统未确认控件点击，可能已产生效果；已暂停，请核对后再继续")
+                    }
                     controller.log("目标点击已提交 · 原生控件方式")
                     return
                 }
             }
-            execute(AgentAction("tap", action.reason,
-                x = current.bounds.centerX / (fresh.bitmap.width - 1),
-                y = current.bounds.centerY / (fresh.bitmap.height - 1)), fresh)
+            execute(
+                AgentAction(
+                    kind = "tap",
+                    reason = action.reason,
+                    x = SecondaryCoordinateScaler.pixelToNormalized(current.bounds.centerX, fresh.bitmap.width),
+                    y = SecondaryCoordinateScaler.pixelToNormalized(current.bounds.centerY, fresh.bitmap.height),
+                ),
+                frame = fresh,
+                targetDisplayId = displayId,
+            )
         } finally { fresh.bitmap.recycle() }
     }
 
-    private suspend fun verifyCoordinateFrame(frame: ScreenFrame, action: AgentAction) {
+    private suspend fun verifyCoordinateFrame(frame: ScreenFrame, action: AgentAction, displayId: Int) {
         val expected = frame.observation ?: return
-        val fresh = capture()
+        val fresh = capture(displayId)
         try {
             val current = fresh.observation
             if (current == null || expected.packageName != current.packageName ||
@@ -376,19 +682,9 @@ class PhoneAccessibilityService : AccessibilityService() {
         return difference.toDouble() / count < 5.0
     }
 
-    private suspend fun scroll(action: AgentAction, frame: ScreenFrame?) {
-        val screen = windowManager.maximumWindowMetrics.bounds
-        val insets = windowManager.maximumWindowMetrics.windowInsets.getInsets(WindowInsets.Type.systemBars())
-        val area = Rect(screen.left + insets.left, screen.top + insets.top,
-            screen.right - insets.right, screen.bottom - insets.bottom)
-        windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }?.let {
-            val appBounds = Rect().also(it::getBoundsInScreen)
-            if (!appBounds.isEmpty) check(area.intersect(appBounds)) { "当前应用不在可滑动区域，请回到目标应用后重试" }
-        }
-        windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let {
-            val keyboard = Rect().also(it::getBoundsInScreen)
-            if (keyboard.top > area.top && keyboard.top < area.bottom) area.bottom = keyboard.top
-        }
+    private suspend fun scroll(action: AgentAction, frame: ScreenFrame?, displayId: Int) {
+        val screen = displayBounds(displayId, frame?.bitmap)
+        val area = contentArea(displayId, frame?.bitmap)
         check(area.width() > 100 && area.height() > 200) { "当前可滑动区域过小，请先关闭键盘或弹窗" }
         val centerX = area.exactCenterX().toDouble()
         val centerY = area.exactCenterY().toDouble()
@@ -403,37 +699,76 @@ class PhoneAccessibilityService : AccessibilityService() {
             "left" -> doubleArrayOf(lowX, centerY, highX, centerY)
             else -> error("翻页方向无效")
         }
-        execute(AgentAction("swipe", action.reason,
-            points[0] / (screen.width() - 1), points[1] / (screen.height() - 1),
-            points[2] / (screen.width() - 1), points[3] / (screen.height() - 1), duration = 500), frame)
-        controller.log("翻页手势已完成 · ${action.direction}")
+        execute(
+            AgentAction(
+                kind = "swipe",
+                reason = action.reason,
+                x = SecondaryCoordinateScaler.pixelToNormalized(points[0], screen.width()),
+                y = SecondaryCoordinateScaler.pixelToNormalized(points[1], screen.height()),
+                endX = SecondaryCoordinateScaler.pixelToNormalized(points[2], screen.width()),
+                endY = SecondaryCoordinateScaler.pixelToNormalized(points[3], screen.height()),
+                duration = 500,
+            ),
+            frame = frame,
+            targetDisplayId = displayId,
+        )
+        controller.log("翻页手势已完成 · ${action.direction}" + if (displayId != Display.DEFAULT_DISPLAY) "（副屏 #$displayId）" else "")
     }
 
-    private fun applicationRoot(): AccessibilityNodeInfo? = windows.firstOrNull {
-        it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
-    }?.root ?: windows.firstOrNull {
-        it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
-    }?.root ?: rootInActiveWindow
+    private fun applicationRoot(displayId: Int = Display.DEFAULT_DISPLAY): AccessibilityNodeInfo? {
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            return windows.firstOrNull {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
+            }?.root ?: windows.firstOrNull {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
+            }?.root ?: rootInActiveWindow
+        }
+        val dWindows = displayWindows(displayId)
+        return dWindows.firstOrNull {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
+        }?.root ?: dWindows.firstOrNull {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
+        }?.root ?: dWindows.firstOrNull {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION
+        }?.root
+    }
 
-    private suspend fun typeText(text: String) {
-        val root = applicationRoot()
+    private suspend fun typeText(text: String, displayId: Int) {
+        val isSecondary = displayId != Display.DEFAULT_DISPLAY
+        val root = applicationRoot(displayId)
         val input = root?.let(::editableInput)
-        lastInputDiagnostic = "package=${root?.packageName} children=${root?.childCount} editable=${input != null}"
+        lastInputDiagnostic = "display=$displayId package=${root?.packageName} children=${root?.childCount} editable=${input != null}"
         if (input != null) {
-            if (!input.isFocused) throw TextInputUnavailableException("输入框尚未获得焦点，先点击实际输入框再填写")
+            // On a secondary display, the user may currently focus an app on the main screen;
+            // request accessibility focus on the secondary editable node before ACTION_SET_TEXT.
+            if (!input.isFocused) {
+                if (isSecondary) {
+                    input.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    delay(80)
+                    input.refresh()
+                } else {
+                    throw TextInputUnavailableException("输入框尚未获得焦点，先点击实际输入框再填写")
+                }
+            }
             val originalPackage = root.packageName?.toString()
             val arguments = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
             if (input.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT }) {
-                if (!input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) error("系统未确认控件输入，可能已产生效果；已暂停，请核对，不要自动换方式重填")
+                if (!input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
+                    error("系统未确认控件输入，可能已产生效果；已暂停，请核对，不要自动换方式重填")
+                }
                 lastInputDiagnostic += " method=ACTION_SET_TEXT"
                 repeat(5) {
                     delay(100)
-                    if (applicationRoot()?.packageName?.toString() != originalPackage) error("文字已提交，但前台应用发生变化；请核对，不要自动重填")
-                    if (input.refresh() && input.isFocused && input.text?.toString() == text) {
+                    if (applicationRoot(displayId)?.packageName?.toString() != originalPackage) {
+                        error("文字已提交，但前台应用发生变化；请核对，不要自动重填")
+                    }
+                    val refreshed = input.refresh()
+                    val matched = refreshed && input.text?.toString() == text && (isSecondary || input.isFocused)
+                    if (matched) {
                         lastInputDiagnostic += " verified=true"
-                        controller.log("文字填写已验证 · 控件方式")
+                        controller.log("文字填写已验证 · 控件方式" + if (isSecondary) "（副屏 #$displayId）" else "")
                         return
                     }
                 }
@@ -444,7 +779,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             throw TextInputUnavailableException("当前页面没有可编辑控件；可点击屏幕上的按键输入，输入连接方式需要 Android 13 或更新版本")
         }
         // An app can expose a working editor without exposing an accessibility node.
-        // Use Android's accessibility input connection, without replacing the keyboard or clipboard.
+        // On secondary displays, guard strictly against leaking input into the user's main-screen editor.
         val method = inputMethod
         val editor = method?.currentInputEditorInfo
         val connection = method?.currentInputConnection
@@ -454,6 +789,9 @@ class PhoneAccessibilityService : AccessibilityService() {
         val targetPackage = root?.packageName?.toString()
         if (targetPackage == null || editor.packageName != targetPackage) {
             throw TextInputUnavailableException("输入焦点与前台应用不一致，请重新点击目标输入区域")
+        }
+        if (isSecondary && foregroundPackage(Display.DEFAULT_DISPLAY) == targetPackage) {
+            throw TextInputUnavailableException("主屏与副屏同为该应用，为防止误输入到主屏已暂停，请使用控件输入或切换主屏页面")
         }
         lastInputDiagnostic += " method=input_connection editorPackage=${editor.packageName}"
         val before = connection.getSurroundingText(8192, 8192, 0)
@@ -466,15 +804,16 @@ class PhoneAccessibilityService : AccessibilityService() {
                 throw TextInputUnavailableException("输入框未接受全选，尚未填写文字；可用画面中的清除或删除按键处理后再输入")
             }
         }
-        if (applicationRoot()?.packageName?.toString() != targetPackage || method.currentInputEditorInfo?.fieldId != editor.fieldId) {
+        if (applicationRoot(displayId)?.packageName?.toString() != targetPackage || method.currentInputEditorInfo?.fieldId != editor.fieldId) {
             throw TextInputUnavailableException("输入期间焦点已变化，尚未填写文字，请根据当前画面重新选择输入区域")
         }
         connection.commitText(text, 1, null)
         // commitText has no success return value. Check the editor before reporting success.
         repeat(5) {
             delay(100)
-            if (applicationRoot()?.packageName?.toString() != targetPackage || method.currentInputEditorInfo?.fieldId != editor.fieldId)
+            if (applicationRoot(displayId)?.packageName?.toString() != targetPackage || method.currentInputEditorInfo?.fieldId != editor.fieldId) {
                 error("文字已提交，但输入焦点发生变化；请核对，不要自动重填")
+            }
             val after = connection.getSurroundingText(8192, 8192, 0)
             lastInputDiagnostic = lastInputDiagnostic.substringBefore(" readBackOffset=") +
                 " readBackOffset=${after?.offset} readBackLength=${after?.text?.length}"
@@ -488,9 +827,10 @@ class PhoneAccessibilityService : AccessibilityService() {
         error("文字已提交但未能确认写入，请核对当前输入框后重试")
     }
 
-    private fun editorIdentity(): String? {
+    private fun editorIdentity(displayId: Int = Display.DEFAULT_DISPLAY): String? {
         if (Build.VERSION.SDK_INT < 33 || inputMethod?.currentInputStarted != true) return null
         val editor = inputMethod?.currentInputEditorInfo ?: return null
+        if (displayId != Display.DEFAULT_DISPLAY && editor.packageName != foregroundPackage(displayId)) return null
         return "${editor.packageName}|${editor.fieldId}|${editor.inputType}|${editor.imeOptions}"
     }
 
@@ -502,12 +842,94 @@ class PhoneAccessibilityService : AccessibilityService() {
         Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0
     ).map { it.loadLabel(packageManager).toString() to it.activityInfo.packageName }.distinct().sortedBy { it.first }
 
-    private fun openApp(packageName: String) {
-        if (launchableApps().none { it.second == packageName }) throw InputActionUnavailableException("该应用不在可启动列表，未打开")
+    private suspend fun openSettings(displayId: Int) {
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+        when (val conflict = SecondaryConflictGuard.checkAppLaunch(
+            mainDisplayPackage = foregroundPackage(Display.DEFAULT_DISPLAY),
+            targetPackage = "com.android.settings",
+            appLabel = "系统设置",
+            secondaryCurrentPackage = foregroundPackage(displayId),
+        )) {
+            is ConflictCheckResult.Safe -> Unit
+            is ConflictCheckResult.BlockedSelfLaunch -> throw InputActionUnavailableException(conflict.message)
+            is ConflictCheckResult.SameAppOnMainScreen -> throw InputActionUnavailableException(conflict.message)
+        }
+        val intent = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
+        val nativeStarted = runCatching {
+            startActivity(intent, options)
+            true
+        }.getOrDefault(false)
+        if (nativeStarted) {
+            delay(500)
+            if (foregroundPackage(displayId) == "com.android.settings") {
+                controller.log("已在副屏 #$displayId 打开系统设置（ActivityOptions）")
+                return
+            }
+        }
+        if (secondaryEngine.shizukuBridge.snapshot.value.isConnected) {
+            val result = secondaryEngine.shizukuBridge.launchSettingsOnDisplay(displayId)
+            if (result.isSuccess) {
+                controller.log("已通过 Shizuku 通道在副屏 #$displayId 打开系统设置")
+                return
+            }
+        }
+        if (!nativeStarted) {
+            throw InputActionUnavailableException("系统限制从后台向副屏 #$displayId 启动设置，请连接 Shizuku 或手动在副屏打开目标应用")
+        }
+        controller.log("已向副屏 #$displayId 提交打开系统设置，下一帧核对前台")
+    }
+
+    internal suspend fun openApp(packageName: String, displayId: Int = Display.DEFAULT_DISPLAY) {
+        val appEntry = launchableApps().firstOrNull { it.second == packageName }
+            ?: throw InputActionUnavailableException("该应用不在可启动列表，未打开")
         val intent = packageManager.getLaunchIntentForPackage(packageName)
             ?: throw InputActionUnavailableException("应用没有可用的启动入口")
-        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
-        controller.log("已提交打开应用，下一帧核对前台")
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        if (displayId == Display.DEFAULT_DISPLAY) {
+            startActivity(intent)
+            controller.log("已提交打开应用，下一帧核对前台")
+            return
+        }
+        when (val conflict = SecondaryConflictGuard.checkAppLaunch(
+            mainDisplayPackage = foregroundPackage(Display.DEFAULT_DISPLAY),
+            targetPackage = packageName,
+            appLabel = appEntry.first,
+            secondaryCurrentPackage = foregroundPackage(displayId),
+        )) {
+            is ConflictCheckResult.Safe -> Unit
+            is ConflictCheckResult.BlockedSelfLaunch -> throw InputActionUnavailableException(conflict.message)
+            is ConflictCheckResult.SameAppOnMainScreen -> throw InputActionUnavailableException(conflict.message)
+        }
+        val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
+        val nativeStarted = runCatching {
+            startActivity(intent, options)
+            true
+        }.getOrDefault(false)
+        if (nativeStarted) {
+            repeat(4) {
+                delay(200)
+                if (foregroundPackage(displayId) == packageName) {
+                    controller.log("已在副屏 #$displayId 打开「${appEntry.first}」（ActivityOptions）")
+                    return
+                }
+            }
+        }
+        if (secondaryEngine.shizukuBridge.snapshot.value.isConnected) {
+            val component = intent.component?.flattenToShortString()
+            val result = secondaryEngine.shizukuBridge.launchPackageOnDisplay(displayId, packageName, component)
+            if (result.isSuccess) {
+                controller.log("已通过 Shizuku 通道在副屏 #$displayId 打开「${appEntry.first}」")
+                return
+            }
+        }
+        if (!nativeStarted) {
+            throw InputActionUnavailableException("未能向副屏 #$displayId 启动「${appEntry.first}」，请连接 Shizuku 无线通道或检查副屏状态")
+        }
+        controller.log("已向副屏 #$displayId 提交打开「${appEntry.first}」，下一帧核对前台")
     }
 
     private fun editableInput(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {

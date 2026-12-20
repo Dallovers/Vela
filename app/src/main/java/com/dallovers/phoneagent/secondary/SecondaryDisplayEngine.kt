@@ -1,0 +1,327 @@
+package com.dallovers.phoneagent.secondary
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import android.view.Display
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.math.roundToInt
+
+data class SecondaryEngineSnapshot(
+    val displayStatus: SecondaryDisplayStatus = SecondaryDisplayStatus(),
+    val shizuku: ShizukuBridgeSnapshot = ShizukuBridgeSnapshot(),
+    val runningTask: Boolean = false,
+    val activeDisplayId: Int? = null,
+    val activePackage: String = "",
+    val stepSummary: String = "",
+    val stepCount: Int = 0,
+    val previewBitmap: Bitmap? = null,
+    val miniPreviewVisible: Boolean = false,
+    val selectedProfile: VirtualDisplayProfile = VirtualDisplayProfile.STANDARD_HD,
+    val autoDestroyIdle: Boolean = true,
+    val queuedTasks: Int = 0,
+    val notice: String = "",
+)
+
+/**
+ * Core coordinator owned by Member A.
+ * Implements [SecondaryDisplayExecutor], tracks live display hotplug/removal,
+ * manages Shizuku untethered virtual display lifecycle, idle auto-sleep, and live preview frames.
+ */
+class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("vela_secondary_engine", Context.MODE_PRIVATE)
+    private val displayManager = appContext.getSystemService(DisplayManager::class.java)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val taskQueueMutex = Mutex()
+    private var idleDestroyJob: Job? = null
+
+    val shizukuBridge = ShizukuSecondaryBridge(appContext) { refreshEnvironment() }
+
+    private var onDisplayLostCallback: ((String) -> Unit)? = null
+    private var taskRunner: (suspend (goal: String, targetPackage: String?, onStep: (Int, String) -> Unit) -> Result<String>)? = null
+
+    private val initialProfile: VirtualDisplayProfile = run {
+        val savedId = prefs.getString(KEY_PROFILE_ID, null)
+        if (savedId != null) {
+            VirtualDisplayProfile.byId(savedId)
+        } else {
+            val dm = appContext.resources.displayMetrics
+            VirtualDisplayProfile.recommendedForDevice(
+                mainWidthPx = dm.widthPixels,
+                mainHeightPx = dm.heightPixels,
+            )
+        }
+    }
+
+    private val _snapshot = MutableStateFlow(
+        SecondaryEngineSnapshot(
+            selectedProfile = initialProfile,
+            autoDestroyIdle = prefs.getBoolean(KEY_AUTO_DESTROY_IDLE, true),
+        )
+    )
+    val snapshot: StateFlow<SecondaryEngineSnapshot> = _snapshot.asStateFlow()
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {
+            refreshEnvironment()
+        }
+
+        override fun onDisplayChanged(displayId: Int) {
+            refreshEnvironment()
+        }
+
+        override fun onDisplayRemoved(displayId: Int) {
+            val active = _snapshot.value
+            val lostRunningDisplay = active.runningTask && active.activeDisplayId == displayId
+            refreshEnvironment()
+            if (lostRunningDisplay) {
+                val msg = "副屏 #$displayId 已断开，任务已安全暂停，进度已保留。"
+                _snapshot.update { it.copy(notice = msg, runningTask = false, activeDisplayId = null) }
+                onDisplayLostCallback?.invoke(msg)
+            }
+        }
+    }
+
+    init {
+        shizukuBridge.start()
+        displayManager?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+        refreshEnvironment()
+    }
+
+    fun bindControllerHooks(
+        onDisplayLost: (String) -> Unit,
+        runner: suspend (goal: String, targetPackage: String?, onStep: (Int, String) -> Unit) -> Result<String>,
+    ) {
+        onDisplayLostCallback = onDisplayLost
+        taskRunner = runner
+    }
+
+    override fun currentStatus(): SecondaryDisplayStatus = refreshEnvironment()
+
+    override suspend fun runTaskOnSecondary(
+        goal: String,
+        targetPackage: String?,
+        onStep: (Int, String) -> Unit,
+    ): Result<String> {
+        val runner = taskRunner
+            ?: return Result.failure(IllegalStateException("副屏执行引擎尚未绑定控制器"))
+        _snapshot.update { it.copy(queuedTasks = it.queuedTasks + 1) }
+        return try {
+            taskQueueMutex.withLock {
+                runner(goal, targetPackage, onStep)
+            }
+        } finally {
+            _snapshot.update { it.copy(queuedTasks = (it.queuedTasks - 1).coerceAtLeast(0)) }
+        }
+    }
+
+    fun refreshEnvironment(): SecondaryDisplayStatus {
+        val shizuku = shizukuBridge.refreshStatus()
+        val status = SecondaryDisplayDetector.inspect(
+            context = appContext,
+            managedDisplayId = shizuku.managedDisplayId,
+            shizukuAvailable = shizuku.isAvailable,
+            shizukuGranted = shizuku.isGranted,
+        )
+        _snapshot.update { current ->
+            current.copy(
+                displayStatus = status,
+                shizuku = shizuku,
+                miniPreviewVisible = current.miniPreviewVisible && status.available,
+            )
+        }
+        return status
+    }
+
+    fun selectProfile(profile: VirtualDisplayProfile) {
+        prefs.edit().putString(KEY_PROFILE_ID, profile.id).apply()
+        _snapshot.update { it.copy(selectedProfile = profile, notice = "已选择副屏规格：${profile.label}（${profile.densityDpi}dpi）") }
+    }
+
+    fun setAutoDestroyIdle(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_DESTROY_IDLE, enabled).apply()
+        _snapshot.update { it.copy(autoDestroyIdle = enabled) }
+        if (!enabled) idleDestroyJob?.cancel()
+    }
+
+    fun setMiniPreviewVisible(visible: Boolean) {
+        val status = refreshEnvironment()
+        if (visible && !status.available) {
+            _snapshot.update { it.copy(miniPreviewVisible = false, notice = "当前没有已连接的副屏，无法开启实时缩略预览") }
+            return
+        }
+        _snapshot.update { it.copy(miniPreviewVisible = visible) }
+    }
+
+    fun requestShizukuPermission(): Boolean {
+        val ok = shizukuBridge.requestPermission()
+        if (!ok) {
+            _snapshot.update { it.copy(notice = "未检测到运行中的 Shizuku，请先打开 Shizuku 并通过无线调试启动。") }
+        }
+        refreshEnvironment()
+        return ok
+    }
+
+    suspend fun createWirelessDisplay(): Result<SecondaryDisplayStatus> {
+        idleDestroyJob?.cancel()
+        val profile = _snapshot.value.selectedProfile
+        _snapshot.update { it.copy(notice = "正在通过 Shizuku 创建无线虚拟副屏（${profile.specString}）…") }
+        val created = shizukuBridge.createVirtualDisplay(profile)
+        val displayId = created.getOrElse { error ->
+            val msg = error.message ?: "创建无线副屏失败"
+            _snapshot.update { it.copy(notice = msg) }
+            return Result.failure(error)
+        }
+        repeat(15) {
+            val status = refreshEnvironment()
+            if (status.available && status.displayId == displayId) {
+                _snapshot.update { it.copy(notice = "无线虚拟副屏 #$displayId 已创建（${profile.label}），可脱离数据线运行") }
+                return Result.success(status)
+            }
+            delay(150)
+        }
+        val status = refreshEnvironment()
+        return if (status.available) {
+            _snapshot.update { it.copy(notice = "无线虚拟副屏 #${status.displayId} 已就绪") }
+            Result.success(status)
+        } else {
+            val err = IllegalStateException("虚拟副屏已申请但系统暂未上报，请点“刷新检测”确认。")
+            _snapshot.update { it.copy(notice = err.message.orEmpty()) }
+            Result.failure(err)
+        }
+    }
+
+    suspend fun destroyWirelessDisplay(): Boolean {
+        idleDestroyJob?.cancel()
+        val activeId = _snapshot.value.shizuku.managedDisplayId ?: _snapshot.value.displayStatus.displayId ?: -1
+        val ok = shizukuBridge.destroyVirtualDisplay(activeId)
+        delay(200)
+        refreshEnvironment()
+        _snapshot.update {
+            it.copy(
+                previewBitmap = if (ok) null else it.previewBitmap,
+                miniPreviewVisible = if (ok) false else it.miniPreviewVisible,
+                notice = if (ok) "已安全销毁无线虚拟副屏并释放显存" else "当前副屏并非由 Vela 创建（如 USB scrcpy），请在对应端关闭",
+            )
+        }
+        return ok
+    }
+
+    /**
+     * Ensures a valid secondary display is ready before running a secondary task.
+     * Automatically provisions a Vela virtual display via Shizuku if Shizuku is granted.
+     */
+    suspend fun ensureSecondaryDisplayReady(): Result<SecondaryDisplayStatus> {
+        idleDestroyJob?.cancel()
+        val status = refreshEnvironment()
+        if (status.available && status.displayId != null && status.displayId != Display.DEFAULT_DISPLAY) {
+            return Result.success(status)
+        }
+        if (status.shizukuGranted) {
+            return createWirelessDisplay()
+        }
+        val reason = when {
+            status.shizukuAvailable -> "副屏未连接：检测到 Shizuku 正在运行，请到「手机操控」点击“授权 Shizuku”一键建屏，或连接 USB scrcpy，或切回主屏操控。"
+            else -> "副屏未连接：请通过 USB scrcpy 连接副屏，或安装并启动 Shizuku 无线调试建屏；也可以关闭“副屏”开关改用主屏操控。"
+        }
+        _snapshot.update { it.copy(notice = reason) }
+        return Result.failure(IllegalStateException(reason))
+    }
+
+    fun onTaskStarted(displayId: Int, title: String) {
+        idleDestroyJob?.cancel()
+        _snapshot.update {
+            it.copy(
+                runningTask = true,
+                activeDisplayId = displayId,
+                stepCount = 0,
+                stepSummary = "副屏 #$displayId 启动：$title",
+                notice = "",
+            )
+        }
+    }
+
+    fun updateLiveFrame(displayId: Int, sourceBitmap: Bitmap, packageName: String, step: Int, summary: String) {
+        val thumbnail = scaleThumbnail(sourceBitmap)
+        _snapshot.update { current ->
+            val previous = current.previewBitmap
+            if (previous != null && previous !== thumbnail && !previous.isRecycled) {
+                // Keep lifecycle safe for Compose/ImageView by letting GC reclaim old bitmaps rather than hard-recycling while drawn.
+            }
+            current.copy(
+                activeDisplayId = displayId,
+                activePackage = packageName,
+                stepCount = step,
+                stepSummary = summary,
+                previewBitmap = thumbnail,
+            )
+        }
+    }
+
+    fun onTaskEnded(summary: String = "") {
+        val current = _snapshot.value
+        _snapshot.update {
+            it.copy(
+                runningTask = false,
+                activeDisplayId = null,
+                stepSummary = summary.ifBlank { it.stepSummary },
+            )
+        }
+        if (current.autoDestroyIdle && current.displayStatus.managedByVela) {
+            scheduleIdleAutoDestroy()
+        }
+    }
+
+    fun onScreenLocked() {
+        val current = _snapshot.value
+        if (current.runningTask) {
+            val msg = "手机已锁屏，副屏任务已安全暂停，解锁后可核对继续。"
+            _snapshot.update { it.copy(notice = msg, runningTask = false, activeDisplayId = null) }
+            onDisplayLostCallback?.invoke(msg)
+        }
+    }
+
+    fun clearNotice() {
+        _snapshot.update { it.copy(notice = "") }
+    }
+
+    private fun scheduleIdleAutoDestroy() {
+        idleDestroyJob?.cancel()
+        idleDestroyJob = scope.launch {
+            delay(IDLE_AUTO_DESTROY_MS)
+            val snap = _snapshot.value
+            if (!snap.runningTask && snap.queuedTasks == 0 && snap.autoDestroyIdle && snap.displayStatus.managedByVela) {
+                destroyWirelessDisplay()
+                _snapshot.update { it.copy(notice = "无线虚拟副屏空闲超时，已自动休眠销毁以省电") }
+            }
+        }
+    }
+
+    private fun scaleThumbnail(source: Bitmap): Bitmap {
+        val maxWidth = 360f
+        val scale = minOf(1f, maxWidth / source.width.coerceAtLeast(1))
+        val targetW = (source.width * scale).roundToInt().coerceAtLeast(1)
+        val targetH = (source.height * scale).roundToInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(source, targetW, targetH, true)
+    }
+
+    companion object {
+        private const val KEY_PROFILE_ID = "profile_id"
+        private const val KEY_AUTO_DESTROY_IDLE = "auto_destroy_idle"
+        private const val IDLE_AUTO_DESTROY_MS = 90_000L
+    }
+}

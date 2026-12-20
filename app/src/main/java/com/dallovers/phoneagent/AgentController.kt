@@ -3,6 +3,10 @@ package com.dallovers.phoneagent
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import android.view.Display
+import com.dallovers.phoneagent.secondary.ExecutionChannel
+import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
+import com.dallovers.phoneagent.secondary.SecondaryPromptContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -42,7 +46,11 @@ internal fun AgentState.pendingPhoneQuestion(): TaskSession? = sessions.firstOrN
     it.mode == ConversationMode.PHONE && it.status == SessionStatus.NEEDS_USER && it.question != null
 }
 
-class AgentController(context: Context) {
+class AgentController(
+    context: Context,
+    private val preferredChannelProvider: () -> ExecutionChannel = { ExecutionChannel.MAIN_SCREEN },
+    private val secondaryEngine: SecondaryDisplayEngine? = null,
+) {
     private val appContext = context.applicationContext
     private val settingsStore = SettingsStore(context)
     private val drafts = context.getSharedPreferences("conversation_drafts", Context.MODE_PRIVATE)
@@ -479,11 +487,18 @@ class AgentController(context: Context) {
         }
     }
 
-    fun runSession(sessionId: String, settings: ModelSettings, fromHome: Boolean = false) {
+    fun runSession(
+        sessionId: String,
+        settings: ModelSettings,
+        fromHome: Boolean = false,
+        forceChannel: ExecutionChannel? = null,
+        onSecondaryStep: ((Int, String) -> Unit)? = null,
+    ) {
         val session = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         if (session.status == SessionStatus.RUNNING || session.status == SessionStatus.NEEDS_USER || session.tasks.none { it.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED) }) return
         if (session.archived) return
         if (session.mode == ConversationMode.CHAT) { runChat(sessionId, settings); return }
+        val channel = forceChannel ?: preferredChannelProvider()
         val reason = when {
             state.value.running -> "另一个任务还在处理，请稍后继续。"
             state.value.sessions.any { it.question != null } -> "另一个对话正在等你回答，请先处理那个问题。"
@@ -491,15 +506,31 @@ class AgentController(context: Context) {
             else -> runCatching { settings.validate() }.exceptionOrNull()?.message
         }
         if (reason != null) { updateSession(sessionId) { it.copy(notice = reason) }; status(reason); return }
-        launchOperation("正在恢复会话") {
+        launchOperation(if (channel == ExecutionChannel.SECONDARY_DISPLAY) "正在准备副屏通道" else "正在恢复会话") {
             activeSessionId = sessionId
-            journal.record("task_resumed", sessionId)
+            journal.record("task_resumed", sessionId, phase = channel.wireName)
             settings.validate()
             val activeService = requireService()
-            activeService.showStopControl()
+            val secondaryStatus = if (channel == ExecutionChannel.SECONDARY_DISPLAY) {
+                val engine = secondaryEngine
+                    ?: error("副屏引擎尚未初始化，请重启应用或切回主屏操控。")
+                engine.ensureSecondaryDisplayReady().getOrElse { failure ->
+                    error(failure.message ?: "副屏未连接，请先连接副屏或切回主屏操控。")
+                }
+            } else null
+            val targetDisplayId = secondaryStatus?.displayId ?: Display.DEFAULT_DISPLAY
+            val isSecondary = targetDisplayId != Display.DEFAULT_DISPLAY
+            if (isSecondary) {
+                secondaryEngine?.onTaskStarted(targetDisplayId, session.title)
+                mutableState.update { it.copy(secondaryPracticeStatus = "副屏 #$targetDisplayId 正在执行 · ${session.title}") }
+                log("已进入副屏不打扰执行通道 · displayId=$targetDisplayId (${secondaryStatus?.transport.orEmpty()})")
+            } else {
+                activeService.showStopControl()
+            }
+            try {
             updateSession(sessionId) { it.copy(status = SessionStatus.RUNNING, question = null, notice = "",
                 tasks = it.tasks.map { t -> if (t.status == TaskStatus.PAUSED && t.lastIssue.isBlank()) t.copy(lastIssue = session.notice.take(500)) else t }) }
-            if (fromHome) { activeService.execute(AgentAction("home", "从桌面开始")); delay(1000) }
+            if (fromHome && !isSecondary) { activeService.execute(AgentAction("home", "从桌面开始")); delay(1000) }
             var history = emptyList<String>()
             var inputFailures = 0
             var rejectedActions = 0
@@ -509,7 +540,11 @@ class AgentController(context: Context) {
                 ensureActive()
                 val latest = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: error("会话已删除")
                 val task = latest.tasks.firstOrNull { it.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED, TaskStatus.RUNNING) }
-                    ?: run { updateSession(sessionId) { it.copy(status = SessionStatus.COMPLETED) }; status("会话已完成"); return@launchOperation }
+                    ?: run {
+                        updateSession(sessionId) { it.copy(status = SessionStatus.COMPLETED) }
+                        status(if (isSecondary) "副屏任务已完成" else "会话已完成")
+                        return@launchOperation
+                    }
                 updateSession(sessionId) { it.copy(status = SessionStatus.RUNNING,
                     tasks = it.tasks.map { item -> if (item.id == task.id) item.copy(status = TaskStatus.RUNNING, startedAt = item.startedAt.takeIf { stamp -> stamp > 0 } ?: System.currentTimeMillis()) else item }) }
                 val progressGuard = ProgressGuard()
@@ -526,8 +561,14 @@ class AgentController(context: Context) {
                     ensureActive()
                     val live = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: error("会话已删除")
                     if (++taskSteps > 60) error("这件事已尝试 60 步仍未完成，已暂停，请补充更具体的要求")
-                    val frame = capture()
+                    val frame = capture(targetDisplayId)
                     val observed = frame.observation
+                    if (isSecondary) {
+                        val stepText = "第 $taskSteps 步 · ${observed?.packageName?.substringAfterLast('.').orEmpty().ifBlank { "副屏画面" }}"
+                        secondaryEngine?.updateLiveFrame(targetDisplayId, frame.bitmap, observed?.packageName.orEmpty(), taskSteps, stepText)
+                        mutableState.update { it.copy(secondaryPracticeStatus = "副屏 #$targetDisplayId $stepText") }
+                        onSecondaryStep?.invoke(taskSteps, stepText)
+                    }
                     journal.record("observation", sessionId, task.id, packageName = observed?.packageName.orEmpty(), count = observed?.targets?.size ?: 0)
                     if (latest.constraints == "overlay-answer-practice-v1") {
                         val answer = live.conversationMessages().lastOrNull { it.role == "user" && it.taskId == task.id }?.text.orEmpty()
@@ -563,7 +604,16 @@ class AgentController(context: Context) {
                         return@launchOperation
                     }
                     val decision = try {
-                        modelClient.nextDecision(settings, live.executionContext(live.tasks.first { it.id == task.id }) + "\n应用操作参考：" + AppPlaybooks.forScreen(observed?.packageName.orEmpty(), task.title) + "\n可直接打开的应用（open_app 仅接受此列表中的 package_name）：" +
+                        val secondaryHint = if (isSecondary) {
+                            "\n" + SecondaryPromptContext.build(
+                                displayId = targetDisplayId,
+                                transport = secondaryStatus?.transport.orEmpty(),
+                                resolution = secondaryStatus?.resolutionSummary.orEmpty(),
+                                mainDisplayPackage = activeService.foregroundPackage(Display.DEFAULT_DISPLAY),
+                                shizukuConnected = secondaryEngine?.shizukuBridge?.snapshot?.value?.isConnected == true,
+                            )
+                        } else ""
+                        modelClient.nextDecision(settings, live.executionContext(live.tasks.first { it.id == task.id }) + secondaryHint + "\n应用操作参考：" + AppPlaybooks.forScreen(observed?.packageName.orEmpty(), task.title) + "\n可直接打开的应用（open_app 仅接受此列表中的 package_name）：" +
                             org.json.JSONArray(activeService.launchableApps().map { (label, pkg) -> org.json.JSONObject().put("label", label).put("package_name", pkg) }), frame, history, task.attachments, availableFiles) { tool, success ->
                             journal.record("file_read", sessionId, task.id, action = tool, phase = if (success) "completed" else "failed")
                             status(if (success) "已读取文件资料，正在整理" else "文件读取失败，正在核对路径")
@@ -644,7 +694,7 @@ class AgentController(context: Context) {
                                         verified.also { url ->
                                             updateSession(sessionId) { s -> s.copy(tasks = s.tasks.map { t -> if (t.id == task.id) t.copy(copiedLink = url) else t }) }
                                         }
-                                    } else { activeService.execute(action, frame); "" }
+                                    } else { activeService.execute(action, frame, targetDisplayId); "" }
                                     updateSession(sessionId) { s -> s.copy(tasks = s.tasks.map { t -> if (t.id == task.id) t.checkpoint(action, observed, "submitted").let { if (copyTap > 0) it.copy(copyAttemptAt = copyTap) else it } else t }) }
                                     journal.record("action", sessionId, task.id, action.kind, "submitted", observed?.packageName.orEmpty())
                                     if (observed != null) progressGuard.submitted(action, observed)
@@ -670,6 +720,16 @@ class AgentController(context: Context) {
                                 delay(900)
                             }
                         }
+                    }
+                }
+            }
+            } finally {
+                if (isSecondary) {
+                    secondaryEngine?.onTaskEnded()
+                    mutableState.update {
+                        if (it.secondaryPracticeStatus.startsWith("副屏 #$targetDisplayId")) {
+                            it.copy(secondaryPracticeStatus = "")
+                        } else it
                     }
                 }
             }
@@ -733,6 +793,101 @@ class AgentController(context: Context) {
     fun captureScreen() = launchOperation("正在读取屏幕") {
         capture()
         status("截图已更新")
+    }
+
+    fun captureSecondaryPreview() = launchOperation("正在刷新副屏画面") {
+        val engine = secondaryEngine ?: error("副屏引擎尚未初始化")
+        val target = engine.ensureSecondaryDisplayReady().getOrElse { error(it.message ?: "副屏未连接") }
+        val displayId = checkNotNull(target.displayId) { "副屏编号无效" }
+        val frame = requireService().capture(displayId)
+        try {
+            val pkg = frame.observation?.packageName.orEmpty()
+            engine.updateLiveFrame(displayId, frame.bitmap, pkg, 0, "已刷新 · ${pkg.ifBlank { "副屏画面" }}")
+            status("副屏 #$displayId 画面已更新")
+            log("副屏 #$displayId 预览已刷新 · package=$pkg")
+        } finally {
+            frame.bitmap.recycle()
+        }
+    }
+
+    fun launchSettingsOnSecondary() = launchOperation("正在副屏打开系统设置") {
+        val engine = secondaryEngine ?: error("副屏引擎尚未初始化")
+        val target = engine.ensureSecondaryDisplayReady().getOrElse { error(it.message ?: "副屏未连接") }
+        val displayId = checkNotNull(target.displayId) { "副屏编号无效" }
+        val activeService = requireService()
+        activeService.execute(AgentAction("open_settings", "在副屏打开系统设置"), targetDisplayId = displayId)
+        delay(800)
+        val frame = activeService.capture(displayId)
+        try {
+            engine.updateLiveFrame(displayId, frame.bitmap, frame.observation?.packageName.orEmpty(), 0, "副屏已打开设置")
+            status("已在副屏 #$displayId 打开系统设置")
+        } finally {
+            frame.bitmap.recycle()
+        }
+    }
+
+    fun sendSecondaryBack() = launchOperation("正在向副屏发送返回") {
+        val engine = secondaryEngine ?: error("副屏引擎尚未初始化")
+        val target = engine.ensureSecondaryDisplayReady().getOrElse { error(it.message ?: "副屏未连接") }
+        val displayId = checkNotNull(target.displayId) { "副屏编号无效" }
+        val activeService = requireService()
+        val before = activeService.capture(displayId)
+        try {
+            activeService.execute(AgentAction("back", "副屏独立返回"), frame = before, targetDisplayId = displayId)
+        } finally {
+            before.bitmap.recycle()
+        }
+        delay(600)
+        val after = activeService.capture(displayId)
+        try {
+            engine.updateLiveFrame(displayId, after.bitmap, after.observation?.packageName.orEmpty(), 0, "副屏已执行返回")
+            status("已向副屏 #$displayId 执行返回（主屏不受影响）")
+        } finally {
+            after.bitmap.recycle()
+        }
+    }
+
+    internal suspend fun executeSecondaryTask(
+        goal: String,
+        targetPackage: String?,
+        onStep: (Int, String) -> Unit,
+    ): Result<String> {
+        val cleanGoal = goal.trim()
+        if (cleanGoal.isEmpty()) return Result.failure(IllegalArgumentException("副屏任务目标不能为空"))
+        if (state.value.running) return Result.failure(IllegalStateException("当前已有任务正在运行，请稍后重试"))
+        if (!state.value.connected) return Result.failure(IllegalStateException("无障碍操作服务未连接"))
+        val settings = loadSettings()
+        runCatching { settings.validate() }.onFailure { return Result.failure(it) }
+        val prompt = if (!targetPackage.isNullOrBlank()) {
+            "$cleanGoal\n（优先在副屏使用 open_app 打开 $targetPackage 执行）"
+        } else cleanGoal
+        val task = SessionTask(title = prompt, completion = cleanGoal)
+        val session = TaskSession(
+            title = cleanGoal.take(40),
+            goal = prompt,
+            tasks = listOf(task),
+            mode = ConversationMode.PHONE,
+            workspaceId = state.value.activeWorkspaceId,
+            messages = listOf(ConversationMessage(role = "user", text = cleanGoal, taskId = task.id)),
+        )
+        persistSessions(state.value.sessions + session)
+        selectSession(session.id)
+        runSession(
+            sessionId = session.id,
+            settings = settings,
+            fromHome = false,
+            forceChannel = ExecutionChannel.SECONDARY_DISPLAY,
+            onSecondaryStep = onStep,
+        )
+        operation?.join()
+        val finalSession = state.value.sessions.firstOrNull { it.id == session.id }
+            ?: return Result.failure(IllegalStateException("副屏任务会话已不存在"))
+        val finalTask = finalSession.tasks.firstOrNull { it.id == task.id }
+        return when (finalTask?.status) {
+            TaskStatus.COMPLETED -> Result.success(finalTask.result.ifBlank { "副屏任务已完成" })
+            TaskStatus.NEEDS_USER -> Result.failure(IllegalStateException(finalSession.question?.prompt ?: "副屏任务需要你进一步确认"))
+            else -> Result.failure(IllegalStateException(finalSession.notice.ifBlank { state.value.status }))
+        }
     }
 
     internal fun runSecondaryCalculatorPractice(calculation: SecondaryCalculation) = launchOperation("正在检查副屏") {
@@ -833,8 +988,8 @@ class AgentController(context: Context) {
 
     private fun requireService() = checkNotNull(service) { "请在系统设置中开启Vela 操作服务" }
 
-    private suspend fun capture(): ScreenFrame {
-        val frame = requireService().capture()
+    private suspend fun capture(targetDisplayId: Int = Display.DEFAULT_DISPLAY): ScreenFrame {
+        val frame = requireService().capture(targetDisplayId)
         mutableState.update { it.copy(screenshot = frame.bitmap) }
         return frame
     }

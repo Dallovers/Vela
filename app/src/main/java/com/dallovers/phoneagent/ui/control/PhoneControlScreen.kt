@@ -29,7 +29,9 @@ import com.dallovers.phoneagent.memory.AppRulePolicy
 import com.dallovers.phoneagent.memory.ApprovalPolicyMode
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.secondary.ExecutionChannel
+import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
+import com.dallovers.phoneagent.secondary.SecondaryEngineControlSection
 import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaPermissionRow
 import com.dallovers.phoneagent.ui.components.VelaSectionHeader
@@ -41,6 +43,7 @@ fun PhoneControlScreen(
     controller: AgentController,
     state: AgentState,
     memoryStore: OwnerMemoryStore,
+    secondaryEngine: SecondaryDisplayEngine,
     secondaryStatus: SecondaryDisplayStatus,
     onRefreshEnvironment: () -> Unit,
     onOpenLogs: () -> Unit,
@@ -153,7 +156,11 @@ fun PhoneControlScreen(
             HorizontalDivider(color = colors.outlineSubtle)
             VelaPermissionRow(
                 title = "副屏后台通道",
-                subtitle = if (secondaryStatus.available) "${secondaryStatus.displayName} (ID ${secondaryStatus.displayId})" else "当前支持 USB scrcpy 建屏，后续接入 Shizuku 拔线运行",
+                subtitle = if (secondaryStatus.available) {
+                    "${secondaryStatus.displayName} (ID ${secondaryStatus.displayId}) · ${secondaryStatus.transport}"
+                } else {
+                    "支持 USB scrcpy 与 Shizuku 无线虚拟副屏"
+                },
                 ready = secondaryStatus.available,
                 statusLabel = if (secondaryStatus.available) "已连接" else "待连接",
                 onClick = onRefreshEnvironment,
@@ -162,6 +169,14 @@ fun PhoneControlScreen(
                 Text(it, style = MaterialTheme.typography.bodySmall, color = colors.danger)
             }
         }
+
+        // Member A: Secondary Display Engine & Untethered Wireless Channel
+        SecondaryEngineControlSection(
+            engine = secondaryEngine,
+            controller = controller,
+            state = state,
+            onRefreshEnvironment = onRefreshEnvironment,
+        )
 
         // DSH-aligned Approval Safety Policy
         VelaSectionHeader(title = "安全确认策略")
