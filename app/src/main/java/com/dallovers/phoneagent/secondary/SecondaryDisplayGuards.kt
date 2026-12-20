@@ -249,13 +249,62 @@ enum class SecondaryStreamMode(val badge: String, val detail: String) {
 }
 
 object SecondaryStreamModeSelector {
-    fun choose(status: SecondaryDisplayStatus, shizukuConnected: Boolean): SecondaryStreamMode {
+    fun choose(
+        status: SecondaryDisplayStatus,
+        shizukuConnected: Boolean,
+        shizukuGranted: Boolean = status.shizukuGranted,
+    ): SecondaryStreamMode {
         if (!status.available || status.displayId == null) return SecondaryStreamMode.IDLE
-        return if (status.managedByVela && shizukuConnected) {
+        return if (status.managedByVela && (shizukuConnected || shizukuGranted)) {
             SecondaryStreamMode.HARDWARE_SURFACE
         } else {
             SecondaryStreamMode.LIVE_POLLING
         }
+    }
+}
+
+/** Pure aspect-ratio-preserving free-resize math for the floating secondary live window. */
+object SecondaryResizeCalculator {
+    const val MIN_WIDTH_DP = 140
+    const val MAX_WIDTH_DP = 300
+    const val COMPACT_WIDTH_DP = 168
+    const val EXPANDED_WIDTH_DP = 232
+
+    fun clampWidthDp(widthDp: Int): Int = widthDp.coerceIn(MIN_WIDTH_DP, MAX_WIDTH_DP)
+
+    fun computeViewportSizeDp(
+        widthDp: Int,
+        displayWidth: Int,
+        displayHeight: Int,
+    ): Pair<Int, Int> {
+        val clampedW = clampWidthDp(widthDp)
+        val aspect = if (displayWidth > 0 && displayHeight > 0) {
+            (displayHeight.toFloat() / displayWidth.toFloat()).coerceIn(1.25f, 2.25f)
+        } else {
+            16f / 9f
+        }
+        val heightDp = (clampedW * aspect).toInt().coerceIn(210, 480)
+        return clampedW to heightDp
+    }
+
+    fun applyCornerDrag(
+        startWidthDp: Int,
+        deltaXPx: Float,
+        deltaYPx: Float,
+        density: Float,
+        displayWidth: Int,
+        displayHeight: Int,
+    ): Pair<Int, Int> {
+        val safeDensity = density.coerceAtLeast(1f)
+        val aspect = if (displayWidth > 0 && displayHeight > 0) {
+            (displayHeight.toFloat() / displayWidth.toFloat()).coerceIn(1.25f, 2.25f)
+        } else {
+            16f / 9f
+        }
+        val deltaWFromX = deltaXPx / safeDensity
+        val deltaWFromY = (deltaYPx / safeDensity) / aspect
+        val combinedDelta = deltaWFromX * 0.65f + deltaWFromY * 0.35f
+        return computeViewportSizeDp((startWidthDp + combinedDelta).toInt(), displayWidth, displayHeight)
     }
 }
 

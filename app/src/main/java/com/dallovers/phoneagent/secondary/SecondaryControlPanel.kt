@@ -286,7 +286,7 @@ fun SecondaryEngineControlSection(
     }
 }
 
-/** Compact live peek sheet opened from the Chat secondary banner. */
+/** Redesigned compact live peek sheet opened from the Chat secondary banner (no dead blank box, zero bottom clipping). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SecondaryPeekBottomSheet(
@@ -298,78 +298,184 @@ fun SecondaryPeekBottomSheet(
 ) {
     val snap by engine.snapshot.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
+    val displayStatus = snap.displayStatus
+    val isHardwareCapable = SecondaryStreamModeSelector.choose(
+        status = displayStatus,
+        shizukuConnected = snap.shizuku.isConnected,
+        shizukuGranted = snap.shizuku.isGranted,
+    ) == SecondaryStreamMode.HARDWARE_SURFACE
+
+    // Automatically grab a fresh frame when opening the sheet so the viewport never stays blank.
+    LaunchedEffect(displayStatus.displayId, state.connected) {
+        if (displayStatus.available && state.connected && !state.running && snap.previewBitmap == null) {
+            controller.refreshSecondaryPreviewSilently()
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfaceCard,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Header row: Title + glowing live status pill + Channel Management link
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = if (snap.displayStatus.available) "副屏实时预览 · #${snap.displayStatus.displayId}" else "副屏未连接",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = snap.stepSummary.ifBlank { "${snap.displayStatus.transport} ${snap.displayStatus.resolutionSummary}".trim() },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
+                Text(
+                    text = "副屏实时预览",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                )
+                if (displayStatus.available && displayStatus.displayId != null) {
+                    VelaStatusPill(
+                        text = "#${displayStatus.displayId} · ${if (isHardwareCapable) "60fps" else "连续流"}",
+                        dotColor = colors.mintPulse,
+                        containerColor = colors.mintContainer,
+                        contentColor = colors.onMintContainer,
                     )
                 }
-                TextButton(onClick = { onDismiss(); onOpenControl() }) { Text("通道管理") }
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = { onDismiss(); onOpenControl() },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) { Text("通道管理 ›") }
             }
 
-            val bitmap = snap.previewBitmap?.takeIf { !it.isRecycled }
-            if (bitmap != null) {
+            // Compact metadata subtitle
+            Text(
+                text = if (displayStatus.available) {
+                    listOf(displayStatus.transport, displayStatus.resolutionSummary, snap.stepSummary.takeIf { it.isNotBlank() })
+                        .filterNotNull()
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                } else {
+                    "当前未连接虚拟副屏，请前往通道管理一键建屏或连接 USB scrcpy。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+                maxLines = 1,
+            )
+
+            // Centered sleek 9:16 phone-ratio live preview card (compact so all controls fit cleanly on screen)
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, colors.outlineSubtle),
-                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(
+                        width = 1.5.dp,
+                        color = if (displayStatus.available) colors.mintPulse.copy(alpha = 0.7f) else colors.outlineSubtle,
+                    ),
+                    color = colors.surfaceElevated,
+                    modifier = Modifier.width(156.dp).height(256.dp),
                 ) {
-                    Image(
-                        bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "副屏实时预览",
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                    )
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        val bitmap = snap.previewBitmap?.takeIf { !it.isRecycled }
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = "副屏实时画面",
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else if (displayStatus.available) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(14.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.mintPulse,
+                                )
+                                Text(
+                                    text = "正在同步副屏画面…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "副屏未连接",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
+                        }
+
+                        if (displayStatus.available) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = colors.surfaceCard.copy(alpha = 0.84f),
+                                border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.45f)),
+                                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                            ) {
+                                Text(
+                                    text = if (isHardwareCapable) "硬件直通 LIVE" else "连续流 LIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.mintPulse,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
                 }
-            } else {
+            }
+
+            // Primary full-width CTA: Open / Close Floating Live PiP Window
+            Button(
+                onClick = {
+                    engine.setMiniPreviewVisible(!snap.miniPreviewVisible)
+                    onDismiss()
+                },
+                enabled = displayStatus.available && state.connected,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.mintPulse,
+                    contentColor = colors.onMintPulse,
+                ),
+            ) {
                 Text(
-                    text = "暂无副屏截图，点击下方“刷新画面”或在副屏发起任务后自动更新。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary,
+                    text = if (snap.miniPreviewVisible) "关闭悬浮直播小窗" else "开启悬浮直播小窗",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
 
+            // Secondary 2-pill action row: Refresh Frame + Secondary Back (or Pause while running)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = { controller.captureSecondaryPreview() },
-                    enabled = snap.displayStatus.available && state.connected && !state.running,
-                    modifier = Modifier.weight(1f),
+                    enabled = displayStatus.available && state.connected && !state.running,
+                    modifier = Modifier.weight(1f).height(42.dp),
                     shape = RoundedCornerShape(999.dp),
                 ) { Text("刷新画面") }
-                Button(
-                    onClick = {
-                        engine.setMiniPreviewVisible(!snap.miniPreviewVisible)
-                        onDismiss()
-                    },
-                    enabled = snap.displayStatus.available && state.connected,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
-                ) { Text(if (snap.miniPreviewVisible) "关闭直播小窗" else "开启直播小窗") }
+                if (state.running) {
+                    OutlinedButton(
+                        onClick = { controller.stop("已暂停副屏任务"); onDismiss() },
+                        modifier = Modifier.weight(1f).height(42.dp),
+                        shape = RoundedCornerShape(999.dp),
+                    ) { Text("暂停任务", color = colors.danger) }
+                } else {
+                    OutlinedButton(
+                        onClick = { controller.sendSecondaryBack() },
+                        enabled = displayStatus.available && state.connected,
+                        modifier = Modifier.weight(1f).height(42.dp),
+                        shape = RoundedCornerShape(999.dp),
+                    ) { Text("副屏返回") }
+                }
             }
-            if (state.running) {
-                OutlinedButton(
-                    onClick = { controller.stop("已暂停副屏任务"); onDismiss() },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(999.dp),
-                ) { Text("暂停当前副屏任务", color = colors.danger) }
-            }
-            Spacer(Modifier.height(16.dp))
         }
     }
 }

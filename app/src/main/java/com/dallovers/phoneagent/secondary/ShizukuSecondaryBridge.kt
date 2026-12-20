@@ -8,9 +8,12 @@ import android.os.IBinder
 import android.view.Surface
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
@@ -55,6 +58,7 @@ class ShizukuSecondaryBridge(
     private var remote: IVelaDisplayShellService? = null
     @Volatile
     private var pendingBind: CompletableDeferred<IVelaDisplayShellService?>? = null
+    private val surfaceMutex = Mutex()
     private var listenersRegistered = false
 
     private val userServiceArgs by lazy {
@@ -279,14 +283,25 @@ class ShizukuSecondaryBridge(
 
     suspend fun attachPreviewSurface(displayId: Int, surface: Surface): Boolean =
         withContext(Dispatchers.IO) {
-            val service = ensureConnected() ?: return@withContext false
-            runCatching { service.attachPreviewSurface(displayId, surface) }.getOrDefault(false)
+            surfaceMutex.withLock {
+                repeat(2) { attempt ->
+                    val service = ensureConnected()
+                    if (service != null && surface.isValid) {
+                        val ok = runCatching { service.attachPreviewSurface(displayId, surface) }.getOrDefault(false)
+                        if (ok) return@withLock true
+                    }
+                    if (attempt == 0) delay(180L)
+                }
+                false
+            }
         }
 
     suspend fun detachPreviewSurface(displayId: Int): Boolean =
         withContext(Dispatchers.IO) {
-            val service = remote ?: return@withContext false
-            runCatching { service.detachPreviewSurface(displayId) }.getOrDefault(false)
+            surfaceMutex.withLock {
+                val service = remote ?: return@withLock false
+                runCatching { service.detachPreviewSurface(displayId) }.getOrDefault(false)
+            }
         }
 
     private fun hasShizukuPermission(): Boolean = runCatching {

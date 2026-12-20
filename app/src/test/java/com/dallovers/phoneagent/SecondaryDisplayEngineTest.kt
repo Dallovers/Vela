@@ -9,6 +9,7 @@ import com.dallovers.phoneagent.secondary.SecondaryDisplayCandidate
 import com.dallovers.phoneagent.secondary.SecondaryDisplayDetector
 import com.dallovers.phoneagent.secondary.SecondaryNavigationPlanner
 import com.dallovers.phoneagent.secondary.SecondaryPromptContext
+import com.dallovers.phoneagent.secondary.SecondaryResizeCalculator
 import com.dallovers.phoneagent.secondary.SecondaryShellCommandPolicy
 import com.dallovers.phoneagent.secondary.SecondaryStreamMode
 import com.dallovers.phoneagent.secondary.SecondaryStreamModeSelector
@@ -230,12 +231,36 @@ class SecondaryDisplayEngineTest {
             shizukuGranted = true,
         )
         assertEquals(SecondaryStreamMode.HARDWARE_SURFACE, SecondaryStreamModeSelector.choose(shizukuDisplay, shizukuConnected = true))
-        assertEquals(SecondaryStreamMode.LIVE_POLLING, SecondaryStreamModeSelector.choose(shizukuDisplay, shizukuConnected = false))
+        // Still chooses HARDWARE_SURFACE when Shizuku is granted so attachPreviewSurface can bind lazily without falling back to 1 FPS.
+        assertEquals(SecondaryStreamMode.HARDWARE_SURFACE, SecondaryStreamModeSelector.choose(shizukuDisplay, shizukuConnected = false))
+        assertEquals(SecondaryStreamMode.LIVE_POLLING, SecondaryStreamModeSelector.choose(shizukuDisplay, shizukuConnected = false, shizukuGranted = false))
 
         val scrcpyDisplay = SecondaryDisplayDetector.selectBest(
             candidates = listOf(SecondaryDisplayCandidate(displayId = 3, name = "scrcpy", valid = true)),
         )
         assertEquals(SecondaryStreamMode.LIVE_POLLING, SecondaryStreamModeSelector.choose(scrcpyDisplay, shizukuConnected = true))
+    }
+
+    @Test
+    fun resizeCalculatorClampsAndPreservesAspectRatioOnCornerDrag() {
+        val (minW, minH) = SecondaryResizeCalculator.computeViewportSizeDp(80, 720, 1280)
+        assertEquals(SecondaryResizeCalculator.MIN_WIDTH_DP, minW)
+        assertTrue(minH > minW)
+
+        val (maxW, maxH) = SecondaryResizeCalculator.computeViewportSizeDp(500, 720, 1280)
+        assertEquals(SecondaryResizeCalculator.MAX_WIDTH_DP, maxW)
+        assertTrue(maxH <= 480)
+
+        val (grownW, grownH) = SecondaryResizeCalculator.applyCornerDrag(
+            startWidthDp = 168,
+            deltaXPx = 140f,
+            deltaYPx = 200f,
+            density = 3.5f,
+            displayWidth = 720,
+            displayHeight = 1280,
+        )
+        assertTrue("Dragging outward should grow width ($grownW > 168)", grownW > 168)
+        assertTrue("Height should scale proportionally ($grownH > 298)", grownH > 298)
     }
 
     @Test

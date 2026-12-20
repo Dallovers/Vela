@@ -141,7 +141,7 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
         _snapshot.update { current ->
             val visible = current.miniPreviewVisible && status.available
             val streamMode = if (visible) {
-                SecondaryStreamModeSelector.choose(status, shizuku.isConnected)
+                SecondaryStreamModeSelector.choose(status, shizuku.isConnected, shizuku.isGranted)
             } else SecondaryStreamMode.IDLE
             current.copy(
                 displayStatus = status,
@@ -177,7 +177,7 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
             return
         }
         val mode = if (visible) {
-            SecondaryStreamModeSelector.choose(status, _snapshot.value.shizuku.isConnected)
+            SecondaryStreamModeSelector.choose(status, _snapshot.value.shizuku.isConnected, _snapshot.value.shizuku.isGranted)
         } else SecondaryStreamMode.IDLE
         _snapshot.update { it.copy(miniPreviewVisible = visible, liveStreamMode = mode) }
     }
@@ -315,6 +315,13 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
         }
     }
 
+    fun getPreferredOverlayWidthDp(): Int =
+        SecondaryResizeCalculator.clampWidthDp(prefs.getInt(KEY_OVERLAY_WIDTH_DP, SecondaryResizeCalculator.COMPACT_WIDTH_DP))
+
+    fun savePreferredOverlayWidthDp(widthDp: Int) {
+        prefs.edit().putInt(KEY_OVERLAY_WIDTH_DP, SecondaryResizeCalculator.clampWidthDp(widthDp)).apply()
+    }
+
     fun clearNotice() {
         _snapshot.update { it.copy(notice = "") }
     }
@@ -341,6 +348,7 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     companion object {
         private const val KEY_PROFILE_ID = "profile_id"
         private const val KEY_AUTO_DESTROY_IDLE = "auto_destroy_idle"
+        private const val KEY_OVERLAY_WIDTH_DP = "overlay_width_dp"
         private const val IDLE_AUTO_DESTROY_MS = 90_000L
     }
 }

@@ -811,6 +811,21 @@ class AgentController(
         }
     }
 
+    /** Lightweight one-shot frame grab when opening the Peek Bottom Sheet without locking task state. */
+    fun refreshSecondaryPreviewSilently() {
+        val engine = secondaryEngine ?: return
+        val activeService = service ?: return
+        val displayId = engine.currentStatus().displayId ?: return
+        scope.launch {
+            val bmp = activeService.tryCapturePreviewBitmap(displayId) ?: return@launch
+            try {
+                engine.updatePreviewFrameOnly(displayId, bmp)
+            } finally {
+                bmp.recycle()
+            }
+        }
+    }
+
     fun launchSettingsOnSecondary() = launchOperation("正在副屏打开系统设置") {
         val engine = secondaryEngine ?: error("副屏引擎尚未初始化")
         val target = engine.ensureSecondaryDisplayReady().getOrElse { error(it.message ?: "副屏未连接") }
