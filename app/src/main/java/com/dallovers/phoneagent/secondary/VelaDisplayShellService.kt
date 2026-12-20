@@ -7,6 +7,7 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.view.Display
 import android.view.Surface
 import java.util.concurrent.TimeUnit
@@ -211,11 +212,14 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
         for (flags in flagSets) {
             val created = runCatching {
                 dm.createVirtualDisplay(name, width, height, dpi, reader.surface, flags)
+            }.onFailure { err ->
+                Log.w("VelaDisplayShell", "createVirtualDisplay flags=$flags failed: ${err.javaClass.simpleName}: ${err.message}")
             }.getOrNull()
             if (created != null && created.display != null && created.display.isValid) {
                 readerThread = thread
                 imageReader = reader
                 virtualDisplay = created
+                Log.i("VelaDisplayShell", "createVirtualDisplay succeeded id=${created.display.displayId} flags=$flags")
                 return created.display.displayId
             }
             runCatching { created?.release() }
@@ -237,8 +241,14 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
         readerThread = null
     }
 
-    private fun resolveDisplayManager(): DisplayManager? =
-        context?.getSystemService(DisplayManager::class.java)
+    private fun resolveDisplayManager(): DisplayManager? {
+        val base = context ?: return null
+        val shellCtx = runCatching {
+            base.createPackageContext("com.android.shell", Context.CONTEXT_IGNORE_SECURITY)
+        }.getOrNull() ?: base
+        return shellCtx.getSystemService(DisplayManager::class.java)
+            ?: base.getSystemService(DisplayManager::class.java)
+    }
 
     private data class CommandOutput(val exitCode: Int, val output: String)
 
