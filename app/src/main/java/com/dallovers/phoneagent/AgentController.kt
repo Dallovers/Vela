@@ -81,6 +81,8 @@ class AgentController(
     private var operation: Job? = null
     private var generation = 0L
     private var answerResume: Job? = null
+    @Volatile
+    private var activeExecutionDisplayId: Int = Display.DEFAULT_DISPLAY
     private var activeSessionId: String? = null
 
     private var trackedQuestionId: String? = null
@@ -518,19 +520,20 @@ class AgentController(
                     error(failure.message ?: "副屏未连接，请先连接副屏或切回主屏操控。")
                 }
             } else null
-            val targetDisplayId = secondaryStatus?.displayId ?: Display.DEFAULT_DISPLAY
-            val isSecondary = targetDisplayId != Display.DEFAULT_DISPLAY
-            if (isSecondary) {
-                secondaryEngine?.onTaskStarted(targetDisplayId, session.title)
-                mutableState.update { it.copy(secondaryPracticeStatus = "副屏 #$targetDisplayId 正在执行 · ${session.title}") }
-                log("已进入副屏不打扰执行通道 · displayId=$targetDisplayId (${secondaryStatus?.transport.orEmpty()})")
+            val initialDisplayId = secondaryStatus?.displayId ?: Display.DEFAULT_DISPLAY
+            activeExecutionDisplayId = initialDisplayId
+            val startedOnSecondary = initialDisplayId != Display.DEFAULT_DISPLAY
+            if (startedOnSecondary) {
+                secondaryEngine?.onTaskStarted(initialDisplayId, session.title)
+                mutableState.update { it.copy(secondaryPracticeStatus = "副屏 #$initialDisplayId 正在执行 · ${session.title}") }
+                log("已进入副屏不打扰执行通道 · displayId=$initialDisplayId (${secondaryStatus?.transport.orEmpty()})")
             } else {
                 activeService.showStopControl()
             }
             try {
             updateSession(sessionId) { it.copy(status = SessionStatus.RUNNING, question = null, notice = "",
                 tasks = it.tasks.map { t -> if (t.status == TaskStatus.PAUSED && t.lastIssue.isBlank()) t.copy(lastIssue = session.notice.take(500)) else t }) }
-            if (fromHome && !isSecondary) { activeService.execute(AgentAction("home", "从桌面开始")); delay(1000) }
+            if (fromHome && !startedOnSecondary) { activeService.execute(AgentAction("home", "从桌面开始")); delay(1000) }
             var history = emptyList<String>()
             var inputFailures = 0
             var rejectedActions = 0
@@ -542,7 +545,7 @@ class AgentController(
                 val task = latest.tasks.firstOrNull { it.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED, TaskStatus.RUNNING) }
                     ?: run {
                         updateSession(sessionId) { it.copy(status = SessionStatus.COMPLETED) }
-                        status(if (isSecondary) "副屏任务已完成" else "会话已完成")
+                        status(if (activeExecutionDisplayId != Display.DEFAULT_DISPLAY) "副屏任务已完成" else "会话已完成")
                         return@launchOperation
                     }
                 updateSession(sessionId) { it.copy(status = SessionStatus.RUNNING,
@@ -559,14 +562,16 @@ class AgentController(
                 var taskComplete = false
                 while (!taskComplete) {
                     ensureActive()
+                    val stepDisplayId = activeExecutionDisplayId
+                    val stepIsSecondary = stepDisplayId != Display.DEFAULT_DISPLAY
                     val live = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: error("会话已删除")
                     if (++taskSteps > 60) error("这件事已尝试 60 步仍未完成，已暂停，请补充更具体的要求")
-                    val frame = capture(targetDisplayId)
+                    val frame = capture(stepDisplayId)
                     val observed = frame.observation
-                    if (isSecondary) {
+                    if (stepIsSecondary) {
                         val stepText = "第 $taskSteps 步 · ${observed?.packageName?.substringAfterLast('.').orEmpty().ifBlank { "副屏画面" }}"
-                        secondaryEngine?.updateLiveFrame(targetDisplayId, frame.bitmap, observed?.packageName.orEmpty(), taskSteps, stepText)
-                        mutableState.update { it.copy(secondaryPracticeStatus = "副屏 #$targetDisplayId $stepText") }
+                        secondaryEngine?.updateLiveFrame(stepDisplayId, frame.bitmap, observed?.packageName.orEmpty(), taskSteps, stepText)
+                        mutableState.update { it.copy(secondaryPracticeStatus = "副屏 #$stepDisplayId $stepText") }
                         onSecondaryStep?.invoke(taskSteps, stepText)
                     }
                     journal.record("observation", sessionId, task.id, packageName = observed?.packageName.orEmpty(), count = observed?.targets?.size ?: 0)
@@ -604,9 +609,9 @@ class AgentController(
                         return@launchOperation
                     }
                     val decision = try {
-                        val secondaryHint = if (isSecondary) {
+                        val secondaryHint = if (stepIsSecondary) {
                             "\n" + SecondaryPromptContext.build(
-                                displayId = targetDisplayId,
+                                displayId = stepDisplayId,
                                 transport = secondaryStatus?.transport.orEmpty(),
                                 resolution = secondaryStatus?.resolutionSummary.orEmpty(),
                                 mainDisplayPackage = activeService.foregroundPackage(Display.DEFAULT_DISPLAY),
@@ -630,6 +635,14 @@ class AgentController(
                     }
                     rejectedActions = 0
                     ensureActive()
+                    if (activeExecutionDisplayId != stepDisplayId) {
+                        val handoffNote = "用户已将当前页面从副屏切到主屏继续执行，正在用主屏最新画面无缝接着推进，任务未中断。"
+                        log(handoffNote)
+                        history = (history + handoffNote).takeLast(8)
+                        modelClient.recordOutcome(handoffNote)
+                        delay(350)
+                        continue
+                    }
                     journal.record("decision", sessionId, task.id, phase = when (decision) { is AgentDecision.Act -> "act"; is AgentDecision.AskUser -> "ask_user"; is AgentDecision.Complete -> "complete"; is AgentDecision.FileRead -> "file" })
                     when (decision) {
                         is AgentDecision.FileRead -> error("文件请求应在模型工具循环内执行")
@@ -695,7 +708,7 @@ class AgentController(
                                         verified.also { url ->
                                             updateSession(sessionId) { s -> s.copy(tasks = s.tasks.map { t -> if (t.id == task.id) t.copy(copiedLink = url) else t }) }
                                         }
-                                    } else { activeService.execute(action, frame, targetDisplayId); "" }
+                                    } else { activeService.execute(action, frame, stepDisplayId); "" }
                                     updateSession(sessionId) { s -> s.copy(tasks = s.tasks.map { t -> if (t.id == task.id) t.checkpoint(action, observed, "submitted").let { if (copyTap > 0) it.copy(copyAttemptAt = copyTap) else it } else t }) }
                                     journal.record("action", sessionId, task.id, action.kind, "submitted", observed?.packageName.orEmpty())
                                     if (observed != null) progressGuard.submitted(action, observed)
@@ -725,10 +738,14 @@ class AgentController(
                 }
             }
             } finally {
-                if (isSecondary) {
+                val endedOnSecondary = activeExecutionDisplayId != Display.DEFAULT_DISPLAY
+                activeExecutionDisplayId = Display.DEFAULT_DISPLAY
+                if (endedOnSecondary) {
                     secondaryEngine?.onTaskEnded()
+                }
+                if (startedOnSecondary) {
                     mutableState.update {
-                        if (it.secondaryPracticeStatus.startsWith("副屏 #$targetDisplayId")) {
+                        if (it.secondaryPracticeStatus.startsWith("副屏 #$initialDisplayId")) {
                             it.copy(secondaryPracticeStatus = "")
                         } else it
                     }
@@ -863,23 +880,37 @@ class AgentController(
         }
     }
 
-    /** Moves the currently active page on the secondary display straight to Display #0 for direct user control. */
+    /**
+     * Moves the currently active page on the secondary display straight to Display #0 for direct user control.
+     * When an AI task is currently running on the secondary display, seamlessly hands off the live AI loop
+     * to Display #0 without stopping or disconnecting the task!
+     */
     fun switchSecondaryToMainDisplay(onDone: (() -> Unit)? = null) {
         val engine = secondaryEngine ?: return
         val displayId = engine.currentStatus().displayId ?: run {
             status("当前未连接虚拟副屏")
             return
         }
-        if (state.value.running) {
-            stop("已将副屏页面切到主屏供你直接操作")
-        }
+        val handoffActiveAiTask = state.value.running && activeExecutionDisplayId == displayId
         val fallbackPkg = service?.foregroundPackage(displayId).orEmpty()
             .ifBlank { engine.snapshot.value.activePackage }
         scope.launch {
-            val result = engine.moveTopAppToMainDisplay(displayId, fallbackPackage = fallbackPkg)
+            val result = engine.moveTopAppToMainDisplay(
+                sourceDisplayId = displayId,
+                fallbackPackage = fallbackPkg,
+                keepRunningTask = handoffActiveAiTask,
+            )
             result.onSuccess { msg ->
-                status("已将副屏页面切到主屏，可直接操作")
-                log("副屏 #$displayId 切到主屏成功 · $msg")
+                if (handoffActiveAiTask) {
+                    activeExecutionDisplayId = Display.DEFAULT_DISPLAY
+                    service?.showStopControl()
+                    mutableState.update { it.copy(secondaryPracticeStatus = "") }
+                    status("已切到主屏，AI 任务未中断并继续执行中")
+                    log("副屏 #$displayId 已无缝切到主屏，AI 任务继续在主屏执行 · $msg")
+                } else {
+                    status("已将副屏页面切到主屏，可直接操作")
+                    log("副屏 #$displayId 切到主屏成功 · $msg")
+                }
                 onDone?.invoke()
             }.onFailure { err ->
                 val msg = err.message ?: "切换主屏失败"

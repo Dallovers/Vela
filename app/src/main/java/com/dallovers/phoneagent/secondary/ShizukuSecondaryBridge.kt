@@ -281,6 +281,24 @@ class ShizukuSecondaryBridge(
             runCatching { service.sendKeyEventOnDisplay(displayId, keyCode) }.getOrDefault(false)
         }
 
+    suspend fun injectTapOnDisplay(displayId: Int, x: Int, y: Int): Boolean =
+        withContext(Dispatchers.IO) {
+            val service = ensureConnected() ?: return@withContext false
+            runCatching { service.injectTapOnDisplay(displayId, x, y) }.getOrDefault(false)
+        }
+
+    suspend fun injectSwipeOnDisplay(
+        displayId: Int,
+        startX: Int,
+        startY: Int,
+        endX: Int,
+        endY: Int,
+        durationMs: Int,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val service = ensureConnected() ?: return@withContext false
+        runCatching { service.injectSwipeOnDisplay(displayId, startX, startY, endX, endY, durationMs) }.getOrDefault(false)
+    }
+
     suspend fun moveTopTaskToMainDisplay(sourceDisplayId: Int): Result<String> =
         withContext(Dispatchers.IO) {
             val service = ensureConnected()

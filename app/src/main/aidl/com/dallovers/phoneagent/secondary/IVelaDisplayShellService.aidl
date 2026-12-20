@@ -11,6 +11,8 @@ interface IVelaDisplayShellService {
     String launchPackageOnDisplay(int displayId, String packageName, String componentName);
     String launchSettingsOnDisplay(int displayId);
     boolean sendKeyEventOnDisplay(int displayId, int keyCode);
+    boolean injectTapOnDisplay(int displayId, int x, int y);
+    boolean injectSwipeOnDisplay(int displayId, int startX, int startY, int endX, int endY, int durationMs);
     String moveTopTaskToMainDisplay(int sourceDisplayId);
     void destroy();
 }

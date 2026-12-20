@@ -269,14 +269,19 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     suspend fun moveTopAppToMainDisplay(
         sourceDisplayId: Int,
         fallbackPackage: String = "",
+        keepRunningTask: Boolean = false,
     ): Result<String> {
         if (sourceDisplayId <= Display.DEFAULT_DISPLAY) {
             return Result.failure(IllegalStateException("当前没有可切换的副屏"))
         }
         val moved = shizukuBridge.moveTopTaskToMainDisplay(sourceDisplayId)
         if (moved.isSuccess) {
-            setMiniPreviewVisible(false)
-            _snapshot.update { it.copy(notice = "已将副屏当前页面切到主屏，可直接操作") }
+            if (keepRunningTask) {
+                onTaskMigratedToMainDisplay()
+            } else {
+                setMiniPreviewVisible(false)
+                _snapshot.update { it.copy(notice = "已将副屏当前页面切到主屏，可直接操作") }
+            }
             return Result.success("已将副屏当前页面切到主屏（${moved.getOrDefault("")}）")
         }
         val pkg = fallbackPackage.ifBlank { _snapshot.value.activePackage }.trim()
@@ -292,8 +297,12 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
                     true
                 }.getOrDefault(false)
                 if (launched) {
-                    setMiniPreviewVisible(false)
-                    _snapshot.update { it.copy(notice = "已在主屏打开副屏应用，可直接操作") }
+                    if (keepRunningTask) {
+                        onTaskMigratedToMainDisplay()
+                    } else {
+                        setMiniPreviewVisible(false)
+                        _snapshot.update { it.copy(notice = "已在主屏打开副屏应用，可直接操作") }
+                    }
                     return Result.success("已在主屏打开 $pkg")
                 }
             }
@@ -306,6 +315,23 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
         }
         _snapshot.update { it.copy(notice = msg) }
         return Result.failure(IllegalStateException(msg))
+    }
+
+    /**
+     * Detaches the active task from the secondary display after the user teleports it to Display #0,
+     * so secondary overlay hides cleanly and secondary idle/disconnect never interrupts the continuing AI task.
+     */
+    fun onTaskMigratedToMainDisplay() {
+        idleDestroyJob?.cancel()
+        _snapshot.update {
+            it.copy(
+                runningTask = false,
+                activeDisplayId = null,
+                miniPreviewVisible = false,
+                liveStreamMode = SecondaryStreamMode.IDLE,
+                notice = "已将副屏页面切到主屏，AI 任务未中断并继续在主屏执行",
+            )
+        }
     }
 
     /**

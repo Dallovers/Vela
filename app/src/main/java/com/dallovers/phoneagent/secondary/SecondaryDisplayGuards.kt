@@ -184,6 +184,24 @@ object SecondaryShellCommandPolicy {
         return listOf("input", "-d", displayId.toString(), "keyevent", keyCode.toString())
     }
 
+    fun buildTapCommand(displayId: Int, x: Int, y: Int): List<String> {
+        require(displayId > 0) { "副屏 displayId 必须大于 0" }
+        require(x in 0..4096 && y in 0..4096) { "副屏点击坐标越界: ($x,$y)" }
+        return listOf("input", "-d", displayId.toString(), "tap", x.toString(), y.toString())
+    }
+
+    fun buildSwipeCommand(displayId: Int, startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int): List<String> {
+        require(displayId > 0) { "副屏 displayId 必须大于 0" }
+        require(startX in 0..4096 && startY in 0..4096 && endX in 0..4096 && endY in 0..4096) {
+            "副屏滑动坐标越界: ($startX,$startY)->($endX,$endY)"
+        }
+        val safeDuration = durationMs.coerceIn(50, 3000)
+        return listOf(
+            "input", "-d", displayId.toString(),
+            "swipe", startX.toString(), startY.toString(), endX.toString(), endY.toString(), safeDuration.toString(),
+        )
+    }
+
     fun buildOverlayCreateCommand(spec: String): List<String> {
         require(safeDisplaySpecRegex.matches(spec)) { "无效的虚拟副屏规格: $spec" }
         return listOf("settings", "put", "global", "overlay_display_devices", spec)

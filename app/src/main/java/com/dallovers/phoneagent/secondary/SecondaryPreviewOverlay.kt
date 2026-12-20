@@ -539,24 +539,16 @@ internal class SecondaryPreviewOverlay(
         card.addView(caption)
 
         fun triggerSwitchToMainScreen() {
-            val targetId = boundDisplayId ?: return
-            if (engine.snapshot.value.runningTask) {
-                controller.stop("已将副屏页面切到主屏供你直接操作")
+            manualFeedback = if (engine.snapshot.value.runningTask) {
+                "正在切到主屏（AI 不中断）…"
+            } else {
+                "正在切到主屏…"
             }
-            val fallbackPkg = phoneService?.foregroundPackage(targetId).orEmpty()
-                .ifBlank { engine.snapshot.value.activePackage }
-            manualFeedback = "正在切到主屏…"
             updateViews(engine.snapshot.value)
-            scope.launch {
-                val res = engine.moveTopAppToMainDisplay(targetId, fallbackPackage = fallbackPkg)
-                if (res.isFailure) {
-                    manualFeedback = res.exceptionOrNull()?.message ?: "副屏当前无打开页面"
-                    updateViews(engine.snapshot.value)
-                }
-            }
+            controller.switchSecondaryToMainDisplay()
         }
 
-        // Bottom Dock A: Watching Mode ("接管操控" + "切到主屏" / "暂停")
+        // Bottom Dock A: Watching Mode ("接管操控" + ALWAYS-VISIBLE "切到主屏")
         val watchDock = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -596,28 +588,30 @@ internal class SecondaryPreviewOverlay(
             }
             setOnClickListener { triggerSwitchToMainScreen() }
         }
+        watchDock.addView(takeoverStartBtn)
+        watchDock.addView(watchSwitchMainBtn)
+        card.addView(watchDock)
+
+        // Slim secondary row shown only while AI is running in Watch mode so "切到主屏" stays ALWAYS visible
         val pauseBtn = TextView(service).apply {
-            text = "暂停"
-            textSize = 12.5f
+            text = "暂停 AI 任务"
+            textSize = 12f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            minHeight = dp(40)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            minHeight = dp(34)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(184, 58, 58))
                 cornerRadius = dp(999).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 0.78f).apply {
-                marginStart = dp(8)
+            layoutParams = LinearLayout.LayoutParams(initialW, dp(34)).apply {
+                topMargin = dp(6)
             }
             visibility = View.GONE
             setOnClickListener { controller.stop("已从直播小窗暂停副屏任务") }
         }
-        watchDock.addView(takeoverStartBtn)
-        watchDock.addView(watchSwitchMainBtn)
-        watchDock.addView(pauseBtn)
-        card.addView(watchDock)
+        card.addView(pauseBtn)
 
         // Bottom Dock B: Takeover Mode ("切到主屏" + high-contrast "取消接管")
         val takeoverDock = LinearLayout(service).apply {
@@ -856,6 +850,7 @@ internal class SecondaryPreviewOverlay(
         }
         captionView?.layoutParams = (captionView?.layoutParams as? LinearLayout.LayoutParams)?.apply { width = w }
         watchDockView?.layoutParams = (watchDockView?.layoutParams as? LinearLayout.LayoutParams)?.apply { width = w }
+        pauseBtnView?.layoutParams = (pauseBtnView?.layoutParams as? LinearLayout.LayoutParams)?.apply { width = w }
         takeoverDockView?.layoutParams = (takeoverDockView?.layoutParams as? LinearLayout.LayoutParams)?.apply { width = w }
         resizeFooterView?.layoutParams = (resizeFooterView?.layoutParams as? LinearLayout.LayoutParams)?.apply { width = w }
 
@@ -895,7 +890,7 @@ internal class SecondaryPreviewOverlay(
             }
         }
         pauseBtnView?.visibility = if (snapshot.runningTask && !takeoverActive) View.VISIBLE else View.GONE
-        watchSwitchMainBtnView?.visibility = if (!snapshot.runningTask && !takeoverActive) View.VISIBLE else View.GONE
+        watchSwitchMainBtnView?.visibility = View.VISIBLE
     }
 
     fun destroy() {

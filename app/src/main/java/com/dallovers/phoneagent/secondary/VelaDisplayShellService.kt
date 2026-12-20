@@ -181,6 +181,16 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
         return runAllowlistedCommand(cmd).exitCode == 0
     }
 
+    override fun injectTapOnDisplay(displayId: Int, x: Int, y: Int): Boolean {
+        val cmd = SecondaryShellCommandPolicy.buildTapCommand(displayId, x, y)
+        return runAllowlistedCommand(cmd).exitCode == 0
+    }
+
+    override fun injectSwipeOnDisplay(displayId: Int, startX: Int, startY: Int, endX: Int, endY: Int, durationMs: Int): Boolean {
+        val cmd = SecondaryShellCommandPolicy.buildSwipeCommand(displayId, startX, startY, endX, endY, durationMs)
+        return runAllowlistedCommand(cmd).exitCode == 0
+    }
+
     override fun moveTopTaskToMainDisplay(sourceDisplayId: Int): String {
         if (sourceDisplayId <= Display.DEFAULT_DISPLAY) return "ERR:invalid_display"
         val listResult = runAllowlistedCommand(

@@ -90,6 +90,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     private var screenSequence = 0L
     private var lastScreenshotAtMs = 0L
     private val screenshotMutex = Mutex()
+    private val lastSecondaryTapByDisplay = mutableMapOf<Int, Pair<Int, Int>>()
     private var lastObservation: ScreenObservation? = null
     private var lastTargetDiagnostic = "尚未执行目标点击"
     private val windowManager get() = getSystemService(WindowManager::class.java)
@@ -274,6 +275,41 @@ class PhoneAccessibilityService : AccessibilityService() {
         check(displayId != Display.DEFAULT_DISPLAY) { "仅支持向副屏转发接管手势" }
         check(!getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "手机已锁屏" }
         check(isDisplayValid(displayId)) { "副屏已断开" }
+        val shizukuGranted = secondaryEngine.shizukuBridge.snapshot.value.isGranted
+        when (gesture) {
+            is SecondaryTouchGesture.Tap -> {
+                val tx = gesture.x.toInt()
+                val ty = gesture.y.toInt()
+                lastSecondaryTapByDisplay[displayId] = tx to ty
+                if (shizukuGranted && secondaryEngine.shizukuBridge.injectTapOnDisplay(displayId, tx, ty)) {
+                    return
+                }
+            }
+            is SecondaryTouchGesture.Swipe -> {
+                if (shizukuGranted && secondaryEngine.shizukuBridge.injectSwipeOnDisplay(
+                        displayId,
+                        gesture.startX.toInt(),
+                        gesture.startY.toInt(),
+                        gesture.endX.toInt(),
+                        gesture.endY.toInt(),
+                        gesture.durationMs.toInt(),
+                    )
+                ) {
+                    return
+                }
+            }
+            is SecondaryTouchGesture.LongPress -> {
+                val tx = gesture.x.toInt()
+                val ty = gesture.y.toInt()
+                lastSecondaryTapByDisplay[displayId] = tx to ty
+                if (shizukuGranted && secondaryEngine.shizukuBridge.injectSwipeOnDisplay(
+                        displayId, tx, ty, tx, ty, gesture.durationMs.toInt(),
+                    )
+                ) {
+                    return
+                }
+            }
+        }
         val path = Path()
         val durationMs = when (gesture) {
             is SecondaryTouchGesture.Tap -> {
@@ -405,16 +441,14 @@ class PhoneAccessibilityService : AccessibilityService() {
                 val bounds = displayBounds(targetDisplayId, frame?.bitmap)
                 val width = frame?.bitmap?.width ?: bounds.width()
                 val height = frame?.bitmap?.height ?: bounds.height()
+                val startPx = SecondaryCoordinateScaler.normalizedToPixel(action.x, width)
+                val startPy = SecondaryCoordinateScaler.normalizedToPixel(action.y, height)
+                val endPx = SecondaryCoordinateScaler.normalizedToPixel(action.endX, width)
+                val endPy = SecondaryCoordinateScaler.normalizedToPixel(action.endY, height)
                 val path = Path().apply {
-                    moveTo(
-                        SecondaryCoordinateScaler.normalizedToPixel(action.x, width),
-                        SecondaryCoordinateScaler.normalizedToPixel(action.y, height),
-                    )
+                    moveTo(startPx, startPy)
                     if (action.kind == "swipe") {
-                        lineTo(
-                            SecondaryCoordinateScaler.normalizedToPixel(action.endX, width),
-                            SecondaryCoordinateScaler.normalizedToPixel(action.endY, height),
-                        )
+                        lineTo(endPx, endPy)
                     }
                 }
                 val duration = when (action.kind) {
@@ -441,7 +475,30 @@ class PhoneAccessibilityService : AccessibilityService() {
                             if (isSecondary) "手势提交前副屏应用已变化，未执行" else "手势提交前应用已变化，未执行"
                         )
                     }
-                    dispatchGestureAwaited(gesture, isSecondary)
+                    if (isSecondary) {
+                        if (action.kind != "swipe") {
+                            lastSecondaryTapByDisplay[targetDisplayId] = startPx.toInt() to startPy.toInt()
+                        }
+                        val shizukuInjected = if (secondaryEngine.shizukuBridge.snapshot.value.isGranted) {
+                            when (action.kind) {
+                                "tap" -> secondaryEngine.shizukuBridge.injectTapOnDisplay(
+                                    targetDisplayId, startPx.toInt(), startPy.toInt(),
+                                )
+                                "swipe" -> secondaryEngine.shizukuBridge.injectSwipeOnDisplay(
+                                    targetDisplayId, startPx.toInt(), startPy.toInt(), endPx.toInt(), endPy.toInt(), duration.toInt(),
+                                )
+                                "long_press" -> secondaryEngine.shizukuBridge.injectSwipeOnDisplay(
+                                    targetDisplayId, startPx.toInt(), startPy.toInt(), startPx.toInt(), startPy.toInt(), duration.toInt(),
+                                )
+                                else -> false
+                            }
+                        } else false
+                        if (!shizukuInjected) {
+                            dispatchGestureAwaited(gesture, isSecondary = true)
+                        }
+                    } else {
+                        dispatchGestureAwaited(gesture, isSecondary = false)
+                    }
                 } finally {
                     if (!isSecondary) stopButton?.visibility = View.VISIBLE
                 }
@@ -682,6 +739,9 @@ class PhoneAccessibilityService : AccessibilityService() {
                 ?: throw InputActionUnavailableException("原生控件已失效或不唯一，未点击")
             currentCoroutineContext().ensureActive()
             if (node.isClickable) {
+                if (displayId != Display.DEFAULT_DISPLAY) {
+                    lastSecondaryTapByDisplay[displayId] = current.bounds.centerX.toInt() to current.bounds.centerY.toInt()
+                }
                 if (!node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     error("系统未确认控件点击，可能已产生效果；已暂停，请核对后再继续")
                 }
@@ -868,14 +928,31 @@ class PhoneAccessibilityService : AccessibilityService() {
             throw TextInputUnavailableException("当前页面没有可编辑控件；可点击屏幕上的按键输入，输入连接方式需要 Android 13 或更新版本")
         }
         // An app can expose a working editor without exposing an accessibility node.
-        // On secondary displays, guard strictly against leaking input into the user's main-screen editor.
-        val method = inputMethod
-        val editor = method?.currentInputEditorInfo
-        val connection = method?.currentInputConnection
+        // On secondary displays, if InputDispatcher focus stayed on Display #0 (e.g. user touched main screen),
+        // re-tap the last secondary input point via Shizuku so AccessibilityInputMethod binds to the secondary editor.
+        val targetPackage = root?.packageName?.toString()
+        var method = inputMethod
+        var editor = method?.currentInputEditorInfo
+        var connection = method?.currentInputConnection
+        val needsSecondaryRefocus = isSecondary && targetPackage != null && (
+            method?.currentInputStarted != true ||
+                editor == null ||
+                connection == null ||
+                editor.inputType == InputType.TYPE_NULL ||
+                editor.packageName != targetPackage
+            )
+        if (needsSecondaryRefocus && secondaryEngine.shizukuBridge.snapshot.value.isGranted) {
+            val lastTap = lastSecondaryTapByDisplay[displayId]
+            if (lastTap != null && secondaryEngine.shizukuBridge.injectTapOnDisplay(displayId, lastTap.first, lastTap.second)) {
+                delay(280)
+                method = inputMethod
+                editor = method?.currentInputEditorInfo
+                connection = method?.currentInputConnection
+            }
+        }
         if (method?.currentInputStarted != true || editor == null || connection == null || editor.inputType == InputType.TYPE_NULL) {
             throw TextInputUnavailableException("当前页面没有文字输入连接；若有拨号盘或数字键盘，请点击对应按键；普通输入框需先点击编辑区域")
         }
-        val targetPackage = root?.packageName?.toString()
         if (targetPackage == null || editor.packageName != targetPackage) {
             throw TextInputUnavailableException("输入焦点与前台应用不一致，请重新点击目标输入区域")
         }

@@ -346,8 +346,19 @@ class SecondaryDisplayEngineTest {
             listOf("cmd", "activity", "display", "move-stack", "10633", "0"),
             SecondaryShellCommandPolicy.buildMoveStackToMainDisplayCommand(10633),
         )
+        assertEquals(
+            listOf("input", "-d", "12", "tap", "350", "327"),
+            SecondaryShellCommandPolicy.buildTapCommand(12, 350, 327),
+        )
+        assertEquals(
+            listOf("input", "-d", "12", "swipe", "100", "800", "100", "200", "320"),
+            SecondaryShellCommandPolicy.buildSwipeCommand(12, 100, 800, 100, 200, 320),
+        )
         assertThrowsIllegalArgument {
             SecondaryShellCommandPolicy.buildMoveStackToMainDisplayCommand(0)
+        }
+        assertThrowsIllegalArgument {
+            SecondaryShellCommandPolicy.buildTapCommand(0, 10, 10)
         }
     }
 

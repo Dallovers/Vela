@@ -253,7 +253,7 @@ fun SecondaryEngineControlSection(
                     ) { Text("副屏开设置") }
                     OutlinedButton(
                         onClick = { controller.switchSecondaryToMainDisplay() },
-                        enabled = !state.running,
+                        enabled = true,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp),
                     ) { Text("切到主屏") }
@@ -453,7 +453,7 @@ fun SecondaryPeekBottomSheet(
                 )
             }
 
-            // Secondary 2-pill action row: Refresh Frame + Secondary Back (or Pause while running)
+            // Secondary 2-pill action row: Refresh Frame + ALWAYS-AVAILABLE Switch to Main Screen
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = { controller.captureSecondaryPreview() },
@@ -461,20 +461,19 @@ fun SecondaryPeekBottomSheet(
                     modifier = Modifier.weight(1f).height(42.dp),
                     shape = RoundedCornerShape(999.dp),
                 ) { Text("刷新画面") }
-                if (state.running) {
-                    OutlinedButton(
-                        onClick = { controller.stop("已暂停副屏任务"); onDismiss() },
-                        modifier = Modifier.weight(1f).height(42.dp),
-                        shape = RoundedCornerShape(999.dp),
-                    ) { Text("暂停任务", color = colors.danger) }
-                } else {
-                    OutlinedButton(
-                        onClick = { controller.switchSecondaryToMainDisplay(onDone = onDismiss) },
-                        enabled = displayStatus.available && state.connected,
-                        modifier = Modifier.weight(1f).height(42.dp),
-                        shape = RoundedCornerShape(999.dp),
-                    ) { Text("切到主屏") }
-                }
+                OutlinedButton(
+                    onClick = { controller.switchSecondaryToMainDisplay(onDone = onDismiss) },
+                    enabled = displayStatus.available && state.connected,
+                    modifier = Modifier.weight(1f).height(42.dp),
+                    shape = RoundedCornerShape(999.dp),
+                ) { Text("切到主屏") }
+            }
+            if (state.running) {
+                OutlinedButton(
+                    onClick = { controller.stop("已暂停副屏任务"); onDismiss() },
+                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                    shape = RoundedCornerShape(999.dp),
+                ) { Text("暂停当前 AI 任务", color = colors.danger) }
             }
         }
     }
