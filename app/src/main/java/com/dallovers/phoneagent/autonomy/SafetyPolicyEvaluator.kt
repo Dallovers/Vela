@@ -59,6 +59,16 @@ object SafetyPolicyEvaluator {
         action: ActionRequest,
         runtime: RuntimeContext = RuntimeContext(),
     ): SafetyVerdict {
+        val rule = findAppRule(profile.appRules, action)
+        // 0. Explicit BLOCK_AUTO is stricter than REQUIRE_CONFIRM and cannot be bypassed.
+        if (rule?.policy == AppRulePolicy.BLOCK_AUTO) {
+            return SafetyVerdict(
+                Verdict.BLOCK,
+                "应用规则禁止自动执行：${rule.appName}",
+                RULE_APP_BLOCK,
+            )
+        }
+
         // 1. Hard red lines: no mode, whitelist or quiet hour can waive these.
         if (action.kind in ActionKind.HIGH_RISK) {
             return SafetyVerdict(
@@ -68,19 +78,12 @@ object SafetyPolicyEvaluator {
             )
         }
 
-        val rule = findAppRule(profile.appRules, action)
-        when (rule?.policy) {
-            AppRulePolicy.BLOCK_AUTO -> return SafetyVerdict(
-                Verdict.BLOCK,
-                "应用规则禁止自动执行：${rule.appName}",
-                RULE_APP_BLOCK,
-            )
-            AppRulePolicy.ASK_BEFORE_ACTION -> return SafetyVerdict(
+        if (rule?.policy == AppRulePolicy.ASK_BEFORE_ACTION) {
+            return SafetyVerdict(
                 Verdict.REQUIRE_CONFIRM,
                 "应用规则要求操作前询问：${rule.appName}",
                 RULE_APP_ASK,
             )
-            else -> Unit
         }
 
         when (profile.approvalMode) {

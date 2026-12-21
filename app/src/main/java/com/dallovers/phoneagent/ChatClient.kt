@@ -1,5 +1,7 @@
 package com.dallovers.phoneagent
 
+import android.os.Looper
+import com.dallovers.phoneagent.autonomy.LlmTextClient
 import com.dallovers.phoneagent.autonomy.MemoryPromptBridge
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -108,6 +110,73 @@ class ChatClient(private val imageUrl: (String) -> String) {
                 }
             })
         }
+    }
+
+    /**
+     * Lightweight synchronous text completion for Member C's [LlmSignalInterpreter].
+     * Always runs with a strict short timeout, thinking disabled, and returns null on any
+     * missing config / HTTP / network / parse error so callers fall back silently.
+     */
+    internal fun completeText(settings: ModelSettings, prompt: String, timeoutMs: Long): String? = runCatching {
+        settings.validate()
+        val base = settings.endpoint.trim().trimEnd('/')
+        val url = (if (base.endsWith("/chat/completions")) base else "$base/chat/completions").toHttpUrlOrNull()
+            ?: return null
+        val key = settings.apiKey.trim()
+        if (key.isEmpty() || !key.all { it in ' '..'~' }) return null
+        val safeTimeoutMs = timeoutMs.coerceIn(1_500L, 20_000L)
+        val payload = ModelProtocol.options(
+            JSONObject()
+                .put("model", settings.model.trim())
+                .put("stream", false)
+                .put("max_tokens", 700)
+                .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt))),
+            official = url.host == "api.deepseek.com",
+            thinking = false,
+            actionTool = null,
+        )
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $key")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        val shortClient = client.newBuilder()
+            .connectTimeout(safeTimeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(safeTimeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(safeTimeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+        shortClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val body = response.body ?: return null
+            if (body.source().request(512L * 1024 + 1)) return null
+            val json = JSONObject(body.string())
+            val content = json.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                .orEmpty()
+                .trim()
+            content.ifBlank { null }
+        }
+    }.getOrNull()
+}
+
+/**
+ * Main-line adapter bridging [ChatClient] + [SettingsStore] into Member C's [LlmTextClient].
+ * Never blocks the Android main thread and degrades to null (local rule fallback) on any issue.
+ */
+class ChatClientLlmTextAdapter(
+    private val settingsProvider: () -> ModelSettings,
+    private val completeFn: (ModelSettings, String, Long) -> String? = ChatClient { "" }::completeText,
+    private val isMainThread: () -> Boolean = {
+        runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
+    },
+) : LlmTextClient {
+    override fun complete(prompt: String, timeoutMs: Long): String? {
+        if (prompt.isBlank() || isMainThread()) return null
+        val settings = runCatching { settingsProvider() }.getOrNull() ?: return null
+        if (runCatching { settings.validate() }.isFailure) return null
+        return runCatching { completeFn(settings, prompt, timeoutMs) }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 }
 

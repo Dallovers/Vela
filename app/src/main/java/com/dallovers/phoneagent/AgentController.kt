@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import android.view.Display
+import com.dallovers.phoneagent.memory.OwnerMemoryProfile
 import com.dallovers.phoneagent.secondary.ExecutionChannel
 import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
 import com.dallovers.phoneagent.secondary.SecondaryPromptContext
@@ -50,6 +51,7 @@ class AgentController(
     context: Context,
     private val preferredChannelProvider: () -> ExecutionChannel = { ExecutionChannel.MAIN_SCREEN },
     private val secondaryEngine: SecondaryDisplayEngine? = null,
+    private val ownerMemoryProvider: () -> OwnerMemoryProfile = { OwnerMemoryProfile() },
 ) {
     private val appContext = context.applicationContext
     private val settingsStore = SettingsStore(context)
@@ -89,6 +91,16 @@ class AgentController(
     private var notificationUrgent: Boolean? = null
     private var questionWindowEvent: String? = null
     private var reminderJob: Job? = null
+
+    private data class PendingSafetyConfirmation(
+        val sessionId: String,
+        val taskId: String,
+        val questionId: String,
+        val fingerprint: String,
+        val hardBlock: Boolean,
+    )
+    private var pendingSafetyConfirmation: PendingSafetyConfirmation? = null
+    private val oneShotSafetyApprovals = mutableMapOf<String, MutableSet<String>>()
 
     init {
         journal.record("process_started", count = restoredSessions.count { it.status == SessionStatus.PAUSED })
@@ -430,15 +442,39 @@ class AgentController(
     fun answerQuestion(sessionId: String, questionId: String, answer: String): Boolean {
         if (answer.isBlank() || answer.length > 4000) return false
         val session = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: return false
+        val safetyPending = pendingSafetyConfirmation?.takeIf { it.sessionId == sessionId && it.questionId == questionId }
         val answered = session.withAnswer(questionId, answer)
         if (answered == session) return false
-        if (runCatching { updateSession(sessionId) { it.withAnswer(questionId, answer) } }.isFailure) {
+        val cancelledBySafety = safetyPending != null && ActionSafetyGate.isCancelAnswer(answer)
+        if (runCatching {
+                updateSession(sessionId) {
+                    val updated = it.withAnswer(questionId, answer)
+                    if (cancelledBySafety) updated.copy(notice = "已按你的选择取消该受控操作") else updated
+                }
+            }.isFailure
+        ) {
             status("答复没有保存成功，请重试"); return false
+        }
+        if (safetyPending != null) {
+            pendingSafetyConfirmation = null
+            if (!safetyPending.hardBlock && ActionSafetyGate.isApprovalAnswer(answer)) {
+                oneShotSafetyApprovals.getOrPut(safetyPending.taskId) { mutableSetOf() }.add(safetyPending.fingerprint)
+            }
         }
         service?.hideQuestionControl()
         saveDraft(sessionId, questionId, "")
-        journal.record("user_answer", sessionId, session.question?.taskId.orEmpty())
+        journal.record(
+            if (cancelledBySafety) "safety_gate_cancelled" else "user_answer",
+            sessionId,
+            session.question?.taskId.orEmpty(),
+        )
         mutableState.update { it.copy(selectedSessionId = sessionId) }
+        if (cancelledBySafety) {
+            answerResume?.cancel()
+            status("已取消该高风险操作，未执行任何点击或输入")
+            log("主人已取消受控操作，任务保持暂停")
+            return true
+        }
         log("已收到当前会话的补充；浮层收起后重新读取屏幕并继续")
         answerResume?.cancel()
         answerResume = scope.launch {
@@ -457,6 +493,7 @@ class AgentController(
     fun dismissQuestion(sessionId: String, questionId: String, outcome: String) {
         val session = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         if (session.question?.id != questionId) return
+        if (pendingSafetyConfirmation?.questionId == questionId) pendingSafetyConfirmation = null
         answerResume?.cancel()
         updateSession(sessionId) { it.copy(status = SessionStatus.PAUSED,
             question = null, tasks = it.tasks.map { task -> if (task.id == session.question?.taskId)
@@ -691,6 +728,54 @@ class AgentController(
                                     "tap_element" -> " ${action.targetId}@${action.screenId}"
                                     "tap", "long_press" -> " (${(action.x * 1000).toInt()},${(action.y * 1000).toInt()})"
                                     else -> ""
+                                }
+                                val isLocalPractice = latest.constraints in setOf("practice-clarification-v1", "overlay-answer-practice-v1")
+                                if (!isLocalPractice) {
+                                    val gate = ActionSafetyGate.evaluate(
+                                        action = action,
+                                        observed = observed,
+                                        profile = ownerMemoryProvider(),
+                                        onSecondary = stepIsSecondary,
+                                        secondaryReady = secondaryEngine?.currentStatus()?.available == true,
+                                    )
+                                    if (gate.isBlockedOrNeedsConfirm) {
+                                        val approvedSet = oneShotSafetyApprovals[task.id]
+                                        val consumedApproval = !gate.isHardBlock && approvedSet?.remove(gate.fingerprint) == true
+                                        if (consumedApproval) {
+                                            log("安全闸门已按主人本次授权放行 · ${gate.actionSummary}")
+                                            journal.record("safety_gate_approved", sessionId, task.id, action.kind, gate.verdict.ruleId, observed?.packageName.orEmpty())
+                                        } else {
+                                            val question = ActionSafetyGate.buildQuestion(task.id, gate)
+                                            pendingSafetyConfirmation = PendingSafetyConfirmation(
+                                                sessionId = sessionId,
+                                                taskId = task.id,
+                                                questionId = question.id,
+                                                fingerprint = gate.fingerprint,
+                                                hardBlock = gate.isHardBlock,
+                                            )
+                                            modelClient.recordOutcome("安全闸门已拦截动作（${gate.verdict.reason}），未执行手机操作，等待主人确认。")
+                                            updateSession(sessionId) {
+                                                it.copy(
+                                                    status = SessionStatus.NEEDS_USER,
+                                                    question = question,
+                                                    notice = gate.verdict.reason,
+                                                    messages = it.conversationMessages() + ConversationMessage(role = "assistant", text = question.prompt, taskId = task.id),
+                                                    tasks = it.tasks.map { item -> if (item.id == task.id) item.copy(status = TaskStatus.NEEDS_USER) else item },
+                                                )
+                                            }
+                                            journal.record(
+                                                if (gate.isHardBlock) "safety_gate_blocked" else "safety_gate_confirm",
+                                                sessionId,
+                                                task.id,
+                                                action.kind,
+                                                gate.verdict.ruleId,
+                                                observed?.packageName.orEmpty(),
+                                            )
+                                            status("安全闸门已拦截 · 等待你的确认")
+                                            log("安全闸门拦截 · ${gate.actionSummary} · ${gate.verdict.reason}")
+                                            return@launchOperation
+                                        }
+                                    }
                                 }
                                 val description = "${action.kind}$position · ${action.reason}"
                                 log("模型动作 · ${action.kind}$position")

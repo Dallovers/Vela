@@ -1,0 +1,177 @@
+package com.dallovers.phoneagent
+
+import com.dallovers.phoneagent.autonomy.ActionKind
+import com.dallovers.phoneagent.autonomy.AttachmentMatcher
+import com.dallovers.phoneagent.autonomy.IndexedAttachment
+import com.dallovers.phoneagent.autonomy.LlmSignalInterpreter
+import com.dallovers.phoneagent.autonomy.ProposalPriority
+import com.dallovers.phoneagent.autonomy.SignalToProposalEngine
+import com.dallovers.phoneagent.autonomy.StaticAttachmentIndex
+import com.dallovers.phoneagent.autonomy.Verdict
+import com.dallovers.phoneagent.memory.ApprovalPolicyMode
+import com.dallovers.phoneagent.memory.OwnerMemoryProfile
+import com.dallovers.phoneagent.proactive.ProactiveSignal
+import com.dallovers.phoneagent.proactive.SignalSource
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MainLineWiringTest {
+
+    private fun validSettings() = ModelSettings(
+        endpoint = "https://api.example.com/v1",
+        model = "gpt-4o-mini",
+        apiKey = "sk-test-12345",
+        thinking = false,
+    )
+
+    private fun sampleObservation(packageName: String, vararg targets: ScreenTarget) = ScreenObservation(
+        id = "scr-1",
+        packageName = packageName,
+        width = 1080,
+        height = 2400,
+        keyboardVisible = false,
+        targets = targets.toList(),
+    )
+
+    private fun target(id: String, label: String) = ScreenTarget(
+        id = id,
+        label = label,
+        source = "text",
+        role = "button",
+        bounds = TargetBounds(100, 100, 300, 200),
+    )
+
+    @Test
+    fun llmAdapterReturnsNullWhenSettingsMissingOrOnMainThread() {
+        var calls = 0
+        val emptySettingsAdapter = ChatClientLlmTextAdapter(
+            settingsProvider = { ModelSettings() },
+            completeFn = { _, _, _ -> calls++; "{}" },
+            isMainThread = { false },
+        )
+        assertNull(emptySettingsAdapter.complete("hello", 5000))
+        assertEquals(0, calls)
+
+        val mainThreadAdapter = ChatClientLlmTextAdapter(
+            settingsProvider = { validSettings() },
+            completeFn = { _, _, _ -> calls++; "{}" },
+            isMainThread = { true },
+        )
+        assertNull(mainThreadAdapter.complete("hello", 5000))
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun llmAdapterFeedsEngineConversationalPitchAndFallsBackOnError() {
+        val fencedReply = """
+            ```json
+            {
+              "title": "高数中值定理作业",
+              "assistantPitch": "学习通刚发了高数中值定理作业，周五 23:00 截止。你本地有讲义，要我先帮你整理要点吗？",
+              "priority": "URGENT",
+              "suggestedOptions": [
+                {"label": "副屏整理要点", "followUpPrompt": "先看题并整理要点", "needsSecondaryDisplay": true, "actionKind": "open_app"},
+                {"label": "仅加日历提醒", "followUpPrompt": "写个周四提醒", "needsSecondaryDisplay": false, "actionKind": "other"}
+              ],
+              "conversationSeed": "背景：高数作业",
+              "urgent": true
+            }
+            ```
+        """.trimIndent()
+        val adapter = ChatClientLlmTextAdapter(
+            settingsProvider = { validSettings() },
+            completeFn = { _, _, _ -> fencedReply },
+            isMainThread = { false },
+        )
+        val engine = SignalToProposalEngine(
+            interpreter = LlmSignalInterpreter(client = adapter),
+            attachmentMatcher = AttachmentMatcher(
+                StaticAttachmentIndex(listOf(IndexedAttachment("高等数学-第3章中值定理.txt", "微分中值定理讲义"))),
+            ),
+        )
+        val signal = ProactiveSignal(
+            source = SignalSource.NOTIFICATION,
+            sourceApp = "学习通",
+            title = "学习通课程公告",
+            content = "高等数学中值定理作业通知，周五 23:00 截止",
+            dedupKey = "wiring-1",
+        )
+        val desc = engine.describe(signal, OwnerMemoryProfile(courses = listOf("高等数学")))
+        assertEquals("高数中值定理作业", desc.proposal.title)
+        assertEquals(ProposalPriority.URGENT, desc.priority)
+        assertTrue(desc.assistantPitch.contains("整理要点"))
+        assertTrue(desc.proposal.relatedAttachmentHint.contains("高等数学-第3章中值定理.txt"))
+        assertEquals(2, desc.suggestedOptions.size)
+
+        val failingAdapter = ChatClientLlmTextAdapter(
+            settingsProvider = { validSettings() },
+            completeFn = { _, _, _ -> error("timeout") },
+            isMainThread = { false },
+        )
+        val fallbackEngine = SignalToProposalEngine(interpreter = LlmSignalInterpreter(client = failingAdapter))
+        val fallbackDesc = fallbackEngine.describe(signal, OwnerMemoryProfile(courses = listOf("高等数学")))
+        assertTrue(fallbackDesc.assistantPitch.isNotBlank())
+        assertTrue(fallbackDesc.suggestedOptions.isNotEmpty())
+    }
+
+    @Test
+    fun safetyGateBlocksTapOnSendOrSubmitEvenWithVagueReason() {
+        val profile = OwnerMemoryProfile(approvalMode = ApprovalPolicyMode.AUTO_SAFE_ASK_HIGH_RISK)
+
+        val wechatObs = sampleObservation("com.tencent.mm", target("e7", "发送"))
+        val tapSend = AgentAction(kind = "tap_element", reason = "点击右下角按钮", targetId = "e7", screenId = "scr-1")
+        val sendGate = ActionSafetyGate.evaluate(tapSend, wechatObs, profile, onSecondary = false, secondaryReady = true)
+        assertEquals(ActionKind.SEND_MESSAGE, sendGate.request.kind)
+        assertTrue(sendGate.isBlockedOrNeedsConfirm)
+        assertTrue(sendGate.isHardRedLine)
+        assertEquals(Verdict.REQUIRE_CONFIRM, sendGate.verdict.verdict)
+        val sendQuestion = ActionSafetyGate.buildQuestion("t1", sendGate)
+        assertTrue(sendQuestion.options.contains(ActionSafetyGate.APPROVE_ONCE_OPTION))
+        assertTrue(sendQuestion.options.contains(ActionSafetyGate.CANCEL_STEP_OPTION))
+
+        // Even on whitelisted Chaoxing secondary display, submitting homework hits the hard red line.
+        val chaoxingObs = sampleObservation("com.chaoxing.mobile", target("e12", "提交作业"))
+        val tapSubmit = AgentAction(kind = "tap_element", reason = "点击底部按钮", targetId = "e12", screenId = "scr-1")
+        val submitGate = ActionSafetyGate.evaluate(tapSubmit, chaoxingObs, profile, onSecondary = true, secondaryReady = true)
+        assertEquals(ActionKind.SUBMIT_FORM, submitGate.request.kind)
+        assertTrue(submitGate.isBlockedOrNeedsConfirm)
+        assertTrue(submitGate.isHardRedLine)
+    }
+
+    @Test
+    fun safetyGateHardBlocksAlipayAndAllowsSafeChaoxingNavigationOnSecondary() {
+        val profile = OwnerMemoryProfile(approvalMode = ApprovalPolicyMode.AUTO_SAFE_ASK_HIGH_RISK)
+
+        val openAlipay = AgentAction(kind = "open_app", reason = "打开支付宝查看账单", text = "com.eg.android.AlipayGphone")
+        val alipayGate = ActionSafetyGate.evaluate(openAlipay, null, profile, onSecondary = false, secondaryReady = false)
+        assertTrue(alipayGate.isBlockedOrNeedsConfirm)
+        assertTrue(alipayGate.isHardBlock)
+        val alipayQuestion = ActionSafetyGate.buildQuestion("t2", alipayGate)
+        assertTrue(alipayQuestion.options.contains(ActionSafetyGate.STOP_TASK_OPTION))
+
+        val chaoxingObs = sampleObservation("com.chaoxing.mobile", target("e3", "查看题目"))
+        val safeTap = AgentAction(kind = "tap_element", reason = "打开题目详情", targetId = "e3", screenId = "scr-1")
+        val safeGate = ActionSafetyGate.evaluate(safeTap, chaoxingObs, profile, onSecondary = true, secondaryReady = true)
+        assertFalse(safeGate.isBlockedOrNeedsConfirm)
+        assertEquals(Verdict.ALLOW, safeGate.verdict.verdict)
+    }
+
+    @Test
+    fun safetyGateRequiresConfirmForWeChatAppRuleAndMatchesApprovalHelpers() {
+        val profile = OwnerMemoryProfile(approvalMode = ApprovalPolicyMode.AUTO_SAFE_ASK_HIGH_RISK)
+        val openWechat = AgentAction(kind = "open_app", reason = "打开微信查看老师通知", text = "com.tencent.mm")
+        val gate = ActionSafetyGate.evaluate(openWechat, null, profile, onSecondary = false, secondaryReady = false)
+        assertTrue(gate.isBlockedOrNeedsConfirm)
+        assertFalse(gate.isHardBlock)
+        assertEquals(Verdict.REQUIRE_CONFIRM, gate.verdict.verdict)
+
+        assertTrue(ActionSafetyGate.isApprovalAnswer(ActionSafetyGate.APPROVE_ONCE_OPTION))
+        assertTrue(ActionSafetyGate.isApprovalAnswer(ActionSafetyGate.ALLOW_ONCE_OPTION))
+        assertFalse(ActionSafetyGate.isApprovalAnswer(ActionSafetyGate.CANCEL_STEP_OPTION))
+        assertTrue(ActionSafetyGate.isCancelAnswer(ActionSafetyGate.CANCEL_STEP_OPTION))
+        assertTrue(ActionSafetyGate.isCancelAnswer(ActionSafetyGate.STOP_TASK_OPTION))
+    }
+}

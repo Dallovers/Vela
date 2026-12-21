@@ -1,8 +1,11 @@
 package com.dallovers.phoneagent
 
 import android.app.Application
+import com.dallovers.phoneagent.autonomy.AmbientBriefingSynthesizer
 import com.dallovers.phoneagent.autonomy.AttachmentMatcher
+import com.dallovers.phoneagent.autonomy.LlmSignalInterpreter
 import com.dallovers.phoneagent.autonomy.MemoryPromptBridge
+import com.dallovers.phoneagent.autonomy.ProposalPriority
 import com.dallovers.phoneagent.autonomy.RuntimeContext
 import com.dallovers.phoneagent.autonomy.SignalToProposalEngine
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
@@ -33,6 +36,8 @@ class AgentApplication : Application() {
         private set
     lateinit var autonomyEngine: SignalToProposalEngine
         private set
+    lateinit var briefingSynthesizer: AmbientBriefingSynthesizer
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -45,6 +50,7 @@ class AgentApplication : Application() {
             context = this,
             preferredChannelProvider = { ownerMemoryStore.profile.value.preferredChannel },
             secondaryEngine = secondaryEngine,
+            ownerMemoryProvider = { ownerMemoryStore.profile.value },
         )
         secondaryEngine.bindControllerHooks(
             onDisplayLost = { reason -> controller.interruptPhoneOperation(reason) },
@@ -53,10 +59,15 @@ class AgentApplication : Application() {
             },
         )
 
+        val llmClient = ChatClientLlmTextAdapter(
+            settingsProvider = { controller.loadSettings() },
+        )
         autonomyEngine = SignalToProposalEngine(
+            interpreter = LlmSignalInterpreter(client = llmClient),
             attachmentMatcher = AttachmentMatcher(WorkspaceAttachmentIndex(this)),
             store = proactiveStore,
         )
+        briefingSynthesizer = AmbientBriefingSynthesizer(engine = autonomyEngine)
         proactiveHub = ProactiveSignalHub(
             store = proactiveStore,
             ledger = SignalDedupLedger(File(filesDir, "vela_proactive_dedup.json")),
@@ -65,7 +76,13 @@ class AgentApplication : Application() {
                     nowMillis = System.currentTimeMillis(),
                     secondaryReady = secondaryEngine.currentStatus().available,
                 )
-                val proposal = autonomyEngine.propose(signal, ownerMemoryStore.profile.value, runtime)
+                val description = autonomyEngine.describe(
+                    signal = signal,
+                    profile = ownerMemoryStore.profile.value,
+                    runtime = runtime,
+                    recentSignals = proactiveStore.state.value.signals.take(3),
+                )
+                if (description.priority == ProposalPriority.IGNORE) return@SignalProposalEngine null
                 val friendlySource = when (signal.source) {
                     SignalSource.NOTIFICATION -> "${ProactiveSignalPolicy.appLabel(signal.sourceApp)} · 通知"
                     SignalSource.SCREENSHOT -> "截屏识别"
@@ -73,7 +90,7 @@ class AgentApplication : Application() {
                     SignalSource.FILE_CHANGE -> "文件变动"
                     SignalSource.MANUAL -> signal.source.label
                 }
-                proposal.copy(sourceLabel = friendlySource)
+                description.proposal.copy(sourceLabel = friendlySource)
             },
         )
         runCatching { ProactiveRuntime.start(this) }
