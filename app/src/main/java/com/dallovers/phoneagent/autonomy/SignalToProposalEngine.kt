@@ -22,26 +22,47 @@ class SignalToProposalEngine(
         signal: ProactiveSignal,
         profile: OwnerMemoryProfile,
         runtime: RuntimeContext = RuntimeContext(),
-    ): ProactiveProposal {
-        val interpreted = interpreter.interpret(signal, profile)
+    ): ProactiveProposal = describe(signal, profile, runtime).proposal
+
+    /**
+     * Rich result for Member B's v2 chat-first hub. Carries the assistant pitch,
+     * selectable branches and conversation seed without changing ProactiveProposal.
+     */
+    fun describe(
+        signal: ProactiveSignal,
+        profile: OwnerMemoryProfile,
+        runtime: RuntimeContext = RuntimeContext(),
+        recentSignals: List<ProactiveSignal> = emptyList(),
+    ): ProposalDescription {
+        // Attachment matching must happen before interpretation so the interpreter
+        // (especially an LLM) can actually see which courseware was hit.
         val keywords = buildList {
-            if (interpreted.courseHint.isNotBlank()) add(interpreted.courseHint)
+            add(signal.content)
             if (signal.title.isNotBlank()) add(signal.title)
-            if (signal.content.isNotBlank()) add(signal.content.take(400))
+            // Only the course actually mentioned in this signal — avoid cross-course
+            // false positives from dumping every profile.courses entry into the match.
+            profile.courses.firstOrNull { it.length >= 2 && (signal.title + signal.content).contains(it) }
+                ?.let { add(it) }
         }
         val match = attachmentMatcher?.match(keywords) ?: AttachmentMatch()
+        val interpreted = interpreter.interpret(signal, profile, InterpretationContext(match, recentSignals))
+
         val level = when {
+            interpreted.priority == ProposalPriority.IGNORE -> AutonomyLevel.L1_SILENT
             SafetyPolicyEvaluator.decideDisturbance(profile, interpreted.urgent, runtime) ==
                 DisturbanceDecision.SILENT_ARCHIVE -> AutonomyLevel.L1_SILENT
+            interpreted.priority == ProposalPriority.DIGEST_ONLY -> AutonomyLevel.L1_SILENT
             else -> interpreted.levelHint
         }
+
+        val pitch = interpreted.assistantPitch.ifBlank { interpreted.summary }
         val summary = buildString {
-            append(interpreted.summary)
+            append(pitch)
             if (interpreted.deadlineText.isNotBlank()) append(" 截止时间线索：").append(interpreted.deadlineText)
-            if (level == AutonomyLevel.L1_SILENT) append("（免打扰时段已静默归档，不弹窗）")
+            if (level == AutonomyLevel.L1_SILENT) append("（低优先/免打扰，已静默归档）")
         }
 
-        return ProactiveProposal(
+        val proposal = ProactiveProposal(
             source = signal.source,
             sourceLabel = signal.sourceApp.ifBlank { signal.source.label },
             title = interpreted.title,
@@ -52,6 +73,15 @@ class SignalToProposalEngine(
             status = ProposalStatus.PENDING,
             preferSecondaryDisplay = profile.preferredChannel.wireName == "secondary",
             createdAt = runtime.nowMillis,
+        )
+
+        return ProposalDescription(
+            proposal = proposal,
+            assistantPitch = pitch,
+            suggestedOptions = interpreted.suggestedOptions,
+            priority = interpreted.priority,
+            conversationSeed = interpreted.conversationSeed,
+            attachmentMatch = match,
         )
     }
 
@@ -72,3 +102,13 @@ class SignalToProposalEngine(
         return proposal
     }
 }
+
+/** Everything B's v2 hub needs to render one signal as a chat-style, actionable suggestion. */
+data class ProposalDescription(
+    val proposal: ProactiveProposal,
+    val assistantPitch: String,
+    val suggestedOptions: List<ProposalActionOption>,
+    val priority: ProposalPriority,
+    val conversationSeed: String,
+    val attachmentMatch: AttachmentMatch,
+)

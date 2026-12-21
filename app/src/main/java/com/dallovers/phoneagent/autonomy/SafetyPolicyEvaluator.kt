@@ -4,6 +4,7 @@ import com.dallovers.phoneagent.memory.AppRulePolicy
 import com.dallovers.phoneagent.memory.AppSafetyRule
 import com.dallovers.phoneagent.memory.ApprovalPolicyMode
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
+import org.json.JSONObject
 import java.util.Calendar
 import java.util.Locale
 
@@ -124,6 +125,70 @@ object SafetyPolicyEvaluator {
         val fullscreen = profile.quietDuringFullscreen && runtime.fullscreenMedia
         return if (quiet || fullscreen) DisturbanceDecision.SILENT_ARCHIVE else DisturbanceDecision.NORMAL
     }
+
+    /**
+     * One-line adapter for Member A: turn a tool call into an ActionRequest before
+     * executing it. Scans the tool name + args JSON text for high-risk UI words so
+     * that tapping "发送 / 支付 / 确认付款 / 删除 / 提交作业" is never auto-run.
+     * Text matching is intentionally broad — a false "ask" is cheaper than a real loss.
+     */
+    fun classifyActionFromTool(
+        toolName: String,
+        argsJson: String,
+        currentApp: String = "",
+    ): ActionRequest {
+        val lowerTool = toolName.trim().lowercase(Locale.getDefault())
+        val text = runCatching {
+            val obj = JSONObject(argsJson)
+            buildString {
+                obj.keys().forEach { key -> append(obj.opt(key)?.toString() ?: "").append(' ') }
+            }
+        }.getOrDefault(argsJson) + " " + argsJson
+
+        val kind = when {
+            HIGH_RISK_TOOLS.any { lowerTool.contains(it) } -> highRiskKind(lowerTool, text)
+            text.containsAny(PAY_WORDS) -> ActionKind.PAYMENT
+            text.containsAny(SEND_WORDS) -> ActionKind.SEND_MESSAGE
+            text.containsAny(DELETE_WORDS) -> ActionKind.DELETE_DATA
+            text.containsAny(SUBMIT_WORDS) -> ActionKind.SUBMIT_FORM
+            lowerTool.contains("open_app") || text.containsAny(OPEN_WORDS) -> ActionKind.OPEN_APP
+            lowerTool.contains("read") || text.containsAny(READ_WORDS) -> ActionKind.READ_CONTENT
+            else -> ActionKind.OTHER
+        }
+
+        val packageHint = runCatching {
+            JSONObject(argsJson).optString("packageName").ifBlank {
+                JSONObject(argsJson).optString("targetPackage")
+            }
+        }.getOrDefault("")
+
+        return ActionRequest(
+            kind = kind,
+            targetApp = currentApp,
+            targetPackage = packageHint,
+            summary = "工具 $toolName → ${kind.wireName}",
+            onSecondary = text.contains("secondary", ignoreCase = true),
+        )
+    }
+
+    private fun highRiskKind(tool: String, text: String): ActionKind = when {
+        text.containsAny(PAY_WORDS) || tool.contains("pay") -> ActionKind.PAYMENT
+        text.containsAny(SEND_WORDS) || tool.contains("send") -> ActionKind.SEND_MESSAGE
+        text.containsAny(DELETE_WORDS) || tool.contains("delete") -> ActionKind.DELETE_DATA
+        text.containsAny(SUBMIT_WORDS) || tool.contains("submit") -> ActionKind.SUBMIT_FORM
+        else -> ActionKind.OTHER
+    }
+
+    private fun String.containsAny(words: List<String>): Boolean =
+        words.any { contains(it, ignoreCase = true) }
+
+    private val HIGH_RISK_TOOLS = listOf("send", "pay", "delete", "submit", "confirm", "transfer")
+    private val PAY_WORDS = listOf("支付", "付款", "确认付款", "转账", "收款", "pay", "checkout", "确认订单")
+    private val SEND_WORDS = listOf("发送", "发消息", "发出", "send", "提交聊天")
+    private val DELETE_WORDS = listOf("删除", "移除", "清空", "delete", "remove", "卸载")
+    private val SUBMIT_WORDS = listOf("提交", "提交作业", "交作业", "submit", "确认提交")
+    private val OPEN_WORDS = listOf("打开应用", "启动应用", "open app")
+    private val READ_WORDS = listOf("读取内容", "读短信", "read content")
 
     /** App-name / package-hint matching. Unknown apps match no rule. */
     private fun findAppRule(rules: List<AppSafetyRule>, action: ActionRequest): AppSafetyRule? {

@@ -59,4 +59,16 @@ class AttachmentMatcherTest {
         assertTrue(result.hasMatch)
         assertEquals(listOf("高等数学-第3章中值定理.pdf"), result.matchedNames)
     }
+
+    @Test
+    fun doesNotFalseMatchPartialCjkNgramsLikeXuexiOrChapterNumber() {
+        val sample = StaticAttachmentIndex(
+            listOf(
+                IndexedAttachment("机器学习.pdf", "线性回归与梯度下降"),
+                IndexedAttachment("数据结构-第3章树.pptx", "二叉树遍历"),
+            )
+        )
+        assertFalse(AttachmentMatcher(sample).match(listOf("学习通课程公告", "学习通知：考试通知")).hasMatch)
+        assertFalse(AttachmentMatcher(sample).match(listOf("请完成第3章微分中值定理作业")).hasMatch)
+    }
 }

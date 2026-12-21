@@ -12,6 +12,10 @@ data class AttachmentMatch(
  * Local keyword matcher. Filename hits weigh more than body hits.
  * Thresholds are intentionally conservative: an unrelated file must not be
  * attached to a proposal.
+ *
+ * v1.1 (field fix): Chinese file names are tokenized both ways — a long signal
+ * term is split into 2-4 char fragments, and a long file name is split the same
+ * way, so a generic title plus body text can still find the right courseware.
  */
 class AttachmentMatcher(private val index: AttachmentIndex) {
     fun match(keywords: List<String>, maxResults: Int = 3): AttachmentMatch {
@@ -26,7 +30,8 @@ class AttachmentMatcher(private val index: AttachmentIndex) {
             val body = document.textPreview.lowercase()
             val nameHits = terms.count { name.contains(it) }
             val bodyHits = terms.count { body.contains(it) }
-            // Also match filename segments (e.g. "高等数学", "中值定理") inside longer unsegmented Chinese titles.
+            // Match meaningful filename segments (e.g. "高等数学", "中值定理") inside longer
+            // unsegmented Chinese titles/content without emitting noisy 2-char CJK n-grams.
             val docSegments = filenameSegments(name)
             val reverseHits = docSegments.count { seg -> terms.any { term -> term.length > seg.length && term.contains(seg) } }
             val score = nameHits * 3 + reverseHits * 2 + bodyHits
@@ -52,7 +57,10 @@ class AttachmentMatcher(private val index: AttachmentIndex) {
     }
 
     private companion object {
-        val GENERIC_TERMS = setOf("作业", "通知", "提醒", "课程", "学习通", "文件", "资料", "签到", "课件", "讲义", "笔记", "实验", "报告")
+        val GENERIC_TERMS = setOf(
+            "作业", "通知", "提醒", "课程", "学习通", "文件", "资料", "签到",
+            "课件", "讲义", "笔记", "实验", "报告", "提交", "请于", "前提交",
+        )
         val CHAPTER_NOISE = Regex("第[0-9一二三四五六七八九十百]+[章节讲课次]")
         val SEGMENT_SPLIT = Regex("[\\s\\-_—·,，。:：/\\\\()（）【】\\[\\]]+")
     }
