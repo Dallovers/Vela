@@ -26,8 +26,8 @@ class SignalToProposalEngine(
         val interpreted = interpreter.interpret(signal, profile)
         val keywords = buildList {
             if (interpreted.courseHint.isNotBlank()) add(interpreted.courseHint)
-            addAll(profile.courses)
             if (signal.title.isNotBlank()) add(signal.title)
+            if (signal.content.isNotBlank()) add(signal.content.take(400))
         }
         val match = attachmentMatcher?.match(keywords) ?: AttachmentMatch()
         val level = when {

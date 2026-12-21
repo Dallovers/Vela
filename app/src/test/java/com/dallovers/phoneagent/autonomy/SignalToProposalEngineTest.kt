@@ -115,4 +115,28 @@ class SignalToProposalEngineTest {
         val proposal = engine.propose(homeworkSignal(), profile(), RuntimeContext(nowMillis = at(10)))
         assertTrue(proposal.relatedAttachmentHint.isEmpty())
     }
+
+    @Test
+    fun matchesCoursewareFromSignalContentWhenTitleIsGeneric() {
+        val engine = SignalToProposalEngine(
+            attachmentMatcher = AttachmentMatcher(
+                StaticAttachmentIndex(
+                    listOf(
+                        IndexedAttachment("高等数学-第3章中值定理.txt", "微分中值定理讲义"),
+                        IndexedAttachment("数据结构复习.pptx", "树与二叉树"),
+                    ),
+                ),
+            ),
+        )
+        val signal = ProactiveSignal(
+            source = SignalSource.SCREENSHOT,
+            sourceApp = "截屏识别",
+            title = "学习通课程公告",
+            content = "高等数学中值定理作业通知，请于 12月28日 23:00 前提交第3章练习题",
+            dedupKey = "screenshot-generic-title",
+        )
+        val proposal = engine.propose(signal, OwnerMemoryProfile(), RuntimeContext(nowMillis = at(10)))
+        assertTrue(proposal.relatedAttachmentHint.contains("高等数学-第3章中值定理.txt"))
+        assertFalse(proposal.relatedAttachmentHint.contains("数据结构复习.pptx"))
+    }
 }
