@@ -217,7 +217,7 @@ fun VelaSettingsScreen(
                 glyph = "spark",
                 iconTint = colors.mintPulse,
                 title = "主动感知与定时巡检",
-                subtitle = "学习通通知监听、截屏识别与行动账本",
+                subtitle = "通知历史、学习通等白名单应用监听、截屏识别与行动账本",
                 value = if (enabledRulesCount > 0) "已启 $enabledRulesCount 条" else "未启用",
                 valueHighlight = enabledRulesCount > 0,
                 onClick = onOpenProactive,

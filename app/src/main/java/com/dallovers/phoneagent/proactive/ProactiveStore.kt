@@ -13,6 +13,7 @@ enum class SignalSource(val wireName: String, val label: String) {
     SCREENSHOT("screenshot", "截屏识别"),
     SCHEDULE("schedule", "定时巡检"),
     FILE_CHANGE("file_change", "文件变动"),
+    CALENDAR("calendar", "日历临近"),
     MANUAL("manual", "手动演练");
 
     companion object {
@@ -53,7 +54,27 @@ data class ProactiveSignal(
     val content: String,
     val dedupKey: String,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Friendly app name resolved from the listener whitelist at capture time. */
+    val sourceLabel: String = "",
 )
+
+/**
+ * One scene-specific action offered on a proactive card ("看题目并列提纲" / "仅设明晚提醒" ...).
+ * [kind] lets the UI special-case actions: `chat` (hand off to Vela), `calendar` (write the
+ * system calendar), `link` (open the extracted URL), `dismiss`-like custom handling.
+ */
+data class ProposalActionOption(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val prompt: String,
+    val kind: String = "chat",
+) {
+    companion object {
+        const val KIND_CHAT = "chat"
+        const val KIND_CALENDAR = "calendar"
+        const val KIND_LINK = "link"
+    }
+}
 
 /** Actionable proposal produced by Member C's brain and shown in Member D's Proactive Hub. */
 data class ProactiveProposal(
@@ -68,7 +89,25 @@ data class ProactiveProposal(
     val status: ProposalStatus = ProposalStatus.PENDING,
     val preferSecondaryDisplay: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
-)
+    /** One plain-language sentence: what happened. */
+    val situation: String = "",
+    /** First-person suggestion from the assistant: what it can do for the owner. */
+    val assistantPitch: String = "",
+    /** Scene-specific action chips (2-3). */
+    val suggestedActions: List<ProposalActionOption> = emptyList(),
+    /** Prompt/context seed handed to the chat page when the owner chooses "聊一聊". */
+    val conversationSeed: String = "",
+    /** Aggregated source context (notifications/OCR) kept for handoff and details. */
+    val contextSummary: String = "",
+    /** Originating package or system source, used for feedback-based demotion. */
+    val sourceApp: String = "",
+    /** Conversation/thread key for feedback-based demotion (app or group thread). */
+    val conversationKey: String = "",
+) {
+    /** Alias kept in sync with Member C's vocabulary. */
+    val aiSuggestion: String get() = assistantPitch
+    val suggestedOptions: List<ProposalActionOption> get() = suggestedActions
+}
 
 data class ProactiveRule(
     val id: String = UUID.randomUUID().toString(),
@@ -87,17 +126,37 @@ data class ProactiveActionLog(
     val timestamp: Long = System.currentTimeMillis(),
 )
 
+/** One app the owner allows Vela to observe (notification history + keyword triggers). */
+data class WhitelistApp(
+    val packageName: String,
+    val label: String = "",
+) {
+    /** Friendly label with the package name as fallback. */
+    val displayName: String get() = label.ifBlank { packageName }
+}
+
 data class ProactiveSnapshot(
     val proposals: List<ProactiveProposal> = emptyList(),
     val rules: List<ProactiveRule> = defaultRules(),
     val actionLogs: List<ProactiveActionLog> = emptyList(),
+    /** Raw triggers captured by Member B's listeners, newest first. */
+    val signals: List<ProactiveSignal> = emptyList(),
+    /** Owner-editable notification listener whitelist (defaults to the built-in apps). */
+    val whitelist: List<WhitelistApp> = defaultWhitelist(),
 ) {
     val pendingProposals: List<ProactiveProposal>
         get() = proposals.filter { it.status == ProposalStatus.PENDING }
     val completedProposals: List<ProactiveProposal>
         get() = proposals.filter { it.status == ProposalStatus.COMPLETED || it.status == ProposalStatus.APPROVED }
 
+    /** Package -> friendly label map consumed by the hub and the history store. */
+    fun whitelistMap(): Map<String, String> =
+        whitelist.associate { it.packageName to it.displayName }
+
     companion object {
+        fun defaultWhitelist(): List<WhitelistApp> =
+            ProactiveSignalPolicy.WHITELIST_APPS.map { (pkg, label) -> WhitelistApp(pkg, label) }
+
         fun defaultRules(): List<ProactiveRule> = listOf(
             ProactiveRule(
                 id = "rule-chaoxing-notify",
@@ -131,6 +190,14 @@ data class ProactiveSnapshot(
                 level = AutonomyLevel.L2_PROPOSE,
                 enabled = false,
             ),
+            ProactiveRule(
+                id = "rule-calendar-soon",
+                title = "日历事项临近提醒",
+                source = SignalSource.CALENDAR,
+                detail = "读取未来 24 小时的课程/会议/DDL，临近时主动提议准备资料或提醒出发",
+                level = AutonomyLevel.L2_PROPOSE,
+                enabled = false,
+            ),
         )
     }
 }
@@ -145,6 +212,90 @@ class ProactiveStore(private val storageFile: File) {
         update { current ->
             val next = (listOf(proposal) + current.proposals).take(80)
             current.copy(proposals = next)
+        }
+    }
+
+    @Synchronized
+    fun hasProposal(proposalId: String): Boolean = _state.value.proposals.any { it.id == proposalId }
+
+    /**
+     * Idempotent insert/refresh for proposals derived from the notification history
+     * (ids prefixed with [PROACTIVE_BRIEF_PREFIX]): the same id replaces the stored card
+     * (unless the owner already decided on it), and a newer aggregate for the same
+     * conversation replaces its stale pending sibling instead of stacking duplicate cards.
+     */
+    @Synchronized
+    fun upsertProposal(proposal: ProactiveProposal) {
+        update { current ->
+            val sameId = current.proposals.firstOrNull { it.id == proposal.id }
+            if (sameId != null) {
+                if (sameId.status != ProposalStatus.PENDING) return@update current
+                return@update current.copy(
+                    proposals = current.proposals.map {
+                        if (it.id == proposal.id) proposal.copy(status = ProposalStatus.PENDING) else it
+                    },
+                )
+            }
+            val key = proposal.conversationKey.takeIf { it.isNotBlank() }
+            val staleSibling = key?.let { conversationKey ->
+                current.proposals.firstOrNull {
+                    it.status == ProposalStatus.PENDING &&
+                        it.id.startsWith(PROACTIVE_BRIEF_PREFIX) &&
+                        it.conversationKey == conversationKey
+                }
+            }
+            val remaining = if (staleSibling != null) {
+                current.proposals.filterNot { it.id == staleSibling.id }
+            } else {
+                current.proposals
+            }
+            current.copy(proposals = (listOf(proposal) + remaining).take(80))
+        }
+    }
+
+    /** Drops pending history-derived cards that have gone stale (default 24h). */
+    @Synchronized
+    fun pruneStaleBriefProposals(now: Long = System.currentTimeMillis(), maxAgeMs: Long = DEFAULT_BRIEF_TTL_MS) {
+        update { current ->
+            val kept = current.proposals.filterNot {
+                it.id.startsWith(PROACTIVE_BRIEF_PREFIX) &&
+                    it.status == ProposalStatus.PENDING &&
+                    it.createdAt < now - maxAgeMs
+            }
+            if (kept.size == current.proposals.size) current else current.copy(proposals = kept)
+        }
+    }
+
+    /** In-place edit used by the narration polisher to upgrade a template card. */
+    @Synchronized
+    fun updateProposal(proposalId: String, transform: (ProactiveProposal) -> ProactiveProposal) {
+        update { current ->
+            if (current.proposals.none { it.id == proposalId }) return@update current
+            current.copy(
+                proposals = current.proposals.map { if (it.id == proposalId) transform(it) else it },
+            )
+        }
+    }
+
+    /**
+     * Records a captured trigger: keeps the raw signal for auditing, optionally appends
+     * the proposal produced by the decision engine, and writes one action-log entry.
+     */
+    @Synchronized
+    fun recordSignal(signal: ProactiveSignal, proposal: ProactiveProposal?) {
+        update { current ->
+            val signals = (listOf(signal) + current.signals).take(120)
+            val proposals = if (proposal != null) (listOf(proposal) + current.proposals).take(80) else current.proposals
+            val log = ProactiveActionLog(
+                triggerSummary = "${signal.source.label} · ${signal.sourceApp.ifBlank { "系统" }}",
+                actionTaken = "捕获主动信号",
+                outcome = if (proposal != null) "已生成待确认建议" else "仅记录信号",
+            )
+            current.copy(
+                signals = signals,
+                proposals = proposals,
+                actionLogs = (listOf(log) + current.actionLogs).take(120),
+            )
         }
     }
 
@@ -216,16 +367,70 @@ class ProactiveStore(private val storageFile: File) {
     }
 
     @Synchronized
+    fun whitelistMap(): Map<String, String> = _state.value.whitelistMap()
+
+    /**
+     * Adds an app to the listener whitelist. Invalid package names, Vela itself and
+     * duplicates are ignored; the list is capped at [ProactiveSignalPolicy.MAX_WHITELIST_APPS].
+     */
+    @Synchronized
+    fun addWhitelistApp(packageName: String, label: String = "") {
+        val pkg = packageName.trim()
+        if (!ProactiveSignalPolicy.isValidPackageName(pkg) || pkg == ProactiveSignalPolicy.SELF_PACKAGE) return
+        val cleanLabel = label.trim().take(ProactiveSignalPolicy.MAX_APP_LABEL_CHARS).ifBlank { pkg.substringAfterLast('.') }
+        update { current ->
+            if (current.whitelist.any { it.packageName == pkg }) return@update current
+            if (current.whitelist.size >= ProactiveSignalPolicy.MAX_WHITELIST_APPS) return@update current
+            val log = ProactiveActionLog(
+                triggerSummary = "监听白名单 · $cleanLabel",
+                actionTaken = "加入监听白名单",
+                outcome = "将记录并留意该应用的通知",
+            )
+            current.copy(
+                whitelist = current.whitelist + WhitelistApp(pkg, cleanLabel),
+                actionLogs = (listOf(log) + current.actionLogs).take(120),
+            )
+        }
+    }
+
+    @Synchronized
+    fun removeWhitelistApp(packageName: String) {
+        val pkg = packageName.trim()
+        update { current ->
+            val target = current.whitelist.firstOrNull { it.packageName == pkg } ?: return@update current
+            val log = ProactiveActionLog(
+                triggerSummary = "监听白名单 · ${target.displayName}",
+                actionTaken = "移出监听白名单",
+                outcome = "不再记录该应用通知",
+            )
+            current.copy(
+                whitelist = current.whitelist.filterNot { it.packageName == pkg },
+                actionLogs = (listOf(log) + current.actionLogs).take(120),
+            )
+        }
+    }
+
+    @Synchronized
     fun addPracticeProposal() {
         val sample = ProactiveProposal(
             source = SignalSource.MANUAL,
             sourceLabel = "演练信号 · 学习通",
-            title = "《数据结构》作业提醒（本地演练）",
-            summary = "这是一条本地演练建议，用来验证“主动中心 → 一键转入对话/副屏处理 → 写入行动账本”的完整链路，并非真实收到的通知。",
-            recommendedPrompt = "帮我结合当前工作区里的学习资料，整理一份《数据结构》作业完成清单，先列出步骤并问我需要优先处理哪一项。",
+            title = "《数据结构》实验三明晚截止",
+            summary = "学习通发来作业通知：《数据结构》实验三需在明晚 23:59 前提交。",
+            recommendedPrompt = "帮我结合当前工作区里的学习资料，整理一份《数据结构》实验三的完成清单，先列出步骤并问我需要优先处理哪一项。",
             relatedAttachmentHint = "可联动工作区 PDF / Markdown 课件",
             level = AutonomyLevel.L2_PROPOSE,
             preferSecondaryDisplay = true,
+            situation = "学习通刚发来《数据结构》实验三的作业通知，明晚 23:59 截止（本地演练，并非真实通知）。",
+            assistantPitch = "我可以先帮你看清题目要求，再对照工作区里的课件列个完成提纲；也可以先把明晚的截止时间记进日历，免得忘。",
+            suggestedActions = listOf(
+                ProposalActionOption(label = "看题目并列提纲", prompt = "帮我打开学习通看清《数据结构》实验三的题目要求，再对照工作区课件列出完成提纲。", kind = ProposalActionOption.KIND_CHAT),
+                ProposalActionOption(label = "加个截止提醒", prompt = "帮我记下《数据结构》实验三明晚 23:59 截止，整理成待办提醒。", kind = ProposalActionOption.KIND_CHAT),
+            ),
+            conversationSeed = "学习通通知：《数据结构》实验三，明晚 23:59 截止。",
+            contextSummary = "学习通通知：《数据结构》实验三，明晚 23:59 截止。需要提交实验报告。",
+            sourceApp = "com.chaoxing.mobile",
+            conversationKey = "com.chaoxing.mobile|学习通",
         )
         addProposal(sample)
     }
@@ -243,7 +448,15 @@ class ProactiveStore(private val storageFile: File) {
             val proposals = root.optJSONArray("proposals").toProposalList()
             val rules = root.optJSONArray("rules").toRuleList().ifEmpty { ProactiveSnapshot.defaultRules() }
             val logs = root.optJSONArray("actionLogs").toLogList()
-            ProactiveSnapshot(proposals = proposals, rules = rules, actionLogs = logs)
+            val signals = root.optJSONArray("signals").toSignalList()
+            val whitelist = root.optJSONArray("whitelist")?.toWhitelistList() ?: ProactiveSnapshot.defaultWhitelist()
+            ProactiveSnapshot(
+                proposals = proposals,
+                rules = rules,
+                actionLogs = logs,
+                signals = signals,
+                whitelist = whitelist,
+            )
         }.getOrElse { ProactiveSnapshot() }
     }
 
@@ -266,6 +479,22 @@ class ProactiveStore(private val storageFile: File) {
                             put("status", p.status.wireName)
                             put("preferSecondaryDisplay", p.preferSecondaryDisplay)
                             put("createdAt", p.createdAt)
+                            put("situation", p.situation)
+                            put("assistantPitch", p.assistantPitch)
+                            put("conversationSeed", p.conversationSeed)
+                            put("contextSummary", p.contextSummary)
+                            put("sourceApp", p.sourceApp)
+                            put("conversationKey", p.conversationKey)
+                            put("suggestedActions", JSONArray().apply {
+                                p.suggestedActions.forEach { option ->
+                                    put(JSONObject().apply {
+                                        put("id", option.id)
+                                        put("label", option.label)
+                                        put("prompt", option.prompt)
+                                        put("kind", option.kind)
+                                    })
+                                }
+                            })
                         })
                     }
                 })
@@ -289,6 +518,28 @@ class ProactiveStore(private val storageFile: File) {
                             put("actionTaken", l.actionTaken)
                             put("outcome", l.outcome)
                             put("timestamp", l.timestamp)
+                        })
+                    }
+                })
+                put("signals", JSONArray().apply {
+                    snapshot.signals.forEach { s ->
+                        put(JSONObject().apply {
+                            put("id", s.id)
+                            put("source", s.source.wireName)
+                            put("sourceApp", s.sourceApp)
+                            put("sourceLabel", s.sourceLabel)
+                            put("title", s.title)
+                            put("content", s.content)
+                            put("dedupKey", s.dedupKey)
+                            put("createdAt", s.createdAt)
+                        })
+                    }
+                })
+                put("whitelist", JSONArray().apply {
+                    snapshot.whitelist.forEach { app ->
+                        put(JSONObject().apply {
+                            put("packageName", app.packageName)
+                            put("label", app.label)
                         })
                     }
                 })
@@ -320,6 +571,32 @@ class ProactiveStore(private val storageFile: File) {
                         status = ProposalStatus.fromWire(obj.optString("status")),
                         preferSecondaryDisplay = obj.optBoolean("preferSecondaryDisplay", true),
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                        situation = obj.optString("situation"),
+                        assistantPitch = obj.optString("assistantPitch"),
+                        suggestedActions = obj.optJSONArray("suggestedActions").toActionOptions(),
+                        conversationSeed = obj.optString("conversationSeed"),
+                        contextSummary = obj.optString("contextSummary"),
+                        sourceApp = obj.optString("sourceApp"),
+                        conversationKey = obj.optString("conversationKey"),
+                    )
+                )
+            }
+        }
+    }
+
+    private fun JSONArray?.toActionOptions(): List<ProposalActionOption> {
+        if (this == null) return emptyList()
+        return buildList {
+            for (i in 0 until length()) {
+                val obj = optJSONObject(i) ?: continue
+                val label = obj.optString("label").trim()
+                if (label.isEmpty()) continue
+                add(
+                    ProposalActionOption(
+                        id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        label = label.take(24),
+                        prompt = obj.optString("prompt").take(600),
+                        kind = obj.optString("kind").ifBlank { ProposalActionOption.KIND_CHAT },
                     )
                 )
             }
@@ -362,4 +639,45 @@ class ProactiveStore(private val storageFile: File) {
             }
         }
     }
+
+    private fun JSONArray?.toSignalList(): List<ProactiveSignal> {
+        if (this == null) return emptyList()
+        return buildList {
+            for (i in 0 until length()) {
+                val obj = optJSONObject(i) ?: continue
+                add(
+                    ProactiveSignal(
+                        id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        source = SignalSource.fromWire(obj.optString("source")),
+                        sourceApp = obj.optString("sourceApp"),
+                        title = obj.optString("title"),
+                        content = obj.optString("content"),
+                        dedupKey = obj.optString("dedupKey"),
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                        sourceLabel = obj.optString("sourceLabel"),
+                    )
+                )
+            }
+        }
+    }
+
+    private fun JSONArray?.toWhitelistList(): List<WhitelistApp>? {
+        if (this == null) return null
+        val result = ArrayList<WhitelistApp>()
+        for (i in 0 until length()) {
+            val obj = optJSONObject(i) ?: continue
+            val pkg = obj.optString("packageName").trim()
+            if (!ProactiveSignalPolicy.isValidPackageName(pkg)) continue
+            if (result.any { it.packageName == pkg }) continue
+            result += WhitelistApp(pkg, obj.optString("label").trim().take(ProactiveSignalPolicy.MAX_APP_LABEL_CHARS))
+        }
+        return result.take(ProactiveSignalPolicy.MAX_WHITELIST_APPS)
+    }
+
+    companion object {
+        const val DEFAULT_BRIEF_TTL_MS = 24L * 60L * 60L * 1000L
+    }
 }
+
+/** Id prefix of proposals derived from aggregated notification history. */
+const val PROACTIVE_BRIEF_PREFIX = "brief-"
