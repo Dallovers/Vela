@@ -1,0 +1,152 @@
+package com.dallovers.phoneagent.autonomy
+
+import com.dallovers.phoneagent.memory.AppRulePolicy
+import com.dallovers.phoneagent.memory.AppSafetyRule
+import com.dallovers.phoneagent.memory.ApprovalPolicyMode
+import com.dallovers.phoneagent.memory.OwnerMemoryProfile
+import java.util.Calendar
+import java.util.Locale
+
+/**
+ * Parses the user-editable quiet-hours string, e.g. "23:00 - 07:30".
+ * Accepts '-' '–' '—' '~' '至' as separator. Invalid input means "no quiet hours":
+ * silently disabling a malformed rule is safer than silencing the owner forever.
+ */
+internal object QuietHours {
+    private val PATTERN = Regex("""^\s*(\d{1,2}):(\d{2})\s*[-–—~至]\s*(\d{1,2}):(\d{2})\s*$""")
+
+    private data class Window(val startMinutes: Int, val endMinutes: Int) {
+        fun contains(minuteOfDay: Int): Boolean =
+            if (startMinutes == endMinutes) true
+            else if (startMinutes < endMinutes) minuteOfDay in startMinutes until endMinutes
+            else minuteOfDay >= startMinutes || minuteOfDay < endMinutes
+    }
+
+    private fun parse(value: String): Window? {
+        val match = PATTERN.matchEntire(value) ?: return null
+        val startHour = match.groupValues[1].toIntOrNull() ?: return null
+        val startMinute = match.groupValues[2].toIntOrNull() ?: return null
+        val endHour = match.groupValues[3].toIntOrNull() ?: return null
+        val endMinute = match.groupValues[4].toIntOrNull() ?: return null
+        if (startHour !in 0..23 || endHour !in 0..23 || startMinute !in 0..59 || endMinute !in 0..59) return null
+        return Window(startHour * 60 + startMinute, endHour * 60 + endMinute)
+    }
+
+    fun contains(quietHours: String, timestampMillis: Long): Boolean {
+        val window = parse(quietHours) ?: return false
+        val calendar = Calendar.getInstance(Locale.getDefault()).apply { timeInMillis = timestampMillis }
+        val minute = calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
+        return window.contains(minute)
+    }
+}
+
+/**
+ * Execution-time safety gate owned by Member C.
+ * Called by Member A before any gesture, and by Member D before an approved proposal
+ * is handed to the executor. This class has no Android dependency: all JVM tests run.
+ */
+object SafetyPolicyEvaluator {
+    private const val RULE_HIGH_RISK = "hard_red_line"
+    private const val RULE_APP_BLOCK = "app_rule_block"
+    private const val RULE_APP_ASK = "app_rule_ask"
+    private const val RULE_WHITELIST = "whitelist_secondary_only"
+    private const val RULE_ALWAYS_ASK = "always_ask"
+    private const val RULE_UNKNOWN_APP = "unknown_app"
+
+    fun evaluate(
+        profile: OwnerMemoryProfile,
+        action: ActionRequest,
+        runtime: RuntimeContext = RuntimeContext(),
+    ): SafetyVerdict {
+        // 1. Hard red lines: no mode, whitelist or quiet hour can waive these.
+        if (action.kind in ActionKind.HIGH_RISK) {
+            return SafetyVerdict(
+                Verdict.REQUIRE_CONFIRM,
+                "高危动作红线（${action.kind.wireName}）：任何模式下都必须主人确认",
+                RULE_HIGH_RISK,
+            )
+        }
+
+        val rule = findAppRule(profile.appRules, action)
+        when (rule?.policy) {
+            AppRulePolicy.BLOCK_AUTO -> return SafetyVerdict(
+                Verdict.BLOCK,
+                "应用规则禁止自动执行：${rule.appName}",
+                RULE_APP_BLOCK,
+            )
+            AppRulePolicy.ASK_BEFORE_ACTION -> return SafetyVerdict(
+                Verdict.REQUIRE_CONFIRM,
+                "应用规则要求操作前询问：${rule.appName}",
+                RULE_APP_ASK,
+            )
+            else -> Unit
+        }
+
+        when (profile.approvalMode) {
+            ApprovalPolicyMode.ALWAYS_ASK -> return SafetyVerdict(
+                Verdict.REQUIRE_CONFIRM,
+                "主人设置为每次动作前询问",
+                RULE_ALWAYS_ASK,
+            )
+            ApprovalPolicyMode.WHITELIST_SECONDARY_ONLY -> {
+                if (rule?.policy != AppRulePolicy.ALLOW_SECONDARY) {
+                    return SafetyVerdict(
+                        Verdict.REQUIRE_CONFIRM,
+                        "仅白名单应用可静默执行：当前应用未在允许列表",
+                        RULE_UNKNOWN_APP,
+                    )
+                }
+                if (!runtime.secondaryReady || !action.onSecondary) {
+                    return SafetyVerdict(
+                        Verdict.REQUIRE_CONFIRM,
+                        "仅白名单应用在副屏静默执行：副屏未就绪或本任务不在副屏",
+                        RULE_WHITELIST,
+                    )
+                }
+            }
+            ApprovalPolicyMode.AUTO_SAFE_ASK_HIGH_RISK -> Unit
+        }
+
+        return SafetyVerdict(Verdict.ALLOW, "已通过安全策略校验")
+    }
+
+    /**
+     * Disturbance budget: quiet hours or fullscreen media/video silently archives
+     * non-urgent proposals. Urgent items are never silenced.
+     */
+    fun decideDisturbance(
+        profile: OwnerMemoryProfile,
+        urgent: Boolean,
+        runtime: RuntimeContext = RuntimeContext(),
+    ): DisturbanceDecision {
+        if (urgent) return DisturbanceDecision.NORMAL
+        val quiet = QuietHours.contains(profile.quietHours, runtime.nowMillis)
+        val fullscreen = profile.quietDuringFullscreen && runtime.fullscreenMedia
+        return if (quiet || fullscreen) DisturbanceDecision.SILENT_ARCHIVE else DisturbanceDecision.NORMAL
+    }
+
+    /** App-name / package-hint matching. Unknown apps match no rule. */
+    private fun findAppRule(rules: List<AppSafetyRule>, action: ActionRequest): AppSafetyRule? {
+        val targetApp = action.targetApp.trim()
+        val targetPackage = action.targetPackage.trim()
+        if (targetApp.isEmpty() && targetPackage.isEmpty()) return null
+
+        return rules.firstOrNull { rule ->
+            val hint = rule.packageHint.trim()
+            when {
+                hint.equals("payment", ignoreCase = true) ->
+                    action.kind == ActionKind.PAYMENT ||
+                        targetPackage.contains("pay", true) ||
+                        targetPackage.contains("alipay", true) ||
+                        targetApp.contains("支付", true) ||
+                        targetApp.contains("银行", true)
+                hint.isNotEmpty() ->
+                    targetPackage.equals(hint, ignoreCase = true) ||
+                        targetPackage.contains(hint, ignoreCase = true) ||
+                        (targetApp.isNotBlank() && targetApp.contains(rule.appName, ignoreCase = true) && hint.contains("payment").not())
+                else -> targetApp.equals(rule.appName, ignoreCase = true) ||
+                    targetApp.contains(rule.appName, ignoreCase = true)
+            }
+        }
+    }
+}

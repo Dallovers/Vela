@@ -201,6 +201,26 @@ fun ProactiveHubScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val matchedCourseware = proposal.relatedAttachmentHint.trim()
+                    if (matchedCourseware.isNotBlank() &&
+                        !matchedCourseware.startsWith("可一键") &&
+                        !matchedCourseware.startsWith("可归档") &&
+                        !matchedCourseware.startsWith("L1 ")
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.surfaceElevated,
+                        ) {
+                            Text(
+                                text = "已匹配课件：$matchedCourseware",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.brandPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
