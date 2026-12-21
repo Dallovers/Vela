@@ -264,6 +264,54 @@ internal fun ColumnScope.SessionWorkspace(
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (session?.archived == true) Text("这个对话已归档。移出归档后可以继续聊天。", style = MaterialTheme.typography.bodySmall)
 
+        state.pendingMemoryCandidates.firstOrNull()?.let { candidate ->
+            val colors = VelaThemeTokens.colors
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surfaceCard,
+                border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.45f)),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val badge = if (state.pendingMemoryCandidates.size > 1) {
+                            "记住这条偏好？(1/${state.pendingMemoryCandidates.size})"
+                        } else {
+                            "记住这条偏好？"
+                        }
+                        Text(badge, style = MaterialTheme.typography.labelSmall, color = colors.brandPrimary, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = ChatMemorySuggestions.formatLabel(candidate),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(
+                        onClick = { controller.dismissMemoryCandidate(candidate) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text("忽略", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                    }
+                    Button(
+                        onClick = { controller.acceptMemoryCandidate(candidate) },
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.mintPulse,
+                            contentColor = colors.onMintPulse,
+                        ),
+                    ) {
+                        Text("记住", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
         if (session != null && session.tasks.isNotEmpty() && (mode == ConversationMode.PHONE || session.status in setOf(SessionStatus.PAUSED, SessionStatus.FAILED, SessionStatus.READY))) {
             Surface(onClick = { focus.clearFocus(); onDetail(0) }, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,

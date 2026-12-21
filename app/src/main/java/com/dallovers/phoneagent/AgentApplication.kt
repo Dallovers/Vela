@@ -51,6 +51,7 @@ class AgentApplication : Application() {
             preferredChannelProvider = { ownerMemoryStore.profile.value.preferredChannel },
             secondaryEngine = secondaryEngine,
             ownerMemoryProvider = { ownerMemoryStore.profile.value },
+            ownerMemoryStore = ownerMemoryStore,
         )
         secondaryEngine.bindControllerHooks(
             onDisplayLost = { reason -> controller.interruptPhoneOperation(reason) },

@@ -4,7 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import android.view.Display
+import com.dallovers.phoneagent.autonomy.MemoryCandidate
+import com.dallovers.phoneagent.autonomy.applyCandidate
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
+import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.secondary.ExecutionChannel
 import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
 import com.dallovers.phoneagent.secondary.SecondaryPromptContext
@@ -41,6 +44,7 @@ data class AgentState(
     val overlayStatus: String = "没有待答问题",
     val questionNavigation: Int = 0,
     val secondaryPracticeStatus: String = "",
+    val pendingMemoryCandidates: List<MemoryCandidate> = emptyList(),
 )
 
 internal fun AgentState.pendingPhoneQuestion(): TaskSession? = sessions.firstOrNull {
@@ -52,6 +56,7 @@ class AgentController(
     private val preferredChannelProvider: () -> ExecutionChannel = { ExecutionChannel.MAIN_SCREEN },
     private val secondaryEngine: SecondaryDisplayEngine? = null,
     private val ownerMemoryProvider: () -> OwnerMemoryProfile = { OwnerMemoryProfile() },
+    private val ownerMemoryStore: OwnerMemoryStore? = null,
 ) {
     private val appContext = context.applicationContext
     private val settingsStore = SettingsStore(context)
@@ -303,6 +308,16 @@ class AgentController(
         if (runCatching { TextAttachment.validateBatch(attachments, workspaceId) }.isFailure) return false
         if (attachments.isNotEmpty() && selected?.question != null) return false
         if (selected?.question != null) return answerQuestion(selected.id, selected.question.id, text)
+        runCatching {
+            val updatedCandidates = ChatMemorySuggestions.extractNew(
+                userMessage = text,
+                profile = ownerMemoryProvider(),
+                existingPending = state.value.pendingMemoryCandidates,
+            )
+            if (updatedCandidates != state.value.pendingMemoryCandidates) {
+                mutableState.update { it.copy(pendingMemoryCandidates = updatedCandidates) }
+            }
+        }
         if (replaceCurrent && selected != null && selected.status in setOf(SessionStatus.RUNNING, SessionStatus.PAUSED, SessionStatus.FAILED)) {
             if (selected.status == SessionStatus.RUNNING) stop("已收到新要求，正在调整")
             val latest = state.value.sessions.first { it.id == selected.id }.replaceCurrentRequest(text, attachments)
@@ -332,6 +347,34 @@ class AgentController(
         persistSessions(mutableState.value.sessions + session)
         mutableState.update { it.copy(selectedSessionId = session.id) }
         return true
+    }
+
+    fun acceptMemoryCandidate(candidate: MemoryCandidate): Boolean {
+        val saved = ownerMemoryStore?.let { runCatching { applyCandidate(it, candidate) }.getOrDefault(false) } ?: false
+        mutableState.update { current ->
+            current.copy(
+                pendingMemoryCandidates = current.pendingMemoryCandidates.filterNot {
+                    ChatMemorySuggestions.sameCandidate(it, candidate)
+                },
+            )
+        }
+        if (saved) {
+            val label = ChatMemorySuggestions.formatLabel(candidate)
+            journal.record("memory_learned", action = candidate.field.name)
+            status("已记住：$label")
+            log("主人记忆已更新 · $label")
+        }
+        return saved
+    }
+
+    fun dismissMemoryCandidate(candidate: MemoryCandidate) {
+        mutableState.update { current ->
+            current.copy(
+                pendingMemoryCandidates = current.pendingMemoryCandidates.filterNot {
+                    ChatMemorySuggestions.sameCandidate(it, candidate)
+                },
+            )
+        }
     }
 
     fun selectSession(id: String?) { mutableState.update { it.copy(selectedSessionId = id) } }

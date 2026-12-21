@@ -4,21 +4,30 @@ import com.dallovers.phoneagent.autonomy.ActionKind
 import com.dallovers.phoneagent.autonomy.AttachmentMatcher
 import com.dallovers.phoneagent.autonomy.IndexedAttachment
 import com.dallovers.phoneagent.autonomy.LlmSignalInterpreter
+import com.dallovers.phoneagent.autonomy.MemoryField
+import com.dallovers.phoneagent.autonomy.MemoryPromptBridge
 import com.dallovers.phoneagent.autonomy.ProposalPriority
 import com.dallovers.phoneagent.autonomy.SignalToProposalEngine
 import com.dallovers.phoneagent.autonomy.StaticAttachmentIndex
 import com.dallovers.phoneagent.autonomy.Verdict
+import com.dallovers.phoneagent.autonomy.applyCandidate
 import com.dallovers.phoneagent.memory.ApprovalPolicyMode
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
+import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.proactive.ProactiveSignal
 import com.dallovers.phoneagent.proactive.SignalSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class MainLineWiringTest {
+    @get:Rule
+    val temp = TemporaryFolder()
 
     private fun validSettings() = ModelSettings(
         endpoint = "https://api.example.com/v1",
@@ -173,5 +182,39 @@ class MainLineWiringTest {
         assertFalse(ActionSafetyGate.isApprovalAnswer(ActionSafetyGate.CANCEL_STEP_OPTION))
         assertTrue(ActionSafetyGate.isCancelAnswer(ActionSafetyGate.CANCEL_STEP_OPTION))
         assertTrue(ActionSafetyGate.isCancelAnswer(ActionSafetyGate.STOP_TASK_OPTION))
+    }
+
+    @Test
+    fun chatMemorySuggestionsExtractsFiltersAndFeedsPromptBridgeEndToEnd() {
+        val store = OwnerMemoryStore(File(temp.root, "owner_memory.json"))
+        val candidates = ChatMemorySuggestions.extractNew(
+            userMessage = "叫我小陈，我这学期有机器学习和操作系统",
+            profile = store.profile.value,
+        )
+        assertEquals(3, candidates.size)
+        assertTrue(candidates.any { it.field == MemoryField.IDENTITY_NOTE && it.proposedValue == "小陈" })
+        assertTrue(candidates.any { it.field == MemoryField.COURSE && it.proposedValue == "机器学习" })
+        assertTrue(candidates.any { it.field == MemoryField.COURSE && it.proposedValue == "操作系统" })
+        assertTrue(ChatMemorySuggestions.formatLabel(candidates.first()).contains("："))
+
+        candidates.forEach { assertTrue(applyCandidate(store, it)) }
+
+        // Already-learned facts must not be suggested again.
+        val repeated = ChatMemorySuggestions.extractNew(
+            userMessage = "叫我小陈，我这学期有机器学习",
+            profile = store.profile.value,
+        )
+        assertTrue(repeated.isEmpty())
+
+        // Learned memory flows straight into chat system prompts via MemoryPromptBridge.
+        MemoryPromptBridge.install { store.profile.value }
+        try {
+            val injected = MemoryPromptBridge.inject("基础系统提示词")
+            assertTrue(injected.contains("小陈"))
+            assertTrue(injected.contains("机器学习"))
+            assertTrue(injected.contains("操作系统"))
+        } finally {
+            MemoryPromptBridge.install { null }
+        }
     }
 }
