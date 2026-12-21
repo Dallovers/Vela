@@ -49,6 +49,7 @@ class VelaNotificationListenerService : NotificationListenerService() {
                     title = extracted.title,
                     text = extracted.text,
                     postedAt = extracted.postedAt,
+                    whitelist = app.proactiveStore.whitelistMap(),
                 )
                 app.proactiveHub.submit(
                     source = SignalSource.NOTIFICATION,
@@ -65,6 +66,7 @@ class VelaNotificationListenerService : NotificationListenerService() {
     private fun backfillActiveNotifications() {
         val app = application as? AgentApplication ?: return
         val active = runCatching { activeNotifications }.getOrNull() ?: return
+        val whitelist = app.proactiveStore.whitelistMap()
         active.forEach { posted ->
             val extracted = extract(posted) ?: return@forEach
             app.notificationHistory.ingest(
@@ -72,6 +74,7 @@ class VelaNotificationListenerService : NotificationListenerService() {
                 title = extracted.title,
                 text = extracted.text,
                 postedAt = extracted.postedAt,
+                whitelist = whitelist,
             )
         }
     }

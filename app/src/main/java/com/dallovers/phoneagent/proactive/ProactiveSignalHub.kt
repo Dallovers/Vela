@@ -44,7 +44,8 @@ sealed interface SignalOutcome {
 class ProactiveSignalHub(
     private val store: ProactiveStore,
     private val ledger: SignalDedupLedger = SignalDedupLedger(null),
-    private val whitelist: Map<String, String> = ProactiveSignalPolicy.WHITELIST_APPS,
+    /** Null means "follow the owner's editable whitelist in [ProactiveStore]". */
+    private val whitelist: Map<String, String>? = null,
     private val notificationKeywords: List<String> = ProactiveSignalPolicy.NOTIFICATION_KEYWORDS,
     private val screenshotKeywords: List<String> = ProactiveSignalPolicy.SCREENSHOT_KEYWORDS,
     private val dedupWindowMs: Long = ProactiveSignalPolicy.DEFAULT_DEDUP_WINDOW_MS,
@@ -70,11 +71,12 @@ class ProactiveSignalHub(
         if (rules.isEmpty()) return SignalOutcome.Suppressed(SuppressionReason.NO_RULE_ENABLED)
 
         val cleanApp = sourceApp.trim().take(120)
+        val allowedApps = whitelist ?: store.whitelistMap()
         if (source == SignalSource.NOTIFICATION) {
             if (cleanApp == ProactiveSignalPolicy.SELF_PACKAGE) {
                 return SignalOutcome.Suppressed(SuppressionReason.SELF_NOTIFICATION)
             }
-            if (!ProactiveSignalPolicy.isWhitelisted(cleanApp, whitelist)) {
+            if (!ProactiveSignalPolicy.isWhitelisted(cleanApp, allowedApps)) {
                 return SignalOutcome.Suppressed(SuppressionReason.NOT_WHITELISTED)
             }
         }
@@ -111,6 +113,7 @@ class ProactiveSignalHub(
             content = cleanContent,
             dedupKey = key,
             createdAt = now,
+            sourceLabel = allowedApps[cleanApp]?.takeIf { it.isNotBlank() }.orEmpty(),
         )
         val rule = rules.first()
         val proposal = engine.propose(signal, rule)
@@ -146,7 +149,8 @@ object DefaultSignalProposalEngine : SignalProposalEngine {
     private fun nowZone(): ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault())
 
     private fun notificationProposal(signal: ProactiveSignal): ProactiveProposal {
-        val app = ProactiveSignalPolicy.appLabel(signal.sourceApp)
+        val app = signal.sourceLabel.takeIf { it.isNotBlank() }
+            ?: ProactiveSignalPolicy.appLabel(signal.sourceApp)
         val headline = signal.title.ifBlank { "$app 新通知" }.take(60)
         val body = signal.content.replace('\n', ' ').trim()
         val merged = "${signal.title}\n${signal.content}"

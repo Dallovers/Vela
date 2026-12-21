@@ -164,6 +164,33 @@ class NotificationHistoryStoreTest {
         assertEquals(0, store(file).count())
     }
 
+    @Test
+    fun customWhitelistAndLabelAreUsedForIngest() {
+        val history = store()
+        val custom = mapOf("com.example.campus" to "校园助手")
+        val record = history.ingest("com.example.campus", "教务通知", "选课 12月25日 开始", now, whitelist = custom)
+        assertNotNull(record)
+        assertEquals("校园助手", record!!.appLabel)
+        assertEquals("教务通知", record.threadLabel)
+        // Not in the default whitelist, so the default filter still skips it.
+        assertNull(history.ingest("com.example.campus", "教务通知", "选课 12月25日 开始", now))
+        // Explicit label wins over the whitelist label.
+        val named = history.ingest("com.chaoxing.mobile", "作业提醒", "实验三 12月25日 截止", now, appLabel = "学习通（教务）")
+        assertEquals("学习通（教务）", named!!.appLabel)
+        assertEquals("校园助手", history.threads(now - 60_000L).first { it.packageName == "com.example.campus" }.appLabel)
+    }
+
+    @Test
+    fun packageNameValidation() {
+        listOf("com.chaoxing.mobile", "com.tencent.mm", "a.b", "com.example_1.app2").forEach {
+            assertTrue(it, ProactiveSignalPolicy.isValidPackageName(it))
+        }
+        listOf("", "single", "com.", ".com", "com..x", "com.1x", "com.x-y", "com.x y", "  com.x.y", "com.x.y ").forEach {
+            assertFalse(it, ProactiveSignalPolicy.isValidPackageName(it))
+        }
+        assertFalse(ProactiveSignalPolicy.isValidPackageName("com." + "a".repeat(130)))
+    }
+
     private fun historyIngest(pkg: String, title: String, text: String): NotificationRecord? =
         store().ingest(pkg, title, text, now)
 }

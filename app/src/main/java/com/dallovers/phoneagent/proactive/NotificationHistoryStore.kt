@@ -79,22 +79,24 @@ class NotificationHistoryStore(
         title: String,
         text: String,
         postedAt: Long,
-        appLabel: String = ProactiveSignalPolicy.appLabel(packageName),
+        appLabel: String? = null,
         threadLabel: String? = null,
         whitelist: Map<String, String> = ProactiveSignalPolicy.WHITELIST_APPS,
     ): NotificationRecord? {
         if (SensitiveNotificationFilter.decide(packageName, title, text, whitelist) != IngestDecision.RECORD) {
             return null
         }
-        val cleanTitle = title.trim().replace(WHITESPACE, " ").take(MAX_TITLE_CHARS).ifBlank { appLabel }
+        val resolvedLabel = appLabel?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ProactiveSignalPolicy.appLabel(packageName, whitelist)
+        val cleanTitle = title.trim().replace(WHITESPACE, " ").take(MAX_TITLE_CHARS).ifBlank { resolvedLabel }
         val cleanText = SensitiveNotificationFilter.redact(text.trim()).take(MAX_TEXT_CHARS)
         val label = threadLabel?.trim()?.take(40)?.ifBlank { null }
-            ?: cleanTitle.take(40).ifBlank { appLabel }
+            ?: cleanTitle.take(40).ifBlank { resolvedLabel }
         val threadKey = ProactiveSignalPolicy.threadKey(packageName, label)
         val record = NotificationRecord(
             id = stableId(packageName, threadKey, cleanTitle, cleanText),
             packageName = packageName,
-            appLabel = appLabel.ifBlank { ProactiveSignalPolicy.appLabel(packageName) },
+            appLabel = resolvedLabel.ifBlank { ProactiveSignalPolicy.appLabel(packageName) },
             threadLabel = label,
             threadKey = threadKey,
             title = cleanTitle,

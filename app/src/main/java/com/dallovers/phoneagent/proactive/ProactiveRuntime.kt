@@ -33,6 +33,9 @@ object ProactiveRuntime {
     @Volatile
     private var observing = false
 
+    @Volatile
+    private var lastCalendarCheckAt = 0L
+
     fun start(context: Context) {
         val app = context.applicationContext as? AgentApplication ?: return
         runCatching { ScreenshotWatcher.register(app) }
@@ -45,6 +48,7 @@ object ProactiveRuntime {
                 app.proactiveStore.state.collect { snapshot ->
                     runCatching { ProactiveScheduler.sync(app, snapshot) }
                     runCatching { ScreenshotWatcher.register(app) }
+                    runCatching { maybeCheckCalendarSoon(app, snapshot) }
                 }
             }
             scope.launch {
@@ -53,9 +57,23 @@ object ProactiveRuntime {
                 }
             }
             scope.launch {
+                lastCalendarCheckAt = System.currentTimeMillis()
                 runCatching { submitCalendarSoon(app) }
             }
         }
+    }
+
+    /**
+     * Re-checks the upcoming calendar whenever the owner enables the calendar rule (or any
+     * other store change happens), throttled to once a minute so state writes from a
+     * submitted signal can never loop.
+     */
+    private fun maybeCheckCalendarSoon(app: AgentApplication, snapshot: ProactiveSnapshot) {
+        if (snapshot.rules.none { it.enabled && it.source == SignalSource.CALENDAR }) return
+        val now = System.currentTimeMillis()
+        if (now - lastCalendarCheckAt < CALENDAR_CHECK_INTERVAL_MS) return
+        lastCalendarCheckAt = now
+        submitCalendarSoon(app, now)
     }
 
     /**
@@ -115,4 +133,5 @@ object ProactiveRuntime {
     }
 
     private const val CALENDAR_APP = "calendar"
+    private const val CALENDAR_CHECK_INTERVAL_MS = 60_000L
 }

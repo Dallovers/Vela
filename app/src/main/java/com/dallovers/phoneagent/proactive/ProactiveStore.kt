@@ -54,6 +54,8 @@ data class ProactiveSignal(
     val content: String,
     val dedupKey: String,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Friendly app name resolved from the listener whitelist at capture time. */
+    val sourceLabel: String = "",
 )
 
 /**
@@ -124,19 +126,37 @@ data class ProactiveActionLog(
     val timestamp: Long = System.currentTimeMillis(),
 )
 
+/** One app the owner allows Vela to observe (notification history + keyword triggers). */
+data class WhitelistApp(
+    val packageName: String,
+    val label: String = "",
+) {
+    /** Friendly label with the package name as fallback. */
+    val displayName: String get() = label.ifBlank { packageName }
+}
+
 data class ProactiveSnapshot(
     val proposals: List<ProactiveProposal> = emptyList(),
     val rules: List<ProactiveRule> = defaultRules(),
     val actionLogs: List<ProactiveActionLog> = emptyList(),
     /** Raw triggers captured by Member B's listeners, newest first. */
     val signals: List<ProactiveSignal> = emptyList(),
+    /** Owner-editable notification listener whitelist (defaults to the built-in apps). */
+    val whitelist: List<WhitelistApp> = defaultWhitelist(),
 ) {
     val pendingProposals: List<ProactiveProposal>
         get() = proposals.filter { it.status == ProposalStatus.PENDING }
     val completedProposals: List<ProactiveProposal>
         get() = proposals.filter { it.status == ProposalStatus.COMPLETED || it.status == ProposalStatus.APPROVED }
 
+    /** Package -> friendly label map consumed by the hub and the history store. */
+    fun whitelistMap(): Map<String, String> =
+        whitelist.associate { it.packageName to it.displayName }
+
     companion object {
+        fun defaultWhitelist(): List<WhitelistApp> =
+            ProactiveSignalPolicy.WHITELIST_APPS.map { (pkg, label) -> WhitelistApp(pkg, label) }
+
         fun defaultRules(): List<ProactiveRule> = listOf(
             ProactiveRule(
                 id = "rule-chaoxing-notify",
@@ -347,6 +367,50 @@ class ProactiveStore(private val storageFile: File) {
     }
 
     @Synchronized
+    fun whitelistMap(): Map<String, String> = _state.value.whitelistMap()
+
+    /**
+     * Adds an app to the listener whitelist. Invalid package names, Vela itself and
+     * duplicates are ignored; the list is capped at [ProactiveSignalPolicy.MAX_WHITELIST_APPS].
+     */
+    @Synchronized
+    fun addWhitelistApp(packageName: String, label: String = "") {
+        val pkg = packageName.trim()
+        if (!ProactiveSignalPolicy.isValidPackageName(pkg) || pkg == ProactiveSignalPolicy.SELF_PACKAGE) return
+        val cleanLabel = label.trim().take(ProactiveSignalPolicy.MAX_APP_LABEL_CHARS).ifBlank { pkg.substringAfterLast('.') }
+        update { current ->
+            if (current.whitelist.any { it.packageName == pkg }) return@update current
+            if (current.whitelist.size >= ProactiveSignalPolicy.MAX_WHITELIST_APPS) return@update current
+            val log = ProactiveActionLog(
+                triggerSummary = "监听白名单 · $cleanLabel",
+                actionTaken = "加入监听白名单",
+                outcome = "将记录并留意该应用的通知",
+            )
+            current.copy(
+                whitelist = current.whitelist + WhitelistApp(pkg, cleanLabel),
+                actionLogs = (listOf(log) + current.actionLogs).take(120),
+            )
+        }
+    }
+
+    @Synchronized
+    fun removeWhitelistApp(packageName: String) {
+        val pkg = packageName.trim()
+        update { current ->
+            val target = current.whitelist.firstOrNull { it.packageName == pkg } ?: return@update current
+            val log = ProactiveActionLog(
+                triggerSummary = "监听白名单 · ${target.displayName}",
+                actionTaken = "移出监听白名单",
+                outcome = "不再记录该应用通知",
+            )
+            current.copy(
+                whitelist = current.whitelist.filterNot { it.packageName == pkg },
+                actionLogs = (listOf(log) + current.actionLogs).take(120),
+            )
+        }
+    }
+
+    @Synchronized
     fun addPracticeProposal() {
         val sample = ProactiveProposal(
             source = SignalSource.MANUAL,
@@ -385,7 +449,14 @@ class ProactiveStore(private val storageFile: File) {
             val rules = root.optJSONArray("rules").toRuleList().ifEmpty { ProactiveSnapshot.defaultRules() }
             val logs = root.optJSONArray("actionLogs").toLogList()
             val signals = root.optJSONArray("signals").toSignalList()
-            ProactiveSnapshot(proposals = proposals, rules = rules, actionLogs = logs, signals = signals)
+            val whitelist = root.optJSONArray("whitelist")?.toWhitelistList() ?: ProactiveSnapshot.defaultWhitelist()
+            ProactiveSnapshot(
+                proposals = proposals,
+                rules = rules,
+                actionLogs = logs,
+                signals = signals,
+                whitelist = whitelist,
+            )
         }.getOrElse { ProactiveSnapshot() }
     }
 
@@ -456,10 +527,19 @@ class ProactiveStore(private val storageFile: File) {
                             put("id", s.id)
                             put("source", s.source.wireName)
                             put("sourceApp", s.sourceApp)
+                            put("sourceLabel", s.sourceLabel)
                             put("title", s.title)
                             put("content", s.content)
                             put("dedupKey", s.dedupKey)
                             put("createdAt", s.createdAt)
+                        })
+                    }
+                })
+                put("whitelist", JSONArray().apply {
+                    snapshot.whitelist.forEach { app ->
+                        put(JSONObject().apply {
+                            put("packageName", app.packageName)
+                            put("label", app.label)
                         })
                     }
                 })
@@ -574,10 +654,24 @@ class ProactiveStore(private val storageFile: File) {
                         content = obj.optString("content"),
                         dedupKey = obj.optString("dedupKey"),
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                        sourceLabel = obj.optString("sourceLabel"),
                     )
                 )
             }
         }
+    }
+
+    private fun JSONArray?.toWhitelistList(): List<WhitelistApp>? {
+        if (this == null) return null
+        val result = ArrayList<WhitelistApp>()
+        for (i in 0 until length()) {
+            val obj = optJSONObject(i) ?: continue
+            val pkg = obj.optString("packageName").trim()
+            if (!ProactiveSignalPolicy.isValidPackageName(pkg)) continue
+            if (result.any { it.packageName == pkg }) continue
+            result += WhitelistApp(pkg, obj.optString("label").trim().take(ProactiveSignalPolicy.MAX_APP_LABEL_CHARS))
+        }
+        return result.take(ProactiveSignalPolicy.MAX_WHITELIST_APPS)
     }
 
     companion object {

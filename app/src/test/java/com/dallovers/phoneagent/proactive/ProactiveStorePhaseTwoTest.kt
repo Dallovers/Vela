@@ -225,6 +225,91 @@ class ProactiveStorePhaseTwoTest {
         assertEquals(1, store.state.value.pendingProposals.size)
     }
 
+    @Test
+    fun defaultWhitelistMatchesBuiltInApps() {
+        val store = ProactiveStore(File(temp.root, "whitelist-default.json"))
+        val map = store.whitelistMap()
+        assertEquals(5, map.size)
+        assertEquals("学习通", map["com.chaoxing.mobile"])
+        assertEquals("微信", map["com.tencent.mm"])
+        assertEquals("短信", map["com.android.mms"])
+        assertEquals("短信", map["com.vivo.mms"])
+        assertEquals("QQ", map["com.tencent.mobileqq"])
+    }
+
+    @Test
+    fun customWhitelistAppsCanBeAddedRemovedAndPersisted() {
+        val file = File(temp.root, "whitelist.json")
+        val store = ProactiveStore(file)
+        store.addWhitelistApp("  com.bilibili.app.in  ", " 哔哩哔哩 ")
+        assertTrue(store.whitelistMap().containsKey("com.bilibili.app.in"))
+        assertEquals("哔哩哔哩", store.whitelistMap()["com.bilibili.app.in"])
+        // Duplicates are ignored, so the label stays as first set.
+        store.addWhitelistApp("com.bilibili.app.in", "B站")
+        assertEquals("哔哩哔哩", store.whitelistMap()["com.bilibili.app.in"])
+        assertEquals(6, store.state.value.whitelist.size)
+        assertTrue(store.state.value.actionLogs.any { it.actionTaken == "加入监听白名单" })
+
+        val reloaded = ProactiveStore(file)
+        assertEquals("哔哩哔哩", reloaded.whitelistMap()["com.bilibili.app.in"])
+
+        reloaded.removeWhitelistApp("com.bilibili.app.in")
+        assertFalse(reloaded.whitelistMap().containsKey("com.bilibili.app.in"))
+        assertTrue(reloaded.state.value.actionLogs.any { it.actionTaken == "移出监听白名单" })
+        assertFalse(ProactiveStore(file).whitelistMap().containsKey("com.bilibili.app.in"))
+    }
+
+    @Test
+    fun invalidOrSelfPackagesAreRejectedAndListIsCapped() {
+        val store = ProactiveStore(File(temp.root, "whitelist-guard.json"))
+        listOf("", "noDots", "com.1bad", "com..bad", "com.bad!", " com.space .x ").forEach { bad ->
+            store.addWhitelistApp(bad, "坏包名")
+        }
+        store.addWhitelistApp(ProactiveSignalPolicy.SELF_PACKAGE, "Vela")
+        assertEquals(5, store.state.value.whitelist.size)
+
+        for (i in 0 until 30) {
+            store.addWhitelistApp("com.example.app$i", "应用$i")
+        }
+        assertEquals(ProactiveSignalPolicy.MAX_WHITELIST_APPS, store.state.value.whitelist.size)
+        // Blank label falls back to the last package segment.
+        val store2 = ProactiveStore(File(temp.root, "whitelist-label.json"))
+        store2.addWhitelistApp("com.example.notes", "")
+        assertEquals("notes", store2.whitelistMap()["com.example.notes"])
+    }
+
+    @Test
+    fun removingEveryWhitelistAppPersistsAsEmptyInsteadOfResetting() {
+        val file = File(temp.root, "whitelist-empty.json")
+        val store = ProactiveStore(file)
+        store.state.value.whitelist.forEach { store.removeWhitelistApp(it.packageName) }
+        assertTrue(store.state.value.whitelist.isEmpty())
+        assertTrue(ProactiveStore(file).state.value.whitelist.isEmpty())
+    }
+
+    @Test
+    fun legacyJsonWithoutWhitelistGetsDefaultsAndSignalSourceLabelRoundTrips() {
+        val legacy = File(temp.root, "legacy-whitelist.json")
+        legacy.writeText(legacyJson)
+        val legacyStore = ProactiveStore(legacy)
+        assertEquals(5, legacyStore.state.value.whitelist.size)
+
+        val file = File(temp.root, "signal-label.json")
+        val store = ProactiveStore(file)
+        val signal = ProactiveSignal(
+            id = "s1",
+            source = SignalSource.NOTIFICATION,
+            sourceApp = "com.chaoxing.mobile",
+            title = "作业提醒",
+            content = "实验三 12月25日 截止",
+            dedupKey = "k1",
+            createdAt = 1_800_000_000_000L,
+            sourceLabel = "学习通",
+        )
+        store.recordSignal(signal, null)
+        assertEquals(signal, ProactiveStore(file).state.value.signals.single())
+    }
+
     private fun brief(id: String, key: String, situation: String, at: Long): ProactiveProposal = ProactiveProposal(
         id = id,
         source = SignalSource.NOTIFICATION,

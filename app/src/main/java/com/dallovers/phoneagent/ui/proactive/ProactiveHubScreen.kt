@@ -1,8 +1,12 @@
 package com.dallovers.phoneagent.ui.proactive
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -23,10 +27,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.proactive.*
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
 import com.dallovers.phoneagent.ui.components.VelaCard
+import com.dallovers.phoneagent.ui.components.VelaPermissionRow
 import com.dallovers.phoneagent.ui.components.VelaSectionHeader
 import com.dallovers.phoneagent.ui.components.VelaStatusPill
 import com.dallovers.phoneagent.ui.theme.VelaSpacing
@@ -660,10 +666,20 @@ private fun HistoryRow(record: NotificationRecord) {
 private fun ProactiveRulesSheet(store: ProactiveStore, onDismiss: () -> Unit) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
+    val context = LocalContext.current
     var adding by remember { mutableStateOf(false) }
     var newTitle by remember { mutableStateOf("") }
     var newDetail by remember { mutableStateOf("") }
     var newSource by remember { mutableStateOf(SignalSource.NOTIFICATION) }
+    var addingApp by remember { mutableStateOf(false) }
+    var newPkg by remember { mutableStateOf("") }
+    var newAppName by remember { mutableStateOf("") }
+    val listenerReady = remember {
+        Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+            .orEmpty().contains(context.packageName)
+    }
+    val mediaReady = remember { ScreenshotWatcher.hasPermission(context) }
+    val calendarReady = remember { CalendarTool.hasPermission(context) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
         Column(
@@ -686,6 +702,47 @@ private fun ProactiveRulesSheet(store: ProactiveStore, onDismiss: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
+            VelaCard(containerColor = colors.bgCanvas) {
+                Text(
+                    text = "监听与授权状态",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.textPrimary,
+                )
+                VelaPermissionRow(
+                    title = "通知使用权",
+                    subtitle = "静默记录白名单应用的通知历史，并实时捕获重要提醒",
+                    ready = listenerReady,
+                    statusLabel = if (listenerReady) "已开启" else "去开启",
+                    onClick = {
+                        runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                            .onFailure {
+                                Toast.makeText(context, "无法自动打开，请在系统设置中搜索“通知使用权”", Toast.LENGTH_SHORT).show()
+                            }
+                    },
+                )
+                HorizontalDivider(color = colors.outlineSubtle)
+                VelaPermissionRow(
+                    title = "截屏识别（读取新截图）",
+                    subtitle = "本地 OCR 抽取截图里的截止时间、报名与链接，图片不上传",
+                    ready = mediaReady,
+                    statusLabel = if (mediaReady) "已授权" else "去授权",
+                    onClick = { requestRuntimePermissions(context, arrayOf(screenshotPermission()), REQUEST_MEDIA_PERMISSION) },
+                )
+                HorizontalDivider(color = colors.outlineSubtle)
+                VelaPermissionRow(
+                    title = "日历读写",
+                    subtitle = "把建议里的截止时间写进系统日历，并提醒临近日程",
+                    ready = calendarReady,
+                    statusLabel = if (calendarReady) "已授权" else "去授权",
+                    onClick = {
+                        requestRuntimePermissions(
+                            context,
+                            arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
+                            REQUEST_CALENDAR_PERMISSION,
+                        )
+                    },
+                )
+            }
             if (adding) {
                 VelaCard(containerColor = colors.bgCanvas) {
                     OutlinedTextField(
@@ -748,6 +805,94 @@ private fun ProactiveRulesSheet(store: ProactiveStore, onDismiss: () -> Unit) {
                     }
                 }
             }
+
+            Text(
+                text = "监听白名单",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = "只有这些应用的通知会被静默记入通知历史并触发实时规则。默认包含学习通、短信、微信、QQ，可自行增删。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+            )
+            VelaCard(containerColor = colors.bgCanvas) {
+                if (snapshot.whitelist.isEmpty()) {
+                    Text(
+                        text = "白名单为空：目前不会记录任何通知。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+                snapshot.whitelist.forEachIndexed { index, app ->
+                    if (index > 0) HorizontalDivider(color = colors.outlineSubtle)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = app.displayName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.textPrimary,
+                            )
+                            Text(
+                                text = app.packageName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                            )
+                        }
+                        TextButton(onClick = { store.removeWhitelistApp(app.packageName) }) {
+                            Text("移除", color = colors.textSecondary)
+                        }
+                    }
+                }
+                if (snapshot.whitelist.isNotEmpty()) HorizontalDivider(color = colors.outlineSubtle)
+                TextButton(
+                    onClick = { addingApp = !addingApp },
+                    enabled = snapshot.whitelist.size < ProactiveSignalPolicy.MAX_WHITELIST_APPS,
+                ) {
+                    Text(if (addingApp) "收起添加" else "+ 添加应用", color = colors.mintPulse)
+                }
+                if (addingApp) {
+                    val pkgInvalid = newPkg.isNotBlank() && !ProactiveSignalPolicy.isValidPackageName(newPkg)
+                    OutlinedTextField(
+                        value = newPkg,
+                        onValueChange = { newPkg = it.trim().take(120) },
+                        label = { Text("应用包名") },
+                        placeholder = { Text("例如 com.tencent.mm") },
+                        singleLine = true,
+                        isError = pkgInvalid,
+                        supportingText = if (pkgInvalid) {
+                            { Text("包名格式应类似 com.example.app") }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = newAppName,
+                        onValueChange = { newAppName = it.take(ProactiveSignalPolicy.MAX_APP_LABEL_CHARS) },
+                        label = { Text("显示名称（可选）") },
+                        placeholder = { Text("例如 微信") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            store.addWhitelistApp(newPkg, newAppName)
+                            newPkg = ""
+                            newAppName = ""
+                            addingApp = false
+                        },
+                        enabled = ProactiveSignalPolicy.isValidPackageName(newPkg) &&
+                            newPkg != ProactiveSignalPolicy.SELF_PACKAGE,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(999.dp),
+                    ) { Text("加入监听白名单") }
+                }
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -795,6 +940,29 @@ private fun launchCalendarEditor(context: Context, intent: Intent, message: Stri
     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     runCatching { context.startActivity(intent) }.onFailure {
         Toast.makeText(context, "没有找到可用的日历应用", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private const val REQUEST_MEDIA_PERMISSION = 43
+private const val REQUEST_CALENDAR_PERMISSION = 44
+
+private fun screenshotPermission(): String =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_IMAGES
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
+private fun requestRuntimePermissions(context: Context, permissions: Array<String>, requestCode: Int) {
+    val activity = context as? ComponentActivity
+    if (activity != null) {
+        activity.requestPermissions(permissions, requestCode)
+    } else {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()),
+            )
+        }
     }
 }
 
