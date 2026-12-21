@@ -212,7 +212,7 @@ fun ProactiveHubScreen(
                             color = colors.surfaceElevated,
                         ) {
                             Text(
-                                text = "已匹配课件：$matchedCourseware",
+                                text = if (matchedCourseware.startsWith("已关联")) matchedCourseware else "已匹配课件：$matchedCourseware",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.brandPrimary,
                                 maxLines = 1,

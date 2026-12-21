@@ -46,4 +46,17 @@ class AttachmentMatcherTest {
     fun emptyIndexNeverHallucinatesAttachments() {
         assertFalse(AttachmentMatcher(EmptyAttachmentIndex).match(listOf("高等数学")).hasMatch)
     }
+
+    @Test
+    fun matchesFilenameSegmentsInsideLongChineseSignalTitle() {
+        val sample = StaticAttachmentIndex(
+            listOf(
+                IndexedAttachment("高等数学-第3章中值定理.pdf", "中值定理 讲义"),
+                IndexedAttachment("英语演讲稿.docx", "演讲"),
+            )
+        )
+        val result = AttachmentMatcher(sample).match(listOf("高等数学中值定理作业通知"))
+        assertTrue(result.hasMatch)
+        assertEquals(listOf("高等数学-第3章中值定理.pdf"), result.matchedNames)
+    }
 }
