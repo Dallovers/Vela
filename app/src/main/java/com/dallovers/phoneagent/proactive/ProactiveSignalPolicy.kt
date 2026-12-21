@@ -63,6 +63,10 @@ object ProactiveSignalPolicy {
     fun appLabel(packageName: String, whitelist: Map<String, String> = WHITELIST_APPS): String =
         whitelist[packageName]?.takeIf { it.isNotBlank() } ?: packageName.ifBlank { "系统" }
 
+    /** Shared thread identity for history grouping, proposal context and feedback demotion. */
+    fun threadKey(packageName: String, threadLabel: String): String =
+        "${packageName.trim()}|${normalize(threadLabel).take(60)}"
+
     /**
      * Content-addressed key: the same text from the same app always maps to the same key,
      * whether the notification was re-posted, updated, or arrives after a process restart.

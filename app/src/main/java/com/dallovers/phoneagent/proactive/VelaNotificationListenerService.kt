@@ -12,32 +12,77 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
 /**
- * Whitelisted notification listener (Member B trigger #1).
+ * Whitelisted notification listener (Member B trigger #1, phase 2).
  *
- * It only extracts raw title/text fields; every policy decision (rule enabled, app
- * whitelist, keyword pre-filter, dedup, cooldown, proposal creation) lives in
- * [ProactiveSignalHub] so it is unit-tested and shared with the other triggers.
+ * Two responsibilities, both on a single background thread:
+ * 1. Silently record every whitelisted notification into [NotificationHistoryStore]
+ *    (no keyword required; sensitive ones are filtered before storage). On connect it
+ *    also pulls [activeNotifications] so unread items that arrived while the process was
+ *    dead are backfilled.
+ * 2. Forward the same raw fields to [ProactiveSignalHub] so keyword hits still produce a
+ *    real-time focus card (rule / dedup / cooldown live in the hub).
+ *
+ * [ProactiveSignal.content] keeps the full body — nothing is truncated before the hub.
  */
 class VelaNotificationListenerService : NotificationListenerService() {
     private val executor = Executors.newSingleThreadExecutor()
     private val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+
+    private data class Extracted(val packageName: String, val title: String, val text: String, val postedAt: Long)
 
     override fun onListenerConnected() {
         super.onListenerConnected()
         // The system just bound our process; let the screenshot watcher and the patrol
         // scheduler register even if the UI was never opened in this process.
         runCatching { ProactiveRuntime.start(this) }
+        scope.launch { runCatching { backfillActiveNotifications() } }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val posted = sbn ?: return
-        val packageName = posted.packageName.orEmpty()
-        if (packageName == ProactiveSignalPolicy.SELF_PACKAGE) return
-        if (posted.isOngoing) return
-        val notification = posted.notification ?: return
-        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
-        val extras = notification.extras ?: return
+        val extracted = extract(posted) ?: return
+        scope.launch {
+            runCatching {
+                val app = application as? AgentApplication ?: return@launch
+                app.notificationHistory.ingest(
+                    packageName = extracted.packageName,
+                    title = extracted.title,
+                    text = extracted.text,
+                    postedAt = extracted.postedAt,
+                )
+                app.proactiveHub.submit(
+                    source = SignalSource.NOTIFICATION,
+                    sourceApp = extracted.packageName,
+                    title = extracted.title,
+                    content = extracted.text,
+                    cooldownScope = "notification:${extracted.packageName}",
+                )
+            }
+        }
+    }
 
+    /** Pulls notifications already sitting in the shade when the listener (re)connects. */
+    private fun backfillActiveNotifications() {
+        val app = application as? AgentApplication ?: return
+        val active = runCatching { activeNotifications }.getOrNull() ?: return
+        active.forEach { posted ->
+            val extracted = extract(posted) ?: return@forEach
+            app.notificationHistory.ingest(
+                packageName = extracted.packageName,
+                title = extracted.title,
+                text = extracted.text,
+                postedAt = extracted.postedAt,
+            )
+        }
+    }
+
+    private fun extract(posted: StatusBarNotification): Extracted? {
+        val packageName = posted.packageName.orEmpty()
+        if (packageName.isBlank() || packageName == ProactiveSignalPolicy.SELF_PACKAGE) return null
+        if (posted.isOngoing) return null
+        val notification = posted.notification ?: return null
+        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+        val extras = notification.extras ?: return null
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
         val body = buildList {
             extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let(::add)
@@ -47,21 +92,9 @@ class VelaNotificationListenerService : NotificationListenerService() {
                 ?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }
                 ?.let(::addAll)
         }.distinct()
-        if (title.isBlank() && body.isEmpty()) return
-        val content = body.joinToString("\n").take(2000)
-
-        scope.launch {
-            runCatching {
-                val app = application as? AgentApplication ?: return@launch
-                app.proactiveHub.submit(
-                    source = SignalSource.NOTIFICATION,
-                    sourceApp = packageName,
-                    title = title,
-                    content = content,
-                    cooldownScope = "notification:$packageName",
-                )
-            }
-        }
+        if (title.isBlank() && body.isEmpty()) return null
+        val postedAt = posted.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
+        return Extracted(packageName, title, body.joinToString("\n"), postedAt)
     }
 
     override fun onDestroy() {

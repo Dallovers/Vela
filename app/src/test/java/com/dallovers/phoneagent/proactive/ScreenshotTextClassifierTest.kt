@@ -82,4 +82,25 @@ class ScreenshotTextClassifierTest {
         val clue = ScreenshotTextClassifier.classify(longText, now)!!
         assertTrue(clue.excerpt.length <= 180)
     }
+
+    @Test
+    fun dropsScreenshotsOfVelaOwnUi() {
+        val proactivePage = buildString {
+            appendLine("主动中心")
+            appendLine("今日轻量简报")
+            appendLine("过去 3 小时帮你留意了 4 条动态，有 1 件事值得你现在看一眼")
+            appendLine("此刻焦点")
+            appendLine("副屏通道就绪（Shizuku）")
+            appendLine("加个提醒")
+            appendLine("报名截止：12月25日 23:59")
+        }
+        assertTrue(ScreenshotTextClassifier.isVelaOwnUi(proactivePage))
+        assertNull(ScreenshotTextClassifier.classify(proactivePage, now))
+        assertNull(ScreenshotTextClassifier.classify("文件与记忆\n全部功能\n运行记录", now))
+        assertTrue(ScreenshotTextClassifier.isVelaOwnUi("看板\nVela 主动中心"))
+        assertFalse(ScreenshotTextClassifier.isVelaOwnUi("校园歌手大赛\n报名截止：12月25日 23:59"))
+        assertFalse(ScreenshotTextClassifier.isVelaOwnUi(""))
+        // A normal poster that merely mentions the app name is still classified.
+        assertNotNull(ScreenshotTextClassifier.classify("Vela 社团招新\n报名截止：12月25日 23:59", now))
+    }
 }

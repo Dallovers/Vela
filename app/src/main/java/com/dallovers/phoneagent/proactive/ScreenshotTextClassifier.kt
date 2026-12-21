@@ -50,9 +50,33 @@ object ScreenshotTextClassifier {
     private const val MAX_INPUT_CHARS = 4000
     private const val MIN_INPUT_CHARS = 4
 
+    /** Marks that, next to the "主动中心" title, identify Vela's own proactive page. */
+    private val VELA_UI_MARKERS = listOf(
+        "副屏", "shizuku", "vela", "运行记录", "文件与记忆", "全部功能", "通知历史",
+        "此刻焦点", "静默动态", "主动简报", "主动规则", "自主行动账本", "规则 (", "规则(",
+    )
+
+    /** Page titles that only appear together inside Vela's own screens. */
+    private val VELA_PAGE_MARKERS = listOf(
+        "主动中心", "主动简报", "此刻焦点", "静默动态", "文件与记忆", "全部功能", "运行记录",
+    )
+
+    /**
+     * True when OCR text looks like a screenshot of Vela itself (e.g. the owner captured
+     * the proactive page or a settings/log screen). Such screenshots are dropped before
+     * classification so Vela never reacts to its own UI and loops.
+     */
+    fun isVelaOwnUi(text: String): Boolean {
+        if (text.isBlank()) return false
+        val haystack = text.lowercase(java.util.Locale.ROOT)
+        if (haystack.contains("主动中心") && VELA_UI_MARKERS.any { haystack.contains(it) }) return true
+        return VELA_PAGE_MARKERS.count { haystack.contains(it) } >= 2
+    }
+
     fun classify(text: String, now: ZonedDateTime): ScreenshotClue? {
         val clean = text.trim().take(MAX_INPUT_CHARS)
         if (clean.length < MIN_INPUT_CHARS) return null
+        if (isVelaOwnUi(clean)) return null
         val kinds = ClueKind.detect(clean)
         val deadline = DeadlineParser.find(clean, now)
         val link = URL.find(clean)?.value?.trimEnd('.', ',', '。', '）', ')')
