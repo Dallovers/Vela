@@ -304,25 +304,21 @@ object SecondaryCoordinateScaler {
         x in bounds.left..bounds.right && y in bounds.top..bounds.bottom
 }
 
-/** Live streaming transport chosen for the floating secondary preview window. */
+/** Preview transport chosen for the floating secondary preview window (lightweight 1 FPS polling). */
 enum class SecondaryStreamMode(val badge: String, val detail: String) {
-    IDLE("未开启", "尚未开启副屏直播"),
-    HARDWARE_SURFACE("LIVE · 硬件直播", "Surface 直通 30–60 FPS 零拷贝实时画面"),
-    LIVE_POLLING("LIVE · 连续流", "外部副屏连续刷新（约 1 FPS，不干扰 AI 截屏）"),
+    IDLE("未开启", "尚未开启副屏小窗"),
+    HARDWARE_SURFACE("副屏预览 · 硬件", "硬件直通实时画面"),
+    LIVE_POLLING("副屏预览 · 1fps", "轻量连续预览（约 1 FPS，低功耗不干扰 AI 截屏）"),
 }
 
 object SecondaryStreamModeSelector {
     fun choose(
         status: SecondaryDisplayStatus,
-        shizukuConnected: Boolean,
+        shizukuConnected: Boolean = false,
         shizukuGranted: Boolean = status.shizukuGranted,
     ): SecondaryStreamMode {
         if (!status.available || status.displayId == null) return SecondaryStreamMode.IDLE
-        return if (status.managedByVela && (shizukuConnected || shizukuGranted)) {
-            SecondaryStreamMode.HARDWARE_SURFACE
-        } else {
-            SecondaryStreamMode.LIVE_POLLING
-        }
+        return SecondaryStreamMode.LIVE_POLLING
     }
 }
 

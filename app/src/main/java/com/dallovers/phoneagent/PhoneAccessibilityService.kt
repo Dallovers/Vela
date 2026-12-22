@@ -590,7 +590,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         when (plan) {
             is SecondaryBackPlan.ShizukuKeyEvent -> {
                 if (secondaryEngine.shizukuBridge.sendKeyEventOnDisplay(plan.displayId, plan.keyCode)) {
-                    controller.log("副屏 #$displayId 已发送独立返回键（Shizuku 通道，不影响主屏）")
+                    controller.log("副屏 #$displayId 已发送独立返回键（内置无线通道，不影响主屏）")
                     return
                 }
                 // Fallback to UI back control or secondary edge swipe without touching main display.
@@ -645,7 +645,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     private suspend fun performSecondaryHome(displayId: Int) {
         if (secondaryEngine.shizukuBridge.snapshot.value.isConnected &&
             secondaryEngine.shizukuBridge.sendKeyEventOnDisplay(displayId, SecondaryBackPlan.KEYCODE_HOME)) {
-            controller.log("副屏 #$displayId 已发送副屏桌面键（Shizuku 通道，不影响主屏）")
+            controller.log("副屏 #$displayId 已发送副屏桌面键（内置无线通道，不影响主屏）")
             return
         }
         throw InputActionUnavailableException("副屏模式下为保护主屏不调用全局回桌面；请直接使用 open_app 打开目标应用，或使用 back 返回上一页")
@@ -1076,7 +1076,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             }
         }
         if (!nativeStarted) {
-            throw InputActionUnavailableException("系统限制从后台向副屏 #$displayId 启动设置，请连接 Shizuku 或手动在副屏打开目标应用")
+            throw InputActionUnavailableException("系统限制从后台向副屏 #$displayId 启动设置，请启动 Vela 内置无线通道或手动在副屏打开目标应用")
         }
         controller.log("已向副屏 #$displayId 提交打开系统设置，下一帧核对前台")
     }
@@ -1125,7 +1125,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             }
         }
         if (!nativeStarted) {
-            throw InputActionUnavailableException("未能向副屏 #$displayId 启动「${appEntry.first}」，请连接 Shizuku 无线通道或检查副屏状态")
+            throw InputActionUnavailableException("未能向副屏 #$displayId 启动「${appEntry.first}」，请启动 Vela 内置无线通道或检查副屏状态")
         }
         controller.log("已向副屏 #$displayId 提交打开「${appEntry.first}」，下一帧核对前台")
     }

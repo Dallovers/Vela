@@ -1,249 +1,273 @@
 package com.dallovers.phoneagent.secondary
 
-import android.content.ComponentName
 import android.content.Context
-import android.content.ServiceConnection
-import android.content.pm.PackageManager
-import android.os.IBinder
-import android.view.Surface
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import rikka.shizuku.Shizuku
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
 
 enum class ShizukuBridgeStatus(val label: String) {
-    NOT_INSTALLED("未安装 Shizuku"),
-    NOT_RUNNING("Shizuku 未启动"),
-    PERMISSION_REQUIRED("等待授权 Shizuku"),
-    READY("Shizuku 已授权"),
-    CONNECTED("无线通道已连接"),
+    NOT_PAIRED("待配对无线调试"),
+    PAIRING_LISTENING("等待输入配对码"),
+    PAIRED_STOPPED("已配对 · 待启动"),
+    STARTING("正在启动无线通道"),
+    CONNECTED("内置无线通道已连接"),
 }
 
 data class ShizukuBridgeSnapshot(
-    val status: ShizukuBridgeStatus = ShizukuBridgeStatus.NOT_INSTALLED,
+    val status: ShizukuBridgeStatus = ShizukuBridgeStatus.NOT_PAIRED,
     val managedDisplayId: Int? = null,
-    val detail: String = "未检测到 Shizuku，可先用 USB scrcpy 建屏，或安装 Shizuku 开启无线调试拔线运行。",
+    val paired: Boolean = false,
+    val discoveredPairHost: String = "127.0.0.1",
+    val discoveredPairPort: Int? = null,
+    val detail: String = "无需安装第三方 Shizuku，在 Vela 内通过手机「无线调试」配对一次即可后台建屏。",
 ) {
     val isAvailable: Boolean
-        get() = status in setOf(
-            ShizukuBridgeStatus.PERMISSION_REQUIRED,
-            ShizukuBridgeStatus.READY,
-            ShizukuBridgeStatus.CONNECTED,
-        )
+        get() = paired || status == ShizukuBridgeStatus.CONNECTED
     val isGranted: Boolean
-        get() = status in setOf(ShizukuBridgeStatus.READY, ShizukuBridgeStatus.CONNECTED)
+        get() = status == ShizukuBridgeStatus.CONNECTED
     val isConnected: Boolean
         get() = status == ShizukuBridgeStatus.CONNECTED
 }
 
 /**
- * Manages the optional Shizuku UserService lifecycle safely without crashing when Shizuku is absent.
+ * Built-in zero-Shizuku wireless shell bridge.
+ * Pairs once via [VelaWirelessAdbClient] (Android 11+ Wireless Debugging) and talks to Vela's own
+ * loopback [VelaShellDaemonMain] (`127.0.0.1:38941`) authenticated with a 256-bit random token.
  */
 class ShizukuSecondaryBridge(
-    private val context: Context,
+    context: Context,
     private val onStateChanged: () -> Unit = {},
 ) {
     private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("vela_wireless_shell", Context.MODE_PRIVATE)
+    private val adbClient = VelaWirelessAdbClient(appContext)
     private val _snapshot = MutableStateFlow(ShizukuBridgeSnapshot())
     val snapshot: StateFlow<ShizukuBridgeSnapshot> = _snapshot.asStateFlow()
 
     @Volatile
-    private var remote: IVelaDisplayShellService? = null
+    private var pairingListening = false
     @Volatile
-    private var pendingBind: CompletableDeferred<IVelaDisplayShellService?>? = null
-    private val surfaceMutex = Mutex()
-    private var listenersRegistered = false
+    private var starting = false
+    @Volatile
+    private var lastDiscoveredHost: String = "127.0.0.1"
+    @Volatile
+    private var lastDiscoveredPort: Int? = null
+    @Volatile
+    private var lastPingConnected: Boolean = false
+    @Volatile
+    private var lastManagedDisplayId: Int? = null
 
-    private val userServiceArgs by lazy {
-        Shizuku.UserServiceArgs(ComponentName(appContext, VelaDisplayShellService::class.java))
-            .daemon(false)
-            .processNameSuffix("vela_display_shell")
-            .debuggable(false)
-            .version(1)
-    }
-
-    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
-        refreshStatus()
-        onStateChanged()
-    }
-
-    private val binderDeadListener = Shizuku.OnBinderDeadListener {
-        remote = null
-        pendingBind?.complete(null)
-        pendingBind = null
-        refreshStatus()
-        onStateChanged()
-    }
-
-    private val permissionResultListener = Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
-        if (requestCode == SHIZUKU_PERMISSION_REQUEST_CODE) {
-            refreshStatus()
-            onStateChanged()
-        }
-    }
-
-    private val serviceConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            val service = binder?.let(IVelaDisplayShellService.Stub::asInterface)
-            remote = service
-            val activeId = runCatching { service?.activeVirtualDisplayId ?: -1 }.getOrDefault(-1)
-                .takeIf { it > 0 }
-            pendingBind?.complete(service)
-            pendingBind = null
-            _snapshot.value = ShizukuBridgeSnapshot(
-                status = if (service != null) ShizukuBridgeStatus.CONNECTED else ShizukuBridgeStatus.READY,
-                managedDisplayId = activeId,
-                detail = if (activeId != null) {
-                    "已连接 Shizuku 无线通道，当前托管虚拟副屏 #$activeId"
-                } else {
-                    "已连接 Shizuku 无线通道，可一键创建独立虚拟副屏"
-                },
-            )
-            onStateChanged()
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            remote = null
-            pendingBind?.complete(null)
-            pendingBind = null
-            refreshStatus()
-            onStateChanged()
+    private val authToken: String by lazy {
+        val existing = prefs.getString(KEY_DAEMON_TOKEN, null)
+        if (!existing.isNullOrBlank() && existing.length >= 32) {
+            existing
+        } else {
+            val bytes = ByteArray(24)
+            SecureRandom().nextBytes(bytes)
+            val generated = bytes.joinToString("") { "%02x".format(it) }
+            prefs.edit().putString(KEY_DAEMON_TOKEN, generated).apply()
+            generated
         }
     }
 
     fun start() {
-        if (!listenersRegistered) {
-            runCatching {
-                Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
-                Shizuku.addBinderDeadListener(binderDeadListener)
-                Shizuku.addRequestPermissionResultListener(permissionResultListener)
-                listenersRegistered = true
-            }
-        }
         refreshStatus()
     }
 
     fun stop() {
-        if (listenersRegistered) {
-            runCatching {
-                Shizuku.removeBinderReceivedListener(binderReceivedListener)
-                Shizuku.removeBinderDeadListener(binderDeadListener)
-                Shizuku.removeRequestPermissionResultListener(permissionResultListener)
-            }
-            listenersRegistered = false
-        }
-        runCatching { Shizuku.unbindUserService(userServiceArgs, serviceConnection, true) }
-        remote = null
+        stopPairingDiscovery()
     }
 
+    fun isPaired(): Boolean = prefs.getBoolean(KEY_PAIRED, false)
+
+    fun startPairingDiscovery() {
+        pairingListening = true
+        lastDiscoveredPort = null
+        adbClient.startPairingDiscovery { host, port ->
+            lastDiscoveredHost = host
+            lastDiscoveredPort = port
+            refreshStatus()
+            onStateChanged()
+        }
+        refreshStatus()
+        onStateChanged()
+    }
+
+    fun stopPairingDiscovery() {
+        pairingListening = false
+        adbClient.stopPairingDiscovery()
+        refreshStatus()
+        onStateChanged()
+    }
+
+    /** Fast non-blocking status snapshot refresh (never blocks UI thread with socket I/O). */
     fun refreshStatus(): ShizukuBridgeSnapshot {
-        val installed = isShizukuInstalled()
-        val binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        val paired = isPaired()
         val next = when {
-            !binderAlive && !installed -> ShizukuBridgeSnapshot(
-                status = ShizukuBridgeStatus.NOT_INSTALLED,
-                detail = "未安装 Shizuku。可继续用 USB scrcpy 副屏，或安装 Shizuku 并通过手机无线调试启动以拔线运行。",
+            lastPingConnected -> ShizukuBridgeSnapshot(
+                status = ShizukuBridgeStatus.CONNECTED,
+                managedDisplayId = lastManagedDisplayId,
+                paired = true,
+                discoveredPairHost = lastDiscoveredHost,
+                discoveredPairPort = lastDiscoveredPort,
+                detail = if (lastManagedDisplayId != null) {
+                    "内置无线通道已连接 · 正在托管隐藏虚拟副屏 #$lastManagedDisplayId"
+                } else {
+                    "内置无线通道已连接 · 可一键创建后台隐藏虚拟副屏"
+                },
             )
-            !binderAlive -> ShizukuBridgeSnapshot(
-                status = ShizukuBridgeStatus.NOT_RUNNING,
-                detail = "已检测到 Shizuku，但服务尚未启动。请打开 Shizuku 并通过无线调试启动后刷新。",
+            starting -> ShizukuBridgeSnapshot(
+                status = ShizukuBridgeStatus.STARTING,
+                paired = paired,
+                discoveredPairHost = lastDiscoveredHost,
+                discoveredPairPort = lastDiscoveredPort,
+                detail = "正在连接本机无线调试并启动 Vela 后台守护进程…",
             )
-            !hasShizukuPermission() -> ShizukuBridgeSnapshot(
-                status = ShizukuBridgeStatus.PERMISSION_REQUIRED,
-                detail = "Shizuku 已运行，点击“授权 Shizuku”后即可在手机本地一键创建无线虚拟副屏。",
+            pairingListening -> ShizukuBridgeSnapshot(
+                status = ShizukuBridgeStatus.PAIRING_LISTENING,
+                paired = paired,
+                discoveredPairHost = lastDiscoveredHost,
+                discoveredPairPort = lastDiscoveredPort,
+                detail = if (lastDiscoveredPort != null) {
+                    "已自动发现配对端口 $lastDiscoveredPort · 可在通知栏或下方直接输入 6 位配对码"
+                } else {
+                    "正在监听无线调试配对服务 · 请在系统「开发者选项 → 无线调试」点「使用配对码配对设备」"
+                },
             )
-            remote != null -> {
-                val activeId = runCatching { remote?.activeVirtualDisplayId ?: -1 }.getOrDefault(-1)
-                    .takeIf { it > 0 }
-                ShizukuBridgeSnapshot(
-                    status = ShizukuBridgeStatus.CONNECTED,
-                    managedDisplayId = activeId,
-                    detail = if (activeId != null) {
-                        "无线通道已连接 · 正在托管虚拟副屏 #$activeId"
-                    } else {
-                        "无线通道已连接 · 可一键创建独立虚拟副屏"
-                    },
-                )
-            }
+            paired -> ShizukuBridgeSnapshot(
+                status = ShizukuBridgeStatus.PAIRED_STOPPED,
+                paired = true,
+                discoveredPairHost = lastDiscoveredHost,
+                discoveredPairPort = lastDiscoveredPort,
+                detail = "本机已完成配对（无需再配对）。确保「无线调试」开启后点「一键启动无线通道」即可。",
+            )
             else -> ShizukuBridgeSnapshot(
-                status = ShizukuBridgeStatus.READY,
-                detail = "Shizuku 已授权就绪，点击“一键创建无线副屏”或发起副屏任务时自动建立通道。",
+                status = ShizukuBridgeStatus.NOT_PAIRED,
+                paired = false,
+                discoveredPairHost = lastDiscoveredHost,
+                discoveredPairPort = lastDiscoveredPort,
+                detail = "无需下载 Shizuku：首次在 Vela 内通过手机「无线调试」配对一次，即可启用后台隐藏副屏。",
             )
         }
         _snapshot.value = next
         return next
     }
 
-    fun requestPermission(): Boolean {
-        val alive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
-        if (!alive) {
-            refreshStatus()
-            return false
+    /** Probes the local loopback daemon (`127.0.0.1:38941`) on IO dispatcher to detect an already-running session. */
+    suspend fun probeDaemon(): Boolean = withContext(Dispatchers.IO) {
+        val resp = sendRpc("ping")
+        val alive = resp?.optBoolean("ok", false) == true
+        lastPingConnected = alive
+        lastManagedDisplayId = if (alive) resp?.optInt("activeDisplayId", -1)?.takeIf { it > 0 } else null
+        if (alive && !isPaired()) {
+            prefs.edit().putBoolean(KEY_PAIRED, true).apply()
         }
-        if (hasShizukuPermission()) {
-            refreshStatus()
-            return true
-        }
-        return runCatching {
-            if (Shizuku.isPreV11()) false
-            else {
-                Shizuku.requestPermission(SHIZUKU_PERMISSION_REQUEST_CODE)
-                true
-            }
-        }.getOrDefault(false)
+        refreshStatus()
+        onStateChanged()
+        alive
     }
 
-    suspend fun ensureConnected(): IVelaDisplayShellService? {
-        remote?.let { existing ->
-            if (runCatching { existing.asBinder().isBinderAlive }.getOrDefault(false)) return existing
-            remote = null
+    /** Pairs with Android Wireless Debugging once, then immediately starts Vela's local daemon. */
+    suspend fun pairAndActivate(host: String, port: Int, pairingCode: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val pairResult = adbClient.pair(host, port, pairingCode)
+        if (pairResult.isFailure) {
+            val err = pairResult.exceptionOrNull()?.message ?: "无线调试配对失败"
+            adbClient.postPairingStatusNotification("无线调试配对未通过", err)
+            refreshStatus()
+            onStateChanged()
+            return@withContext Result.failure(IllegalStateException(err))
         }
-        val state = refreshStatus()
-        if (!state.isGranted) return null
-        val deferred = CompletableDeferred<IVelaDisplayShellService?>()
-        pendingBind = deferred
-        val bound = runCatching {
-            Shizuku.bindUserService(userServiceArgs, serviceConnection)
-            true
-        }.getOrDefault(false)
-        if (!bound) {
-            pendingBind = null
-            return null
+        prefs.edit().putBoolean(KEY_PAIRED, true).apply()
+        pairingListening = false
+        adbClient.stopPairingDiscovery()
+        adbClient.postPairingStatusNotification("无线调试配对成功", "正在自动启动 Vela 内置副屏通道…")
+
+        val activateResult = activateDaemon()
+        if (activateResult.isSuccess) {
+            adbClient.postPairingStatusNotification("Vela 内置无线通道已就绪", "可回到 Vela 一键创建后台隐藏虚拟副屏")
+        } else {
+            val msg = activateResult.exceptionOrNull()?.message ?: "请回到 Vela 点“一键启动无线通道”"
+            adbClient.postPairingStatusNotification("配对成功，待启动通道", msg)
         }
-        return withTimeoutOrNull(4500L) { deferred.await() }
+        activateResult
+    }
+
+    /** Connects via built-in Wireless ADB (auto mDNS or explicit port) and boots [VelaShellDaemonMain]. */
+    suspend fun activateDaemon(
+        explicitHost: String? = null,
+        explicitPort: Int? = null,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (probeDaemon()) return@withContext Result.success(Unit)
+        starting = true
+        refreshStatus()
+        onStateChanged()
+        try {
+            val launched = adbClient.connectAndLaunchDaemon(
+                token = authToken,
+                daemonPort = VelaShellDaemonMain.DEFAULT_PORT,
+                explicitHost = explicitHost,
+                explicitPort = explicitPort,
+            )
+            if (launched.isFailure) {
+                return@withContext Result.failure(
+                    launched.exceptionOrNull() ?: IllegalStateException("连接本机无线调试失败")
+                )
+            }
+            repeat(16) {
+                if (probeDaemon()) {
+                    return@withContext Result.success(Unit)
+                }
+                delay(220)
+            }
+            Result.failure(IllegalStateException("无线调试命令已发送，但守护进程尚未响应；OPPO/一加机型请确认已在开发者选项开启「禁止权限监控」"))
+        } finally {
+            starting = false
+            refreshStatus()
+            onStateChanged()
+        }
     }
 
     suspend fun createVirtualDisplay(profile: VirtualDisplayProfile): Result<Int> = withContext(Dispatchers.IO) {
-        val service = ensureConnected()
-            ?: return@withContext Result.failure(IllegalStateException("Shizuku 无线通道未就绪，请先启动并授权 Shizuku。"))
-        val displayId = runCatching {
-            service.createVirtualDisplay(
-                "VelaVirtualDisplay",
-                profile.width,
-                profile.height,
-                profile.densityDpi,
-            )
-        }.getOrElse { error ->
-            return@withContext Result.failure(IllegalStateException("创建无线虚拟副屏失败：${error.message ?: "未知错误"}"))
+        if (!lastPingConnected && !probeDaemon()) {
+            return@withContext Result.failure(IllegalStateException("内置无线通道尚未启动，请先在副屏设置里配对或一键启动。"))
         }
-        if (displayId <= 0) {
-            return@withContext Result.failure(IllegalStateException("系统未返回有效的虚拟副屏编号，请确认无线调试/Shizuku 权限正常。"))
+        val resp = sendRpc(
+            op = "create_display",
+            params = mapOf(
+                "name" to "VelaVirtualDisplay",
+                "width" to profile.width,
+                "height" to profile.height,
+                "dpi" to profile.densityDpi,
+            ),
+        )
+        val displayId = resp?.optInt("displayId", -1) ?: -1
+        if (resp?.optBoolean("ok", false) != true || displayId <= 0) {
+            val err = resp?.optString("error").orEmpty().ifBlank { "系统未返回有效虚拟副屏编号，请检查无线调试权限" }
+            return@withContext Result.failure(IllegalStateException(err))
         }
+        lastManagedDisplayId = displayId
         refreshStatus()
         onStateChanged()
         Result.success(displayId)
     }
 
     suspend fun destroyVirtualDisplay(displayId: Int = -1): Boolean = withContext(Dispatchers.IO) {
-        val service = ensureConnected() ?: return@withContext false
-        val ok = runCatching { service.destroyVirtualDisplay(displayId) }.getOrDefault(false)
+        if (!lastPingConnected && !probeDaemon()) return@withContext false
+        val resp = sendRpc("destroy_display", mapOf("displayId" to displayId))
+        val ok = resp?.optBoolean("destroyed", false) == true
+        if (ok) lastManagedDisplayId = null
         refreshStatus()
         onStateChanged()
         ok
@@ -251,40 +275,47 @@ class ShizukuSecondaryBridge(
 
     suspend fun launchPackageOnDisplay(displayId: Int, packageName: String, componentName: String? = null): Result<String> =
         withContext(Dispatchers.IO) {
-            val service = ensureConnected()
-                ?: return@withContext Result.failure(IllegalStateException("Shizuku 通道未连接"))
-            val reply = runCatching {
-                service.launchPackageOnDisplay(displayId, packageName, componentName)
-            }.getOrElse { error ->
-                return@withContext Result.failure(error)
+            if (!lastPingConnected && !probeDaemon()) {
+                return@withContext Result.failure(IllegalStateException("内置无线通道未连接"))
             }
-            if (reply.startsWith("OK:")) Result.success(reply.removePrefix("OK:"))
-            else Result.failure(IllegalStateException(reply))
+            val resp = sendRpc(
+                "launch_package",
+                buildMap {
+                    put("displayId", displayId)
+                    put("packageName", packageName)
+                    if (!componentName.isNullOrBlank()) put("componentName", componentName)
+                },
+            )
+            if (resp?.optBoolean("ok", false) == true) {
+                Result.success(resp.optString("output", ""))
+            } else {
+                Result.failure(IllegalStateException(resp?.optString("error").orEmpty().ifBlank { "启动应用失败" }))
+            }
         }
 
     suspend fun launchSettingsOnDisplay(displayId: Int): Result<String> =
         withContext(Dispatchers.IO) {
-            val service = ensureConnected()
-                ?: return@withContext Result.failure(IllegalStateException("Shizuku 通道未连接"))
-            val reply = runCatching {
-                service.launchSettingsOnDisplay(displayId)
-            }.getOrElse { error ->
-                return@withContext Result.failure(error)
+            if (!lastPingConnected && !probeDaemon()) {
+                return@withContext Result.failure(IllegalStateException("内置无线通道未连接"))
             }
-            if (reply.startsWith("OK:")) Result.success(reply.removePrefix("OK:"))
-            else Result.failure(IllegalStateException(reply))
+            val resp = sendRpc("launch_settings", mapOf("displayId" to displayId))
+            if (resp?.optBoolean("ok", false) == true) {
+                Result.success(resp.optString("output", ""))
+            } else {
+                Result.failure(IllegalStateException(resp?.optString("error").orEmpty().ifBlank { "打开设置失败" }))
+            }
         }
 
     suspend fun sendKeyEventOnDisplay(displayId: Int, keyCode: Int): Boolean =
         withContext(Dispatchers.IO) {
-            val service = ensureConnected() ?: return@withContext false
-            runCatching { service.sendKeyEventOnDisplay(displayId, keyCode) }.getOrDefault(false)
+            if (!lastPingConnected && !probeDaemon()) return@withContext false
+            sendRpc("key_event", mapOf("displayId" to displayId, "keyCode" to keyCode))?.optBoolean("ok", false) == true
         }
 
     suspend fun injectTapOnDisplay(displayId: Int, x: Int, y: Int): Boolean =
         withContext(Dispatchers.IO) {
-            val service = ensureConnected() ?: return@withContext false
-            runCatching { service.injectTapOnDisplay(displayId, x, y) }.getOrDefault(false)
+            if (!lastPingConnected && !probeDaemon()) return@withContext false
+            sendRpc("tap", mapOf("displayId" to displayId, "x" to x, "y" to y))?.optBoolean("ok", false) == true
         }
 
     suspend fun injectSwipeOnDisplay(
@@ -295,63 +326,66 @@ class ShizukuSecondaryBridge(
         endY: Int,
         durationMs: Int,
     ): Boolean = withContext(Dispatchers.IO) {
-        val service = ensureConnected() ?: return@withContext false
-        runCatching { service.injectSwipeOnDisplay(displayId, startX, startY, endX, endY, durationMs) }.getOrDefault(false)
+        if (!lastPingConnected && !probeDaemon()) return@withContext false
+        sendRpc(
+            "swipe",
+            mapOf(
+                "displayId" to displayId,
+                "startX" to startX,
+                "startY" to startY,
+                "endX" to endX,
+                "endY" to endY,
+                "durationMs" to durationMs,
+            ),
+        )?.optBoolean("ok", false) == true
     }
 
     suspend fun pasteTextOnDisplay(displayId: Int, text: String): Boolean =
         withContext(Dispatchers.IO) {
-            val service = ensureConnected() ?: return@withContext false
-            runCatching { service.pasteTextOnDisplay(displayId, text) }.getOrDefault(false)
+            if (!lastPingConnected && !probeDaemon()) return@withContext false
+            sendRpc("paste_text", mapOf("displayId" to displayId, "text" to text))?.optBoolean("ok", false) == true
         }
 
     suspend fun moveTopTaskToMainDisplay(sourceDisplayId: Int): Result<String> =
         withContext(Dispatchers.IO) {
-            val service = ensureConnected()
-                ?: return@withContext Result.failure(IllegalStateException("Shizuku 通道未连接"))
-            val reply = runCatching {
-                service.moveTopTaskToMainDisplay(sourceDisplayId)
-            }.getOrElse { error ->
-                return@withContext Result.failure(error)
+            if (!lastPingConnected && !probeDaemon()) {
+                return@withContext Result.failure(IllegalStateException("内置无线通道未连接"))
             }
-            if (reply.startsWith("OK:")) Result.success(reply.removePrefix("OK:"))
-            else Result.failure(IllegalStateException(reply))
-        }
-
-    suspend fun attachPreviewSurface(displayId: Int, surface: Surface): Boolean =
-        withContext(Dispatchers.IO) {
-            surfaceMutex.withLock {
-                repeat(2) { attempt ->
-                    val service = ensureConnected()
-                    if (service != null && surface.isValid) {
-                        val ok = runCatching { service.attachPreviewSurface(displayId, surface) }.getOrDefault(false)
-                        if (ok) return@withLock true
-                    }
-                    if (attempt == 0) delay(180L)
-                }
-                false
+            val resp = sendRpc("move_top_task_to_main", mapOf("displayId" to sourceDisplayId))
+            if (resp?.optBoolean("ok", false) == true) {
+                Result.success(resp.optString("output", ""))
+            } else {
+                Result.failure(IllegalStateException(resp?.optString("error").orEmpty().ifBlank { "切回主屏失败" }))
             }
         }
 
-    suspend fun detachPreviewSurface(displayId: Int): Boolean =
-        withContext(Dispatchers.IO) {
-            surfaceMutex.withLock {
-                val service = remote ?: return@withLock false
-                runCatching { service.detachPreviewSurface(displayId) }.getOrDefault(false)
+    private fun sendRpc(op: String, params: Map<String, Any> = emptyMap()): JSONObject? {
+        return runCatching {
+            val payload = JSONObject().apply {
+                put("token", authToken)
+                put("op", op)
+                params.forEach { (k, v) -> put(k, v) }
             }
-        }
-
-    private fun hasShizukuPermission(): Boolean = runCatching {
-        !Shizuku.isPreV11() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-    }.getOrDefault(false)
-
-    private fun isShizukuInstalled(): Boolean = runCatching {
-        appContext.packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0)
-        true
-    }.getOrDefault(false)
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", VelaShellDaemonMain.DEFAULT_PORT), 900)
+                socket.soTimeout = 7000
+                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
+                writer.write(payload.toString())
+                writer.newLine()
+                writer.flush()
+                val reply = reader.readLine() ?: return null
+                JSONObject(reply)
+            }
+        }.onFailure {
+            if (op != "ping") {
+                lastPingConnected = false
+            }
+        }.getOrNull()
+    }
 
     companion object {
-        const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
-        const val SHIZUKU_PERMISSION_REQUEST_CODE = 4201
+        private const val KEY_PAIRED = "wireless_adb_paired"
+        private const val KEY_DAEMON_TOKEN = "daemon_auth_token"
     }
 }
