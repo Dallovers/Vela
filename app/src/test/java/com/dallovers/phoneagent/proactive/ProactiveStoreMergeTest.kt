@@ -215,6 +215,48 @@ class ProactiveStoreMergeTest {
     }
 
     @Test
+    fun degradedReplyReasonAndRetryPromptSurviveReloadUntilCleared() {
+        val file = File(temp.root, "degraded.json")
+        val store = ProactiveStore(file)
+        store.appendChatMessage(ProactiveChatMessage(role = "user", text = "帮我发微信给张敬哲", timestamp = base))
+        store.appendChatMessage(
+            ProactiveChatMessage(
+                role = "assistant",
+                text = "收到！先用了本地回复\n\n（没连上模型：连接模型失败或超时，请检查网络，先用本地回复）",
+                timestamp = base + 1000,
+                fallbackReason = "连接模型失败或超时，请检查网络",
+                retryPrompt = "帮我发微信给张敬哲",
+            ),
+        )
+        val loaded = ProactiveStore(file).state.value.chatMessages.last { it.role == "assistant" }
+        assertEquals("连接模型失败或超时，请检查网络", loaded.fallbackReason)
+        assertEquals("帮我发微信给张敬哲", loaded.retryPrompt)
+
+        store.clearRetryPrompt(loaded.id)
+        val cleared = ProactiveStore(file).state.value.chatMessages.last { it.role == "assistant" }
+        assertEquals("", cleared.retryPrompt)
+        assertEquals("连接模型失败或超时，请检查网络", cleared.fallbackReason)
+    }
+
+    @Test
+    fun clearArchivedMessagesIncludesQuietHourArchivedBubbles() {
+        val zone = java.time.ZoneId.systemDefault()
+        val night = java.time.ZonedDateTime.of(2026, 12, 21, 23, 40, 0, 0, zone).toInstant().toEpochMilli()
+        val noon = java.time.ZonedDateTime.of(2026, 12, 21, 12, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val file = File(temp.root, "quiet-clear.json")
+        val store = ProactiveStore(file)
+        store.appendChatMessage(
+            ProactiveChatMessage(role = "assistant", text = "夜里提醒", timestamp = night, category = ProactiveCategory.STUDY),
+        )
+        store.appendChatMessage(
+            ProactiveChatMessage(role = "assistant", text = "白天提醒", timestamp = noon, category = ProactiveCategory.STUDY),
+        )
+        val removed = store.clearArchivedMessages("23:00 - 07:30")
+        assertEquals(1, removed)
+        assertEquals(listOf("白天提醒"), store.state.value.chatMessages.map { it.text })
+    }
+
+    @Test
     fun updateProposalRefreshesSingleBubbleButLeavesMergedWordingAlone() {
         val store = ProactiveStore(File(temp.root, "update.json"))
         store.addProposal(qqSignIn("single", 1, title = "单独提醒", conversationKey = "qq:group:1"))

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -105,6 +106,9 @@ fun ProactiveHubScreen(
     quietHours: String = "",
     /** Stops an in-progress in-place phone task (wired to `controller.stop`). */
     onStopPhoneTask: (() -> Unit)? = null,
+    /** Proposal id from a tapped system notification: scroll to its bubble and highlight it. */
+    focusProposalId: String? = null,
+    onFocusConsumed: () -> Unit = {},
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val emptyRecords = remember { MutableStateFlow(emptyList<NotificationRecord>()) }
@@ -147,7 +151,7 @@ fun ProactiveHubScreen(
     var executionJob by remember { mutableStateOf<Job?>(null) }
     var executionStopping by remember { mutableStateOf(false) }
     var guideDismissed by rememberSaveable { mutableStateOf(false) }
-    var retryPrompts by remember { mutableStateOf(mapOf<String, String>()) }
+    var highlightedMessageId by remember { mutableStateOf<String?>(null) }
 
     val quietNow = remember(now, quietHours) {
         ProactiveCategoryClassifier.inQuietHours(now, quietHours)
@@ -168,7 +172,7 @@ fun ProactiveHubScreen(
         else ProactiveStream.visibleMessages(snapshot.chatMessages, activeCategory, proposalsById, quietHours)
     }
     val streamItems = remember(streamMessages, now) { ProactiveStream.withDateCapsules(streamMessages, now) }
-    val archivableCount = remember(snapshot.chatMessages, snapshot.proposals) {
+    val archivableCount = remember(snapshot.chatMessages, snapshot.proposals, quietHours) {
         val decided = snapshot.proposals
             .filter {
                 it.status == ProposalStatus.COMPLETED ||
@@ -177,15 +181,14 @@ fun ProactiveHubScreen(
             }
             .map { it.id }
             .toSet()
-        snapshot.chatMessages.count { it.role == "assistant" && it.proposalId in decided && it.category != ProactiveCategory.ARCHIVED }
+        snapshot.chatMessages.count { msg ->
+            msg.role == "assistant" && msg.proposalId in decided &&
+                ProactiveStream.effectiveCategory(msg, proposalsById, quietHours) != ProactiveCategory.ARCHIVED
+        }
     }
-    val archivedCount = remember(snapshot.chatMessages, snapshot.proposals) {
-        val decided = snapshot.proposals
-            .filter { it.status != ProposalStatus.PENDING || it.level == AutonomyLevel.L1_SILENT }
-            .map { it.id }
-            .toSet()
-        snapshot.chatMessages.count {
-            it.category == ProactiveCategory.ARCHIVED || (it.role == "assistant" && it.proposalId in decided)
+    val archivedCount = remember(snapshot.chatMessages, snapshot.proposals, quietHours) {
+        snapshot.chatMessages.count { msg ->
+            ProactiveStream.effectiveCategory(msg, proposalsById, quietHours) == ProactiveCategory.ARCHIVED
         }
     }
 
@@ -317,20 +320,18 @@ fun ProactiveHubScreen(
         val clean = rawText.trim()
         if (clean.isNotEmpty() && !replying && !executing) {
             val rawHistory = snapshot.chatMessages
-            val trimmedHistory = if (rawHistory.lastOrNull()?.let { it.role == "user" && it.text == clean } == true) {
+            val historySnapshot = if (retryOf != null) {
+                val degradedIndex = rawHistory.indexOfFirst { it.id == retryOf }
+                val userBeforeId = if (degradedIndex > 0 &&
+                    rawHistory[degradedIndex - 1].let { it.role == "user" && it.text == clean }
+                ) {
+                    rawHistory[degradedIndex - 1].id
+                } else null
+                rawHistory.filterNot { it.id == retryOf || it.id == userBeforeId }
+            } else if (rawHistory.lastOrNull()?.let { it.role == "user" && it.text == clean } == true) {
                 rawHistory.dropLast(1)
             } else {
                 rawHistory
-            }
-            val historySnapshot = if (retryOf != null) {
-                val withoutDegraded = if (trimmedHistory.lastOrNull()?.id == retryOf) trimmedHistory.dropLast(1) else trimmedHistory
-                if (withoutDegraded.lastOrNull()?.let { it.role == "user" && it.text == clean } == true) {
-                    withoutDegraded.dropLast(1)
-                } else {
-                    withoutDegraded
-                }
-            } else {
-                trimmedHistory
             }
             replying = true
             streamingText = ""
@@ -369,13 +370,17 @@ fun ProactiveHubScreen(
                         baseAnswer.isNotBlank() -> baseAnswer
                         else -> fallbackText
                     }
-                    store.appendChatMessage(ProactiveChatMessage(role = "assistant", text = text))
-                    if (failed) {
-                        val id = store.state.value.chatMessages.lastOrNull()?.id
-                        if (id != null) retryPrompts = retryPrompts + (id to clean)
-                    } else if (retryOf != null) {
-                        retryPrompts = retryPrompts - retryOf
-                    }
+                    // Degraded bubbles persist reason + original prompt so「重试」survives
+                    // leaving the page / process restarts and works on the stored message.
+                    store.appendChatMessage(
+                        ProactiveChatMessage(
+                            role = "assistant",
+                            text = text,
+                            fallbackReason = if (failed) failureReason.take(120) else "",
+                            retryPrompt = if (failed) clean.take(800) else "",
+                        ),
+                    )
+                    if (retryOf != null) store.clearRetryPrompt(retryOf)
                 }
                 if (replyTurn == turn) {
                     replying = false
@@ -460,8 +465,52 @@ fun ProactiveHubScreen(
             total == 0 || (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= total - 2
         }
     }
-    LaunchedEffect(totalRows) {
-        if (totalRows > 0 && nearBottom) runCatching { listState.animateScrollToItem(totalRows - 1) }
+    LaunchedEffect(totalRows, focusProposalId) {
+        if (focusProposalId == null && totalRows > 0 && nearBottom) {
+            runCatching { listState.animateScrollToItem(totalRows - 1) }
+        }
+    }
+    // Tapped system notification: jump to the matching bubble (switching tab when it is
+    // hidden in 已归档 / another category) and highlight it briefly.
+    LaunchedEffect(focusProposalId, snapshot.chatMessages, activeCategory, showSearch, streamItems.size) {
+        val targetId = focusProposalId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val target = snapshot.chatMessages.lastOrNull { msg ->
+            msg.proposalId == targetId || msg.mergedUpdates.any { it.proposalId == targetId }
+        }
+        if (target == null) {
+            onFocusConsumed()
+            return@LaunchedEffect
+        }
+        val category = ProactiveStream.effectiveCategory(target, proposalsById, quietHours)
+        val visible = when (activeCategory) {
+            ProactiveCategory.ALL -> category != ProactiveCategory.ARCHIVED
+            ProactiveCategory.ARCHIVED -> category == ProactiveCategory.ARCHIVED
+            else -> category == activeCategory
+        }
+        if (!visible) {
+            selectedCategoryWire = category.wireName
+            showSearch = false
+            searchQuery = ""
+            return@LaunchedEffect
+        }
+        if (showSearch) {
+            showSearch = false
+            searchQuery = ""
+            return@LaunchedEffect
+        }
+        val index = streamItems.indexOfFirst { it is ProactiveStreamItem.Bubble && it.message.id == target.id }
+        if (index < 0) {
+            onFocusConsumed()
+            return@LaunchedEffect
+        }
+        highlightedMessageId = target.id
+        runCatching { listState.animateScrollToItem(index) }
+        onFocusConsumed()
+    }
+    LaunchedEffect(highlightedMessageId) {
+        val id = highlightedMessageId ?: return@LaunchedEffect
+        delay(2800L)
+        if (highlightedMessageId == id) highlightedMessageId = null
     }
     val showPermissionGuide = !guideDismissed && (!permissions.listenerReady || !permissions.postNotifyReady)
 
@@ -480,6 +529,7 @@ fun ProactiveHubScreen(
                     append(if (enabledRules > 0) "主动留意中" else "未开启监听规则")
                     if (records.isNotEmpty()) append(" · 已记 ${records.size} 条通知")
                     if (secondaryStatus.available) append(" · 副屏就绪")
+                    if (!permissions.batteryUnrestricted) append(" · 后台可能被系统限制")
                     if (quietNow) append(" · 免打扰中（只归档不弹通知）")
                 },
                 style = MaterialTheme.typography.labelMedium,
@@ -609,12 +659,13 @@ fun ProactiveHubScreen(
                                 }
                                 quickChipsFor(linked, hasDeadline)
                             } else emptyList()
-                            val retryPrompt = retryPrompts[message.id]
+                            val retryPrompt = message.retryPrompt.takeIf { it.isNotBlank() }
                             VelaProactiveBubble(
                                 message = message,
                                 linked = linked,
                                 now = now,
                                 expandedMerge = message.id in expandedMerges,
+                                highlighted = message.id == highlightedMessageId,
                                 chips = chips,
                                 onToggleMerge = {
                                     expandedMerges = if (message.id in expandedMerges) {
@@ -838,7 +889,7 @@ fun ProactiveHubScreen(
                     )
                     TextButton(
                         onClick = {
-                            store.clearArchivedMessages()
+                            store.clearArchivedMessages(quietHours)
                             confirmArchive = false
                         },
                         enabled = archivedCount > 0,
@@ -1184,6 +1235,7 @@ private fun VelaProactiveBubble(
     onDismiss: () -> Unit,
     onOpenChat: (() -> Unit)?,
     onRetry: (() -> Unit)? = null,
+    highlighted: Boolean = false,
 ) {
     val colors = VelaThemeTokens.colors
     val zonedNow = remember(now) {
@@ -1249,8 +1301,12 @@ private fun VelaProactiveBubble(
             }
             Surface(
                 shape = RoundedCornerShape(4.dp, 18.dp, 18.dp, 18.dp),
-                color = colors.surfaceCard,
-                border = BorderStroke(1.dp, colors.outlineSubtle),
+                color = if (highlighted) colors.mintContainer else colors.surfaceCard,
+                border = if (highlighted) {
+                    BorderStroke(1.5.dp, colors.brandPrimary)
+                } else {
+                    BorderStroke(1.dp, colors.outlineSubtle)
+                },
                 modifier = Modifier.widthIn(max = 332.dp),
             ) {
                 Column(
@@ -1945,6 +2001,7 @@ private data class ProactivePermissionState(
     val postNotifyReady: Boolean,
     val mediaReady: Boolean,
     val calendarReady: Boolean,
+    val batteryUnrestricted: Boolean,
 )
 
 private fun readProactivePermissionState(context: Context): ProactivePermissionState =
@@ -1954,6 +2011,8 @@ private fun readProactivePermissionState(context: Context): ProactivePermissionS
         postNotifyReady = ProactiveNotifications.hasPostPermission(context),
         mediaReady = ScreenshotWatcher.hasPermission(context),
         calendarReady = CalendarTool.hasPermission(context),
+        batteryUnrestricted = context.getSystemService(PowerManager::class.java)
+            ?.isIgnoringBatteryOptimizations(context.packageName) ?: true,
     )
 
 /** Permission snapshot refreshed every ON_RESUME so returning from system settings updates the UI. */
@@ -2122,11 +2181,8 @@ private fun ProactiveRulesSheet(
                     onClick = {
                         if (postNotifyReady) {
                             val outcome = onTestNotification?.invoke() ?: "no_handler"
-                            Toast.makeText(
-                                context,
-                                if (outcome == "posted") "已发送测试通知" else "请在系统设置开启 Vela 通知开关",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                            Toast.makeText(context, testNotificationOutcomeMessage(outcome), Toast.LENGTH_SHORT).show()
+                            if (testNotificationFailureNeedsSettings(outcome)) openAppNotificationSettings(context)
                         } else if (Build.VERSION.SDK_INT >= 33) {
                             requestRuntimePermissions(context, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFY_PERMISSION)
                         }
@@ -2135,10 +2191,10 @@ private fun ProactiveRulesSheet(
                 HorizontalDivider(color = colors.outlineSubtle)
                 VelaPermissionRow(
                     title = "截屏识别（读取新截图）",
-                    subtitle = "本地 OCR 抽取截图里的截止时间、报名与链接，图片不上传",
+                    subtitle = "本地 OCR 抽取截图里的截止时间、报名与链接，图片不上传；Android 14+ 选「部分照片」也可用",
                     ready = mediaReady,
                     statusLabel = if (mediaReady) "已授权" else "去授权",
-                    onClick = { requestRuntimePermissions(context, arrayOf(screenshotPermission()), REQUEST_MEDIA_PERMISSION) },
+                    onClick = { requestRuntimePermissions(context, screenshotPermissions(), REQUEST_MEDIA_PERMISSION) },
                 )
                 HorizontalDivider(color = colors.outlineSubtle)
                 VelaPermissionRow(
@@ -2152,6 +2208,20 @@ private fun ProactiveRulesSheet(
                             arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
                             REQUEST_CALENDAR_PERMISSION,
                         )
+                    },
+                )
+                HorizontalDivider(color = colors.outlineSubtle)
+                VelaPermissionRow(
+                    title = "后台运行（电池优化 / 自启动）",
+                    subtitle = "允许 Vela 后台常驻，通知监听与定时巡检才不会断",
+                    ready = permissions.batteryUnrestricted,
+                    statusLabel = if (permissions.batteryUnrestricted) "已允许" else "去设置",
+                    onClick = {
+                        if (permissions.batteryUnrestricted) {
+                            Toast.makeText(context, "已不受电池优化限制", Toast.LENGTH_SHORT).show()
+                        } else {
+                            requestIgnoreBatteryOptimization(context)
+                        }
                     },
                 )
             }
@@ -2360,12 +2430,49 @@ private const val REQUEST_CALENDAR_PERMISSION = 44
 private const val REQUEST_NOTIFY_PERMISSION = 45
 private const val UPCOMING_WINDOW_MS = 48L * 60L * 60L * 1000L
 
-private fun screenshotPermission(): String =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        Manifest.permission.READ_MEDIA_IMAGES
-    } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
-    }
+private fun screenshotPermissions(): Array<String> = when {
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+    )
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+    else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+}
+
+/** Opens the per-app notification settings; false when neither notification nor app details opens. */
+private fun openAppNotificationSettings(context: Context): Boolean =
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+        )
+    }.isSuccess || runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()),
+        )
+    }.isSuccess
+
+/**
+ * One-tap battery-optimization allow dialog when the ROM supports it; falls back to the battery
+ * optimization list (and finally per-app details for 自启动 on aggressive ROMs).
+ */
+private fun requestIgnoreBatteryOptimization(context: Context) {
+    val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:${context.packageName}".toUri())
+    val list = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    val opened = runCatching { context.startActivity(direct) }.isSuccess ||
+        runCatching { context.startActivity(list) }.isSuccess ||
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()),
+            )
+        }.isSuccess
+    Toast.makeText(
+        context,
+        if (opened) "在电池优化里选「不优化 / 允许后台高耗电」，再把自启动设为允许"
+        else "无法自动打开，请在系统设置里搜索「电池优化 / 自启动」",
+        Toast.LENGTH_LONG,
+    ).show()
+}
 
 private fun requestRuntimePermissions(context: Context, permissions: Array<String>, requestCode: Int) {
     val activity = context as? ComponentActivity

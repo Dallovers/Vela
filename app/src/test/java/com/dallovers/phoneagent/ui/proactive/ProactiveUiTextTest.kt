@@ -105,6 +105,20 @@ class ProactiveUiTextTest {
     }
 
     @Test
+    fun testNotificationOutcomesExplainRealReason() {
+        assertEquals("已发送测试通知", testNotificationOutcomeMessage("posted"))
+        assertTrue(testNotificationOutcomeMessage("permission_denied").contains("权限"))
+        assertTrue(testNotificationOutcomeMessage("notifications_disabled").contains("总开关"))
+        assertTrue(testNotificationOutcomeMessage("channel_disabled").contains("渠道"))
+        assertTrue(testNotificationOutcomeMessage("weird").contains("weird"))
+        assertTrue(testNotificationFailureNeedsSettings("permission_denied"))
+        assertTrue(testNotificationFailureNeedsSettings("notifications_disabled"))
+        assertTrue(testNotificationFailureNeedsSettings("channel_disabled"))
+        assertFalse(testNotificationFailureNeedsSettings("posted"))
+        assertFalse(testNotificationFailureNeedsSettings("no_handler"))
+    }
+
+    @Test
     fun relativeTimeBuckets() {
         val now = 1_800_000_000_000L
         assertEquals("刚刚", relativeTime(now - 10_000L, now))

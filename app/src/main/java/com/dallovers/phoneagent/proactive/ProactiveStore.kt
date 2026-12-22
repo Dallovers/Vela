@@ -147,6 +147,10 @@ data class ProactiveChatMessage(
     val conversationKey: String = "",
     /** Normalised topic key of the linked proposal title, used for topic matching. */
     val themeKey: String = "",
+    /** Non-blank when the model failed and an offline reply was used (shown + persisted for retry). */
+    val fallbackReason: String = "",
+    /** Original owner prompt to re-run when tapping「重试」on a degraded reply bubble. */
+    val retryPrompt: String = "",
 )
 
 /** One app the owner allows Vela to observe (notification history + keyword triggers). */
@@ -271,6 +275,19 @@ class ProactiveStore(private val storageFile: File) {
             return recent?.category ?: ProactiveCategory.ALL
         }
         return ProactiveCategory.ALL
+    }
+
+    /** Removes the retry offer from an old degraded bubble once a retry succeeded / was replaced. */
+    @Synchronized
+    fun clearRetryPrompt(messageId: String) {
+        update { current ->
+            if (current.chatMessages.none { it.id == messageId && it.retryPrompt.isNotBlank() }) return@update current
+            current.copy(
+                chatMessages = current.chatMessages.map { msg ->
+                    if (msg.id == messageId) msg.copy(retryPrompt = "") else msg
+                },
+            )
+        }
     }
 
     @Synchronized
@@ -470,18 +487,28 @@ class ProactiveStore(private val storageFile: File) {
         return archivedCount
     }
 
-    /** Removes archived bubbles from the stream (archive first so handled ones are included). */
+    /**
+     * Removes archived bubbles from the stream. Besides stored ARCHIVED bubbles this also
+     * includes bubbles archived on the fly: handled proposals and items inside the owner's
+     * quiet-hours window ([quietHours], e.g. "23:00 - 07:30").
+     */
     @Synchronized
-    fun clearArchivedMessages(): Int {
+    fun clearArchivedMessages(quietHours: String = ""): Int {
         var removed = 0
         update { current ->
             val decided = current.proposals
                 .filter { it.status != ProposalStatus.PENDING || it.level == AutonomyLevel.L1_SILENT }
                 .map { it.id }
                 .toSet()
+            val byId = current.proposals.associateBy { it.id }
             val kept = current.chatMessages.filterNot { msg ->
                 val archived = msg.category == ProactiveCategory.ARCHIVED ||
-                    (msg.role == "assistant" && msg.proposalId in decided)
+                    (msg.role == "assistant" && msg.proposalId in decided) ||
+                    ProactiveCategoryClassifier.effectiveCategory(
+                        msg,
+                        byId[msg.proposalId],
+                        quietHours = ProactiveCategoryClassifier.inQuietHours(msg.timestamp, quietHours),
+                    ) == ProactiveCategory.ARCHIVED
                 if (archived) removed++
                 archived
             }
@@ -737,6 +764,8 @@ class ProactiveStore(private val storageFile: File) {
                             put("sourceApp", msg.sourceApp)
                             put("conversationKey", msg.conversationKey)
                             put("themeKey", msg.themeKey)
+                            if (msg.fallbackReason.isNotBlank()) put("fallbackReason", msg.fallbackReason)
+                            if (msg.retryPrompt.isNotBlank()) put("retryPrompt", msg.retryPrompt)
                             put("mergedUpdates", JSONArray().apply {
                                 msg.mergedUpdates.forEach { update ->
                                     put(JSONObject().apply {
@@ -976,6 +1005,8 @@ class ProactiveStore(private val storageFile: File) {
                 sourceApp = sourceApp,
                 conversationKey = obj.optString("conversationKey"),
                 themeKey = obj.optString("themeKey"),
+                fallbackReason = obj.optString("fallbackReason").take(160),
+                retryPrompt = obj.optString("retryPrompt").take(800),
             )
         }
         return messages.takeLast(MAX_CHAT_MESSAGES)
