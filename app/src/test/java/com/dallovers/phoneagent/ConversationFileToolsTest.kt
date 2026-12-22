@@ -59,4 +59,78 @@ class ConversationFileToolsTest {
         assertEquals("read-1", history.messages().last().getString("tool_call_id"))
         assertEquals("synthetic-file-036", JSONObject(history.messages().last().getString("content")).getString("text"))
     }
+
+    @Test fun writeAndEditToolsHonorUserConfirmationAcrossWorkspaceAndPhoneStorage() {
+        val workspace = temp.newFolder("ws_write")
+        val phone = temp.newFolder("phone_write")
+        File(phone, "Download").mkdir()
+        val phoneFile = File(phone, "Download/plan.txt").apply { writeText("旧目标：周三完成") }
+        val prompts = mutableListOf<PendingFileWrite>()
+        var approveNext = false
+
+        val files = ConversationFileTools(
+            workspace = {
+                WorkspaceFileTools(
+                    files = WorkspaceFiles(workspace, ""),
+                    directory = "",
+                    displayPrefix = "workspace",
+                    isPhoneStorage = false,
+                    confirmWrite = { pending -> prompts += pending; approveNext },
+                )
+            },
+            shared = mapOf(
+                "primary" to {
+                    WorkspaceFileTools(
+                        files = WorkspaceFiles(phone, ""),
+                        directory = "",
+                        displayPrefix = "phone/primary",
+                        isPhoneStorage = true,
+                        confirmWrite = { pending -> prompts += pending; approveNext },
+                    )
+                },
+            ),
+        )
+
+        // Rejected edit leaves phone file untouched.
+        val rejected = kotlinx.coroutines.runBlocking {
+            files.executeAsync(
+                "edit_text",
+                JSONObject()
+                    .put("path", "phone/primary/Download/plan.txt")
+                    .put("old_text", "周三完成")
+                    .put("new_text", "周五完成"),
+            )
+        }
+        assertFalse(rejected.getBoolean("ok"))
+        assertFalse(rejected.getBoolean("approved"))
+        assertEquals("旧目标：周三完成", phoneFile.readText())
+        assertTrue(prompts.last().isPhoneStorage)
+
+        // Approved edit updates phone file atomically.
+        approveNext = true
+        val edited = kotlinx.coroutines.runBlocking {
+            files.executeAsync(
+                "edit_text",
+                JSONObject()
+                    .put("path", "phone/primary/Download/plan.txt")
+                    .put("old_text", "周三完成")
+                    .put("new_text", "周五完成"),
+            )
+        }
+        assertTrue(edited.getBoolean("ok"))
+        assertEquals("旧目标：周五完成", phoneFile.readText())
+
+        // Approved write_text creates a new workspace note.
+        val created = kotlinx.coroutines.runBlocking {
+            files.executeAsync(
+                "write_text",
+                JSONObject()
+                    .put("path", "workspace/summary.md")
+                    .put("content", "# 本周总结\n- 高数作业已完成"),
+            )
+        }
+        assertTrue(created.getBoolean("ok"))
+        assertEquals("# 本周总结\n- 高数作业已完成", File(workspace, "summary.md").readText())
+        assertFalse(prompts.last().isPhoneStorage)
+    }
 }

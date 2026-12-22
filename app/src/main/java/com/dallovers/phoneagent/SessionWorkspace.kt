@@ -264,6 +264,95 @@ internal fun ColumnScope.SessionWorkspace(
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (session?.archived == true) Text("这个对话已归档。移出归档后可以继续聊天。", style = MaterialTheme.typography.bodySmall)
 
+        state.pendingFileWrite?.let { pendingWrite ->
+            val colors = VelaThemeTokens.colors
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = colors.surfaceCard,
+                border = BorderStroke(
+                    1.dp,
+                    if (pendingWrite.isPhoneStorage) colors.warning.copy(alpha = 0.65f) else colors.mintPulse.copy(alpha = 0.55f),
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (pendingWrite.isPhoneStorage) "请求${pendingWrite.operation}（手机存储）" else "请求${pendingWrite.operation}（工作区）",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${pendingWrite.bytes} B",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.surfaceElevated,
+                    ) {
+                        Text(
+                            text = pendingWrite.path,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.brandPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    if (pendingWrite.preview.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.bgCanvas,
+                        ) {
+                            Text(
+                                text = pendingWrite.preview,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 120.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(10.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { controller.resolveFileWrite(pendingWrite.id, approved = false) },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("拒绝")
+                        }
+                        Button(
+                            onClick = { controller.resolveFileWrite(pendingWrite.id, approved = true) },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.mintPulse,
+                                contentColor = colors.onMintPulse,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("确认写入", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
         state.pendingMemoryCandidates.firstOrNull()?.let { candidate ->
             val colors = VelaThemeTokens.colors
             Surface(

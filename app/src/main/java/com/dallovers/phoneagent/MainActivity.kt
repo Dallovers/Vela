@@ -262,7 +262,12 @@ private fun AgentScreen(
         else navigateBack()
     }
     LaunchedEffect(drawer.currentValue) { if (drawer.currentValue == DrawerValue.Closed) drawerFocus.clearFocus() }
-    LaunchedEffect(state.selectedSessionId, state.questionNavigation) { routeId = VelaRoute.CHAT.id; detail = -1 }
+    LaunchedEffect(state.selectedSessionId, state.questionNavigation) {
+        if (pendingRoute.value == null) {
+            routeId = VelaRoute.CHAT.id
+            detail = -1
+        }
+    }
     val requestedRoute by pendingRoute.collectAsStateWithLifecycle()
     LaunchedEffect(requestedRoute) {
         if (requestedRoute != null) {

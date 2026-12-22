@@ -15,6 +15,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +46,7 @@ data class AgentState(
     val questionNavigation: Int = 0,
     val secondaryPracticeStatus: String = "",
     val pendingMemoryCandidates: List<MemoryCandidate> = emptyList(),
+    val pendingFileWrite: PendingFileWrite? = null,
 )
 
 internal fun AgentState.pendingPhoneQuestion(): TaskSession? = sessions.firstOrNull {
@@ -106,6 +108,8 @@ class AgentController(
     )
     private var pendingSafetyConfirmation: PendingSafetyConfirmation? = null
     private val oneShotSafetyApprovals = mutableMapOf<String, MutableSet<String>>()
+    private var pendingFileWriteDeferred: CompletableDeferred<Boolean>? = null
+    private var pendingFileWriteId: String? = null
 
     init {
         journal.record("process_started", count = restoredSessions.count { it.status == SessionStatus.PAUSED })
@@ -182,24 +186,105 @@ class AgentController(
     private fun fileTools(session: TaskSession, task: SessionTask): FileTools {
         val reader = DocumentReader(appContext, media)
         val readDocument = reader::read
+        val confirmWrite: suspend (PendingFileWrite) -> Boolean = { pending ->
+            requestFileWriteApproval(session.id, task.id, pending)
+        }
+        val onWorkspaceWritten: (String) -> Unit = { relativePath ->
+            runCatching {
+                UserUploadedFilesRegistry(java.io.File(appContext.filesDir, "vela_user_uploads.json"))
+                    .add(session.workspaceId, relativePath)
+            }
+        }
         val base: FileTools = if (session.fileChatDirectory != null) {
-            WorkspaceFileTools(workspaceFiles(session.workspaceId), session.fileChatDirectory, readDocument)
+            WorkspaceFileTools(
+                files = workspaceFiles(session.workspaceId),
+                directory = session.fileChatDirectory,
+                readDocument = readDocument,
+                displayPrefix = session.fileChatDirectory,
+                isPhoneStorage = false,
+                confirmWrite = confirmWrite,
+                onWritten = onWorkspaceWritten,
+            )
         } else {
             val storage = PhoneStorage(appContext)
             val shared = if (android.os.Environment.isExternalStorageManager()) storage.volumes().associate { volume ->
                 volume.id to {
                     val folder = PhoneFolder(volume.id, "")
                     val root = storage.root(folder)
-                    WorkspaceFileTools(WorkspaceFiles(root, "") {
-                        check(storage.root(folder) == root) { "存储位置已变化" }
-                    }, "", readDocument)
+                    WorkspaceFileTools(
+                        files = WorkspaceFiles(root, "") {
+                            check(storage.root(folder) == root) { "存储位置已变化" }
+                        },
+                        directory = "",
+                        readDocument = readDocument,
+                        displayPrefix = "phone/${volume.id}",
+                        isPhoneStorage = true,
+                        confirmWrite = confirmWrite,
+                    )
                 }
             } else emptyMap()
-            ConversationFileTools({ WorkspaceFileTools(workspaceFiles(session.workspaceId), "", readDocument) }, shared)
+            ConversationFileTools(
+                workspace = {
+                    WorkspaceFileTools(
+                        files = workspaceFiles(session.workspaceId),
+                        directory = "",
+                        readDocument = readDocument,
+                        displayPrefix = "workspace",
+                        isPhoneStorage = false,
+                        confirmWrite = confirmWrite,
+                        onWritten = onWorkspaceWritten,
+                    )
+                },
+                shared = shared,
+            )
         }
         val documents = (session.tasks.filter { it.status == TaskStatus.COMPLETED } + task)
             .flatMap { it.attachments }.filter { it.document.isNotEmpty() }.associateBy { it.name }.values.toList()
         return if (documents.isEmpty()) base else AttachedDocumentTools(base, documents, media, reader)
+    }
+
+    private suspend fun requestFileWriteApproval(sessionId: String, taskId: String, pending: PendingFileWrite): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        withContext(Dispatchers.Main.immediate) {
+            pendingFileWriteDeferred?.complete(false)
+            pendingFileWriteDeferred = deferred
+            pendingFileWriteId = pending.id
+            mutableState.update { it.copy(pendingFileWrite = pending, status = "等待确认${pending.operation}：${pending.path}") }
+        }
+        journal.record("file_write_confirm", sessionId, taskId, action = pending.operation, phase = if (pending.isPhoneStorage) "phone" else "workspace")
+        return try {
+            val approved = deferred.await()
+            journal.record(
+                if (approved) "file_write_approved" else "file_write_rejected",
+                sessionId,
+                taskId,
+                action = pending.operation,
+                phase = if (pending.isPhoneStorage) "phone" else "workspace",
+            )
+            approved
+        } finally {
+            withContext(Dispatchers.Main.immediate) {
+                if (pendingFileWriteId == pending.id) {
+                    pendingFileWriteDeferred = null
+                    pendingFileWriteId = null
+                    mutableState.update { it.copy(pendingFileWrite = null) }
+                }
+            }
+        }
+    }
+
+    fun resolveFileWrite(id: String, approved: Boolean) {
+        if (pendingFileWriteId != id) return
+        val deferred = pendingFileWriteDeferred
+        pendingFileWriteDeferred = null
+        pendingFileWriteId = null
+        mutableState.update {
+            it.copy(
+                pendingFileWrite = null,
+                status = if (approved) "已批准写入文件，正在保存" else "已拒绝写入文件",
+            )
+        }
+        deferred?.complete(approved)
     }
 
     internal fun openPhoneFolder(folder: PhoneFolder) {
@@ -1137,11 +1222,14 @@ class AgentController(
         generation += 1
         answerResume?.cancel()
         answerResume = null
+        pendingFileWriteDeferred?.complete(false)
+        pendingFileWriteDeferred = null
+        pendingFileWriteId = null
         operation?.cancel()
         operation = null
         pauseSessions()
         service?.hideStopControl()
-        mutableState.update { it.copy(running = false, status = message, streamingText = "", streamingSessionId = null) }
+        mutableState.update { it.copy(running = false, status = message, streamingText = "", streamingSessionId = null, pendingFileWrite = null) }
         log(message)
     }
 
