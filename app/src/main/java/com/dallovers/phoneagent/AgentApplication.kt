@@ -10,6 +10,7 @@ import com.dallovers.phoneagent.autonomy.MemoryPromptBridge
 import com.dallovers.phoneagent.autonomy.PassiveMemoryObserver
 import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
 import com.dallovers.phoneagent.autonomy.ProposalPriority
+import com.dallovers.phoneagent.autonomy.QuietHours
 import com.dallovers.phoneagent.autonomy.RuntimeContext
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import com.dallovers.phoneagent.autonomy.SignalToProposalEngine
@@ -172,9 +173,12 @@ class AgentApplication : Application() {
                     sourceApp = signal.sourceApp,
                     conversationKey = "${signal.sourceApp}|${signal.title.take(40)}",
                 )
-                runCatching { proactiveNotifications.notifyProposal(finalProposal) }
+                // Owner's quiet hours (23:00 - 07:30 by default): record the reminder but skip the system push.
+                val quiet = QuietHours.contains(ownerMemoryStore.profile.value.quietHours, signal.createdAt)
+                if (!quiet) runCatching { proactiveNotifications.notifyProposal(finalProposal) }
                 finalProposal
             },
+            quietCheck = { timestamp -> QuietHours.contains(ownerMemoryStore.profile.value.quietHours, timestamp) },
         )
         runCatching { ProactiveRuntime.start(this) }
     }

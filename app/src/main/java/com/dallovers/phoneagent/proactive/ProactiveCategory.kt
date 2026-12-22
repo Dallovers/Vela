@@ -194,6 +194,14 @@ object ProactiveCategoryClassifier {
         return total
     }
 
+    /**
+     * True when [timestamp] falls inside the owner's editable quiet-hours window
+     * (e.g. "23:00 - 07:30" stored in OwnerMemoryStore). Blank or malformed windows
+     * never silence anything.
+     */
+    fun inQuietHours(timestamp: Long, quietHours: String): Boolean =
+        quietHours.isNotBlank() && com.dallovers.phoneagent.autonomy.QuietHours.contains(quietHours, timestamp)
+
     /** Quiet hours (23:00 - 07:00 by default) route new items to [ProactiveCategory.ARCHIVED]. */
     fun isQuietHour(
         timestamp: Long,

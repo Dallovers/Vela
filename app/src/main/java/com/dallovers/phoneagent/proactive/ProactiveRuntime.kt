@@ -101,17 +101,20 @@ object ProactiveRuntime {
     ) {
         app.proactiveStore.pruneStaleBriefProposals(now)
         val snapshot = app.proactiveStore.state.value
+        val quietHours = app.ownerMemoryStore.profile.value.quietHours
+        val quietNow = ProactiveCategoryClassifier.inQuietHours(now, quietHours)
         val candidates = synthesizer.threadProposals(records, snapshot.pendingProposals, app.feedbackLedger, now)
         candidates.forEach { proposal ->
             if (snapshot.proposals.any { it.id == proposal.id }) return@forEach
             val classified = if (proposal.category == ProactiveCategory.ALL) {
-                proposal.copy(category = ProactiveCategoryClassifier.classify(proposal))
+                proposal.copy(category = ProactiveCategoryClassifier.classify(proposal, quietHours = quietNow))
             } else proposal
             app.proactiveStore.upsertProposal(classified)
             if (narrationAttempted.add(classified.id)) {
                 scope.launch {
                     val narrated = runCatching { narrateProposal(app, classified) }.getOrNull()
-                    runCatching { app.proactiveNotifications.notifyProposal(narrated ?: classified) }
+                    // Quiet hours: still record the reminder (archived), just never ring the phone.
+                    if (!quietNow) runCatching { app.proactiveNotifications.notifyProposal(narrated ?: classified) }
                 }
             }
         }
@@ -163,6 +166,7 @@ object ProactiveRuntime {
                     .toList()
                 val upcomingEvents = CalendarTool.upcoming(app, now, 48L * 60L * 60L * 1000L)
                 val profile = app.ownerMemoryStore.profile.value
+                val quietNow = ProactiveCategoryClassifier.inQuietHours(now, profile.quietHours)
 
                 // 1. Passive memory observation: silently learn low-risk courses from uploaded files/signals/calendar.
                 val passiveCandidates = app.passiveMemoryObserver.observe(
@@ -206,11 +210,14 @@ object ProactiveRuntime {
                         situation = nudge.proposal.title,
                         assistantPitch = nudge.proposal.summary,
                     )
-                    val proposal = if (draft.category == ProactiveCategory.ALL) {
-                        draft.copy(category = ProactiveCategoryClassifier.classify(draft))
-                    } else draft
+                    val proposal = when {
+                        quietNow -> draft.copy(category = ProactiveCategory.ARCHIVED)
+                        draft.category == ProactiveCategory.ALL ->
+                            draft.copy(category = ProactiveCategoryClassifier.classify(draft))
+                        else -> draft
+                    }
                     app.proactiveStore.upsertProposal(proposal)
-                    runCatching { app.proactiveNotifications.notifyProposal(proposal) }
+                    if (!quietNow) runCatching { app.proactiveNotifications.notifyProposal(proposal) }
                 }
             }
         }

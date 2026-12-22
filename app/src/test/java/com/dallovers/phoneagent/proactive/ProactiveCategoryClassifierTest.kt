@@ -201,6 +201,20 @@ class ProactiveCategoryClassifierTest {
     }
 
     @Test
+    fun inQuietHoursHonoursOwnerWindowAndIgnoresBlankOrMalformed() {
+        val localZone = ZoneId.systemDefault()
+        fun ts(hour: Int, minute: Int = 0): Long =
+            ZonedDateTime.of(2026, 12, 21, hour, minute, 0, 0, localZone).toInstant().toEpochMilli()
+        val window = "23:00 - 07:30"
+        assertTrue(ProactiveCategoryClassifier.inQuietHours(ts(23, 30), window))
+        assertTrue(ProactiveCategoryClassifier.inQuietHours(ts(7, 29), window))
+        assertFalse(ProactiveCategoryClassifier.inQuietHours(ts(7, 30), window))
+        assertFalse(ProactiveCategoryClassifier.inQuietHours(ts(12, 0), window))
+        assertFalse(ProactiveCategoryClassifier.inQuietHours(ts(23, 30), ""))
+        assertFalse(ProactiveCategoryClassifier.inQuietHours(ts(23, 30), "not-a-window"))
+    }
+
+    @Test
     fun effectiveCategoryPrefersStoredCategoryThenLinkedProposal() {
         val studyProposal = proposal().copy(category = ProactiveCategory.STUDY)
         val explicitSocial = ProactiveChatMessage(

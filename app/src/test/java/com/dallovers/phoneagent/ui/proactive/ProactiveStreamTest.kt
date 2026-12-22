@@ -188,6 +188,42 @@ class ProactiveStreamTest {
     }
 
     @Test
+    fun quietHoursArchiveMessagesAndDropUnreadBadges() {
+        val localZone = ZoneId.systemDefault()
+        fun localAt(hour: Int, minute: Int): Long =
+            ZonedDateTime.of(2026, 12, 21, hour, minute, 0, 0, localZone).toInstant().toEpochMilli()
+        val proposals = listOf(
+            proposal("p1", ProactiveCategory.STUDY),
+            proposal("p2", ProactiveCategory.SOCIAL),
+        )
+        val byId = proposals.associateBy { it.id }
+        val messages = listOf(
+            message("night", timestamp = localAt(23, 30), proposalId = "p1", category = ProactiveCategory.STUDY),
+            message("early", timestamp = localAt(7, 10), proposalId = "p2"),
+            message("day", timestamp = localAt(9, 0), proposalId = "p1"),
+            message("dawnEdge", timestamp = localAt(7, 30), proposalId = "p1"),
+        )
+        val quiet = "23:00 - 07:30"
+        assertEquals(
+            listOf("dawnEdge", "day"),
+            ProactiveStream.visibleMessages(messages, ProactiveCategory.ALL, byId, quiet).map { it.id },
+        )
+        assertEquals(
+            listOf("early", "night"),
+            ProactiveStream.visibleMessages(messages, ProactiveCategory.ARCHIVED, byId, quiet).map { it.id },
+        )
+        assertEquals(
+            listOf("dawnEdge", "day"),
+            ProactiveStream.visibleMessages(messages, ProactiveCategory.STUDY, byId, quiet).map { it.id },
+        )
+        val counts = ProactiveStream.unreadCounts(messages, proposals, quiet)
+        assertEquals(2, counts[ProactiveCategory.STUDY])
+        assertEquals(0, counts[ProactiveCategory.SOCIAL])
+        assertEquals(2, counts[ProactiveCategory.ALL])
+        assertEquals(0, counts[ProactiveCategory.ARCHIVED])
+    }
+
+    @Test
     fun searchMatchesMessagesAcrossTextAndLinkedProposalFields() {
         val proposals = listOf(
             proposal("p1", ProactiveCategory.STUDY, title = "高等数学作业", summary = "第3章习题 12月30日 截止", situation = "学习通发来作业提醒"),

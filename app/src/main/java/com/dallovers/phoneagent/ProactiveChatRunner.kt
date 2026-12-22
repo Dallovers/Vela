@@ -43,6 +43,18 @@ data class ProactiveStreamOutcome(
 )
 
 /**
+ * Result of one proactive chat turn. [fallbackReason] is non-blank when the model could not
+ * answer and the deterministic offline reply was used instead, so the chat can say why and
+ * offer a retry instead of silently pretending it was a normal reply.
+ */
+data class ProactiveChatReply(
+    val text: String,
+    val fallbackReason: String = "",
+) {
+    val degraded: Boolean get() = fallbackReason.isNotBlank()
+}
+
+/**
  * Streaming contract for one proactive chat turn: text deltas arrive through `onDelta`
  * (cumulative text so far), tool progress through `onStep`, and the final answer is returned.
  * Implemented in MainActivity by [ProactiveChatResponder] and faked in unit tests.
@@ -53,7 +65,7 @@ interface ProactiveChatDelegate {
         userMessage: String,
         onDelta: (String) -> Unit,
         onStep: (ProactiveToolStep) -> Unit,
-    ): String
+    ): ProactiveChatReply
 }
 
 /** Outcome of a phone task run in place from the Proactive Chat stream. */
