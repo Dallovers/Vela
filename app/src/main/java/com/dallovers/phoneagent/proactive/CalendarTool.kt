@@ -23,6 +23,15 @@ sealed interface CalendarWriteOutcome {
     data class Failed(val message: String, val fallbackIntent: Intent) : CalendarWriteOutcome
 }
 
+/** One upcoming calendar instance read from the system calendar provider. */
+data class UpcomingEvent(
+    val title: String,
+    val beginAt: Long,
+    val endAt: Long,
+    val location: String = "",
+    val description: String = "",
+)
+
 /**
  * Clean system-calendar writer used by the "写入日历" action on proactive cards.
  *
@@ -35,6 +44,52 @@ object CalendarTool {
     fun hasPermission(context: Context): Boolean =
         context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
             context.checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Reads calendar instances starting in `[now, now + withinMs]` (optional trigger).
+     * Returns an empty list without READ_CALENDAR — the calendar rule stays silent
+     * until the owner grants it.
+     */
+    fun upcoming(context: Context, now: Long, withinMs: Long): List<UpcomingEvent> {
+        if (context.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return emptyList()
+        }
+        val end = now + withinMs
+        return runCatching {
+            val uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
+                .appendPath(now.toString())
+                .appendPath(end.toString())
+                .build()
+            val projection = arrayOf(
+                CalendarContract.Instances.TITLE,
+                CalendarContract.Instances.BEGIN,
+                CalendarContract.Instances.END,
+                CalendarContract.Instances.EVENT_LOCATION,
+                CalendarContract.Instances.DESCRIPTION,
+            )
+            val events = ArrayList<UpcomingEvent>()
+            context.contentResolver.query(
+                uri,
+                projection,
+                null,
+                null,
+                "${CalendarContract.Instances.BEGIN} ASC",
+            )?.use { cursor ->
+                while (cursor.moveToNext() && events.size < 20) {
+                    val title = cursor.getString(0)?.trim().orEmpty()
+                    if (title.isEmpty()) continue
+                    events += UpcomingEvent(
+                        title = title.take(80),
+                        beginAt = cursor.getLong(1),
+                        endAt = cursor.getLong(2),
+                        location = cursor.getString(3)?.trim().orEmpty(),
+                        description = cursor.getString(4)?.trim().orEmpty(),
+                    )
+                }
+            }
+            events
+        }.getOrDefault(emptyList())
+    }
 
     /** Inserts when permitted, otherwise hands back the permission-free editor intent. */
     fun write(context: Context, draft: CalendarDraft): CalendarWriteOutcome =

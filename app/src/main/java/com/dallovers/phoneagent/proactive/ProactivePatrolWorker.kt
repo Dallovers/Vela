@@ -26,6 +26,8 @@ class ProactivePatrolWorker(appContext: Context, params: WorkerParameters) : Cor
     override suspend fun doWork(): Result {
         val app = applicationContext as? AgentApplication ?: return Result.success()
         ProactiveRuntime.start(applicationContext)
+        runCatching { app.notificationHistory.prune(System.currentTimeMillis()) }
+        runCatching { ProactiveRuntime.submitCalendarSoon(app) }
         runCatching { ScreenshotWatcher.scanNow(applicationContext) }
         return try {
             runPatrol(app)

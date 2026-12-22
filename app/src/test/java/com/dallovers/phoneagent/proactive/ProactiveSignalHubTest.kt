@@ -48,8 +48,17 @@ class ProactiveSignalHubTest {
         val accepted = outcome as SignalOutcome.Accepted
         val proposal = accepted.proposal!!
         assertEquals(SignalSource.NOTIFICATION, proposal.source)
-        assertEquals("学习通 · 通知", proposal.sourceLabel)
+        assertEquals("学习通", proposal.sourceLabel)
         assertTrue(proposal.recommendedPrompt.contains("学习通"))
+        assertTrue(proposal.situation.isNotBlank())
+        assertTrue(proposal.assistantPitch.isNotBlank())
+        assertTrue(proposal.conversationSeed.contains("作业提醒"))
+        assertEquals("com.chaoxing.mobile", proposal.sourceApp)
+        assertTrue(proposal.conversationKey.startsWith("com.chaoxing.mobile|"))
+        assertTrue(proposal.suggestedActions.size in 2..3)
+        assertTrue(proposal.suggestedActions.any { it.kind == ProposalActionOption.KIND_CALENDAR })
+        assertEquals(proposal.assistantPitch, proposal.aiSuggestion)
+        assertEquals(proposal.suggestedActions, proposal.suggestedOptions)
         assertEquals(1, store.state.value.pendingProposals.size)
         assertEquals(1, store.state.value.signals.size)
         assertTrue(store.state.value.actionLogs.any { it.outcome == "已生成待确认建议" })
@@ -207,6 +216,90 @@ class ProactiveSignalHubTest {
             cooldownWindowMs = 2_000L,
         )
         assertEquals(SignalOutcome.Suppressed(SuppressionReason.DUPLICATE), again)
+    }
+
+    @Test
+    fun customWhitelistAppIsAcceptedWithItsLabelAndRemovalStopsCapture() {
+        val store = enabledNotificationStore()
+        store.addWhitelistApp("com.example.campus", "校园助手")
+        val hub = ProactiveSignalHub(store, SignalDedupLedger(null))
+        val accepted = hub.submit(
+            SignalSource.NOTIFICATION, "com.example.campus", "作业提醒", "第三章作业 12月25日 截止", now = t0,
+        ) as SignalOutcome.Accepted
+        assertEquals("校园助手", accepted.signal.sourceLabel)
+        assertEquals("校园助手", accepted.proposal!!.sourceLabel)
+        assertTrue(accepted.proposal!!.recommendedPrompt.contains("校园助手"))
+
+        store.removeWhitelistApp("com.example.campus")
+        val blocked = hub.submit(
+            SignalSource.NOTIFICATION, "com.example.campus", "作业提醒", "第四章作业 12月28日 截止", now = t0 + 300_000L,
+        )
+        assertEquals(SignalOutcome.Suppressed(SuppressionReason.NOT_WHITELISTED), blocked)
+
+        // Removing a built-in app from the store whitelist also stops it immediately.
+        store.removeWhitelistApp("com.chaoxing.mobile")
+        val blockedBuiltIn = hub.submit(
+            SignalSource.NOTIFICATION, "com.chaoxing.mobile", "作业提醒", "第五章作业 12月29日 截止", now = t0 + 600_000L,
+        )
+        assertEquals(SignalOutcome.Suppressed(SuppressionReason.NOT_WHITELISTED), blockedBuiltIn)
+    }
+
+    @Test
+    fun explicitWhitelistParameterStillOverridesTheStore() {
+        val store = enabledNotificationStore()
+        val hub = ProactiveSignalHub(
+            store,
+            SignalDedupLedger(null),
+            whitelist = mapOf("com.example.custom" to "自定义应用"),
+        )
+        val blocked = hub.submit(
+            SignalSource.NOTIFICATION, "com.chaoxing.mobile", "作业提醒", "第三章作业 12月25日 截止", now = t0,
+        )
+        assertEquals(SignalOutcome.Suppressed(SuppressionReason.NOT_WHITELISTED), blocked)
+        val accepted = hub.submit(
+            SignalSource.NOTIFICATION, "com.example.custom", "作业提醒", "第三章作业 12月25日 截止", now = t0,
+        ) as SignalOutcome.Accepted
+        assertEquals("自定义应用", accepted.proposal!!.sourceLabel)
+    }
+
+    @Test
+    fun calendarSignalProducesPreparationProposal() {
+        val store = store().also { it.toggleRule("rule-calendar-soon", true) }
+        val hub = ProactiveSignalHub(store, SignalDedupLedger(null))
+        val outcome = hub.submit(
+            SignalSource.CALENDAR,
+            "calendar",
+            "高等数学",
+            "将在 20 分钟后（10:20）开始 · 地点：教三 201",
+            now = t0,
+        ) as SignalOutcome.Accepted
+        val proposal = outcome.proposal!!
+        assertEquals(SignalSource.CALENDAR, proposal.source)
+        assertEquals("日历临近", proposal.sourceLabel)
+        assertTrue(proposal.situation.contains("高等数学"))
+        assertTrue(proposal.assistantPitch.isNotBlank())
+        assertEquals(2, proposal.suggestedActions.size)
+        assertTrue(proposal.suggestedActions.none { it.kind == ProposalActionOption.KIND_CALENDAR })
+        assertTrue(proposal.recommendedPrompt.contains("高等数学"))
+    }
+
+    @Test
+    fun longNotificationBodyIsKeptIntact() {
+        val store = enabledNotificationStore()
+        val hub = ProactiveSignalHub(store, SignalDedupLedger(null))
+        val longBody = "作业要求：" + "请完成实验报告并提交到学习通。".repeat(500)
+        val accepted = hub.submit(
+            SignalSource.NOTIFICATION,
+            "com.chaoxing.mobile",
+            "作业提醒",
+            longBody,
+            now = t0,
+        ) as SignalOutcome.Accepted
+        assertTrue(accepted.signal.content.length > 2000)
+        assertTrue(accepted.signal.content.contains("请完成实验报告"))
+        assertTrue(accepted.signal.content.length <= ProactiveSignalHub.MAX_CONTENT_CHARS)
+        assertEquals(t0, accepted.signal.createdAt)
+        assertEquals(t0, store.state.value.signals.first().createdAt)
     }
 
     @Test

@@ -32,6 +32,15 @@ object ProactiveSignalPolicy {
         "com.tencent.mobileqq" to "QQ",
     )
 
+    /** Shown on rules where the owner can add their own apps to the listener whitelist. */
+    const val MAX_WHITELIST_APPS = 20
+    const val MAX_APP_LABEL_CHARS = 16
+    private val PACKAGE_NAME = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+
+    /** Loose Android package-name check used before adding a custom whitelisted app. */
+    fun isValidPackageName(packageName: String): Boolean =
+        packageName.length in 3..120 && PACKAGE_NAME.matches(packageName)
+
     /** Keyword pre-filter for notification text, before any card is produced. */
     val NOTIFICATION_KEYWORDS: List<String> = listOf(
         "作业", "截止", "报名", "签到", "考试", "测验", "课表", "上课", "会议",
@@ -62,6 +71,10 @@ object ProactiveSignalPolicy {
 
     fun appLabel(packageName: String, whitelist: Map<String, String> = WHITELIST_APPS): String =
         whitelist[packageName]?.takeIf { it.isNotBlank() } ?: packageName.ifBlank { "系统" }
+
+    /** Shared thread identity for history grouping, proposal context and feedback demotion. */
+    fun threadKey(packageName: String, threadLabel: String): String =
+        "${packageName.trim()}|${normalize(threadLabel).take(60)}"
 
     /**
      * Content-addressed key: the same text from the same app always maps to the same key,

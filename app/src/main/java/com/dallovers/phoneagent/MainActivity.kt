@@ -40,6 +40,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
+import com.dallovers.phoneagent.proactive.NotificationHistoryStore
+import com.dallovers.phoneagent.proactive.ProactiveFeedbackLedger
+import com.dallovers.phoneagent.proactive.ProactiveNarrator
 import com.dallovers.phoneagent.proactive.ProactiveStore
 import com.dallovers.phoneagent.secondary.ExecutionChannel
 import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
@@ -85,6 +88,9 @@ class MainActivity : ComponentActivity() {
                 proactiveStore = app.proactiveStore,
                 memoryStore = app.ownerMemoryStore,
                 secondaryEngine = app.secondaryEngine,
+                notificationHistory = app.notificationHistory,
+                feedbackLedger = app.feedbackLedger,
+                narrator = app.proactiveNarrator,
             )
         }
     }
@@ -140,6 +146,9 @@ private fun AgentScreen(
     proactiveStore: ProactiveStore,
     memoryStore: OwnerMemoryStore,
     secondaryEngine: SecondaryDisplayEngine,
+    notificationHistory: NotificationHistoryStore,
+    feedbackLedger: ProactiveFeedbackLedger,
+    narrator: ProactiveNarrator,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val proactiveSnapshot by proactiveStore.state.collectAsStateWithLifecycle()
@@ -208,6 +217,22 @@ private fun AgentScreen(
     val drawerFocus = LocalFocusManager.current
     val uiScope = rememberCoroutineScope()
     val settings = ModelSettings(endpoint.trim(), model.trim(), key, thinking)
+    val sendProactivePrompt: (String, ConversationMode) -> Unit = { raw, targetMode ->
+        controller.selectSession(null)
+        routeId = VelaRoute.CHAT.id
+        val ownerContext = ownerProfile.toPromptSummary()
+        val prompt = buildString {
+            append(raw)
+            if (ownerContext.isNotBlank()) {
+                append("\n\n【主人记忆参考】\n")
+                append(ownerContext)
+            }
+        }
+        if (!controller.sendMessage(prompt, settings, mode = targetMode)) {
+            controller.saveDraft(null, null, raw)
+            Toast.makeText(context, "已填入建议指令，请确认模型配置后发送", Toast.LENGTH_SHORT).show()
+        }
+    }
     val exportLogs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) uiScope.launch {
             val ok = runCatching {
@@ -451,22 +476,11 @@ private fun AgentScreen(
                         VelaRoute.PROACTIVE -> ProactiveHubScreen(
                             store = proactiveStore,
                             secondaryStatus = secondaryStatus,
-                            onExecuteProposal = { proposal ->
-                                controller.selectSession(null)
-                                routeId = VelaRoute.CHAT.id
-                                val ownerContext = ownerProfile.toPromptSummary()
-                                val prompt = buildString {
-                                    append(proposal.recommendedPrompt)
-                                    if (ownerContext.isNotBlank()) {
-                                        append("\n\n【主人记忆参考】\n")
-                                        append(ownerContext)
-                                    }
-                                }
-                                if (!controller.sendMessage(prompt, settings, mode = ConversationMode.PHONE)) {
-                                    controller.saveDraft(null, null, proposal.recommendedPrompt)
-                                    Toast.makeText(context, "已填入建议指令，请确认模型配置后发送", Toast.LENGTH_SHORT).show()
-                                }
-                            },
+                            onExecuteProposal = { proposal -> sendProactivePrompt(proposal.recommendedPrompt, ConversationMode.PHONE) },
+                            history = notificationHistory,
+                            feedback = feedbackLedger,
+                            onOpenChat = { _, message -> sendProactivePrompt(message, ConversationMode.CHAT) },
+                            summarizer = { records -> narrator.summarize(controller.loadSettings(), records) },
                         )
 
                         VelaRoute.CONTROL -> PhoneControlScreen(

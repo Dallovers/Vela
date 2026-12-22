@@ -10,10 +10,15 @@ import com.dallovers.phoneagent.autonomy.RuntimeContext
 import com.dallovers.phoneagent.autonomy.SignalToProposalEngine
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
+import com.dallovers.phoneagent.proactive.NotificationHistoryStore
+import com.dallovers.phoneagent.proactive.ProactiveActions
+import com.dallovers.phoneagent.proactive.ProactiveFeedbackLedger
+import com.dallovers.phoneagent.proactive.ProactiveNarrator
 import com.dallovers.phoneagent.proactive.ProactiveRuntime
 import com.dallovers.phoneagent.proactive.ProactiveSignalHub
 import com.dallovers.phoneagent.proactive.ProactiveSignalPolicy
 import com.dallovers.phoneagent.proactive.ProactiveStore
+import com.dallovers.phoneagent.proactive.ProposalActionOption as ProactiveUiActionOption
 import com.dallovers.phoneagent.proactive.SignalDedupLedger
 import com.dallovers.phoneagent.proactive.SignalProposalEngine
 import com.dallovers.phoneagent.proactive.SignalSource
@@ -32,7 +37,13 @@ class AgentApplication : Application() {
         private set
     val secondaryExecutor: SecondaryDisplayExecutor
         get() = secondaryEngine
+    lateinit var notificationHistory: NotificationHistoryStore
+        private set
+    lateinit var feedbackLedger: ProactiveFeedbackLedger
+        private set
     lateinit var proactiveHub: ProactiveSignalHub
+        private set
+    lateinit var proactiveNarrator: ProactiveNarrator
         private set
     lateinit var autonomyEngine: SignalToProposalEngine
         private set
@@ -60,6 +71,10 @@ class AgentApplication : Application() {
             },
         )
 
+        notificationHistory = NotificationHistoryStore(File(filesDir, "vela_notification_history.json"))
+        feedbackLedger = ProactiveFeedbackLedger(File(filesDir, "vela_proactive_feedback.json"))
+        proactiveNarrator = ProactiveNarrator()
+
         val llmClient = ChatClientLlmTextAdapter(
             settingsProvider = { controller.loadSettings() },
         )
@@ -69,6 +84,7 @@ class AgentApplication : Application() {
             store = proactiveStore,
         )
         briefingSynthesizer = AmbientBriefingSynthesizer(engine = autonomyEngine)
+
         proactiveHub = ProactiveSignalHub(
             store = proactiveStore,
             ledger = SignalDedupLedger(File(filesDir, "vela_proactive_dedup.json")),
@@ -85,13 +101,48 @@ class AgentApplication : Application() {
                 )
                 if (description.priority == ProposalPriority.IGNORE) return@SignalProposalEngine null
                 val friendlySource = when (signal.source) {
-                    SignalSource.NOTIFICATION -> "${ProactiveSignalPolicy.appLabel(signal.sourceApp)} · 通知"
+                    SignalSource.NOTIFICATION -> {
+                        val label = signal.sourceLabel.ifBlank { ProactiveSignalPolicy.appLabel(signal.sourceApp) }
+                        "$label · 通知"
+                    }
                     SignalSource.SCREENSHOT -> "截屏识别"
                     SignalSource.SCHEDULE -> "定时巡检"
                     SignalSource.FILE_CHANGE -> "文件变动"
+                    SignalSource.CALENDAR -> "日历临近"
                     SignalSource.MANUAL -> signal.source.label
                 }
-                description.proposal.copy(sourceLabel = friendlySource)
+                val hasDeadline = ProactiveActions.calendarDraftFor(description.proposal) != null
+                val mappedActions = description.suggestedOptions.map { option ->
+                    val isCalendar = hasDeadline && (option.label.contains("日历") || option.label.contains("提醒"))
+                    ProactiveUiActionOption(
+                        label = option.label.take(12),
+                        prompt = option.followUpPrompt,
+                        kind = if (isCalendar) ProactiveUiActionOption.KIND_CALENDAR else ProactiveUiActionOption.KIND_CHAT,
+                    )
+                }.ifEmpty {
+                    buildList {
+                        add(ProactiveUiActionOption(label = "一起理一下", prompt = description.proposal.recommendedPrompt))
+                        if (hasDeadline) {
+                            add(
+                                ProactiveUiActionOption(
+                                    label = "加进日历",
+                                    prompt = description.proposal.recommendedPrompt,
+                                    kind = ProactiveUiActionOption.KIND_CALENDAR,
+                                ),
+                            )
+                        }
+                    }
+                }
+                description.proposal.copy(
+                    sourceLabel = friendlySource,
+                    situation = description.proposal.title,
+                    assistantPitch = description.assistantPitch,
+                    suggestedActions = mappedActions,
+                    conversationSeed = description.conversationSeed,
+                    contextSummary = signal.content.take(1200),
+                    sourceApp = signal.sourceApp,
+                    conversationKey = "${signal.sourceApp}|${signal.title.take(40)}",
+                )
             },
         )
         runCatching { ProactiveRuntime.start(this) }
