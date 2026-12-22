@@ -395,27 +395,28 @@ fun ProactiveHubScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Compact calm status bar + right-side search / tidy entries
+        // UI 2.0 Ultra-Compact 2-Layer Header: Row 1 = Big Bold "主动" + Status Pill + Search/Rules icons
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = VelaSpacing.lg, vertical = 6.dp),
+                .padding(start = VelaSpacing.lg, end = 12.dp, top = 10.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(colors.mintPulse))
             Text(
-                text = buildString {
-                    append(if (enabledRules > 0) "主动留意中" else "未开启监听规则")
-                    if (records.isNotEmpty()) append(" · 已记 ${records.size} 条通知")
-                    if (secondaryStatus.available) append(" · 副屏就绪")
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                text = "主动",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary,
             )
+            VelaStatusPill(
+                text = if (enabledRules > 0) "留意中" else "未开启",
+                dotColor = if (enabledRules > 0) colors.mintPulse else colors.warning,
+                containerColor = if (enabledRules > 0) colors.mintContainer else colors.warningContainer,
+                contentColor = if (enabledRules > 0) colors.onMintContainer else colors.warning,
+                onClick = { showRules = true },
+            )
+            Spacer(Modifier.weight(1f))
             HeaderGlyphButton(
                 glyph = "search",
                 description = if (showSearch) "关闭搜索" else "搜索主动消息和通知历史",
@@ -426,20 +427,19 @@ fun ProactiveHubScreen(
                 },
             )
             HeaderGlyphButton(
-                glyph = "grid",
-                description = "整理已处理消息",
+                glyph = "sliders",
+                description = "规则与监听管理",
                 active = false,
-                onClick = { confirmArchive = true },
+                onClick = { showRules = true },
             )
         }
-        HorizontalDivider(color = colors.outlineSubtle.copy(alpha = 0.6f))
 
-        // Category pill bar with unread badges
+        // Row 2 = Single-row solid category pills
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = VelaSpacing.lg, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -573,7 +573,8 @@ fun ProactiveHubScreen(
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = colors.surfaceCard,
-                border = BorderStroke(1.dp, colors.outlineSubtle),
+                shadowElevation = if (colors.isDark) 0.dp else 2.5.dp,
+                border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
             ) {
                 Row(
                     modifier = Modifier
@@ -590,7 +591,7 @@ fun ProactiveHubScreen(
                             modifier = Modifier.size(36.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                AgentGlyph("plus", color = colors.textPrimary)
+                                AgentGlyph("plus", color = colors.textPrimary, modifier = Modifier.size(18.dp))
                             }
                         }
                         DropdownMenu(expanded = toolMenu, onDismissRequest = { toolMenu = false }) {
@@ -601,6 +602,10 @@ fun ProactiveHubScreen(
                             DropdownMenuItem(
                                 text = { Text(if (records.isNotEmpty()) "通知历史（${records.size} 条）" else "通知历史") },
                                 onClick = { toolMenu = false; showHistory = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("整理已处理消息") },
+                                onClick = { toolMenu = false; confirmArchive = true },
                             )
                             DropdownMenuItem(
                                 text = { Text("行动账本") },
@@ -779,18 +784,18 @@ private fun HeaderGlyphButton(
     val colors = VelaThemeTokens.colors
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
-        color = if (active) colors.mintContainer else colors.surfaceCard,
-        border = BorderStroke(
-            1.dp,
-            if (active) colors.mintPulse.copy(alpha = 0.6f) else colors.outlineSubtle,
-        ),
+        shape = CircleShape,
+        color = if (active) colors.mintContainer else Color.Transparent,
         modifier = Modifier
-            .size(32.dp)
+            .size(36.dp)
             .semantics { contentDescription = description },
     ) {
         Box(contentAlignment = Alignment.Center) {
-            AgentGlyph(glyph, color = if (active) colors.onMintContainer else colors.textPrimary)
+            AgentGlyph(
+                glyph,
+                color = if (active) colors.onMintContainer else colors.textPrimary,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }
@@ -798,42 +803,34 @@ private fun HeaderGlyphButton(
 @Composable
 private fun CategoryPill(label: String, selected: Boolean, badge: Int, onClick: () -> Unit) {
     val colors = VelaThemeTokens.colors
+    val selectedBg = if (colors.isDark) colors.mintPulse else colors.brandPrimary
+    val selectedFg = if (colors.isDark) colors.onMintPulse else colors.onBrandPrimary
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
-        color = if (selected) colors.mintContainer else colors.surfaceCard,
-        border = BorderStroke(
-            1.dp,
-            if (selected) colors.mintPulse.copy(alpha = 0.55f) else colors.outlineSubtle,
-        ),
+        color = if (selected) selectedBg else colors.surfaceCard,
+        shadowElevation = if (!selected && !colors.isDark) 1.dp else 0.dp,
+        border = if (selected) null else BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) colors.onMintContainer else colors.textSecondary,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) selectedFg else colors.textSecondary,
             )
             if (badge > 0) {
-                Box(
-                    modifier = Modifier
-                        .size(17.dp)
-                        .clip(CircleShape)
-                        .background(if (selected) colors.mintPulse else colors.danger),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = if (badge > 99) "99" else badge.toString(),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 11.sp, fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.Bold,
-                        color = if (selected) colors.onMintPulse else Color.White,
-                        maxLines = 1,
-                    )
-                }
+                Text(
+                    text = if (badge > 99) "99+" else badge.toString(),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (selected) selectedFg.copy(alpha = 0.85f) else colors.textSecondary,
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -1101,28 +1098,32 @@ private fun VelaProactiveBubble(
             )
         }
 
-        // Bubble with optional 3dp urgent accent bar on the left
+        // Bubble with vertical timeline accent bar + soft-shadow pure solid card
         Row(
-            modifier = Modifier.height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.height(IntrinsicSize.Min).padding(start = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (urgency == ProactiveUrgency.URGENT) {
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(1.5.dp))
-                        .background(colors.danger),
-                )
+            val accentColor = when {
+                urgency == ProactiveUrgency.URGENT -> colors.danger
+                isPending -> colors.mintPulse
+                else -> colors.outlineSubtle
             }
+            Box(
+                modifier = Modifier
+                    .width(if (urgency == ProactiveUrgency.URGENT || isPending) 3.dp else 1.5.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(accentColor),
+            )
             Surface(
-                shape = RoundedCornerShape(4.dp, 18.dp, 18.dp, 18.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = colors.surfaceCard,
-                border = BorderStroke(1.dp, colors.outlineSubtle),
-                modifier = Modifier.widthIn(max = 332.dp),
+                shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
+                modifier = Modifier.weight(1f, fill = false).widthIn(max = 332.dp),
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     // L2 bold headline (max 2 lines)
@@ -1159,38 +1160,40 @@ private fun VelaProactiveBubble(
                             onToggle = onToggleMerge,
                         )
                     }
-                }
-            }
-        }
 
-        if (isPending && (chips.isNotEmpty() || linked != null)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                chips.forEach { chip ->
-                    QuickReplyChip(
-                        label = chip.label,
-                        emphasized = chip.kind == QuickChipKind.CALENDAR,
-                        onClick = { onChip(chip) },
-                    )
-                }
-                if (onOpenChat != null) {
-                    TextButton(
-                        onClick = onOpenChat,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text("转到对话", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                    // Inline compact action chips inside the card for crisp scannability
+                    if (isPending && (chips.isNotEmpty() || linked != null)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            chips.forEach { chip ->
+                                QuickReplyChip(
+                                    label = chip.label,
+                                    emphasized = chip.kind == QuickChipKind.CALENDAR,
+                                    onClick = { onChip(chip) },
+                                )
+                            }
+                            if (onOpenChat != null) {
+                                TextButton(
+                                    onClick = onOpenChat,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text("转到对话", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                                }
+                            }
+                            TextButton(
+                                onClick = onDismiss,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text("忽略", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                            }
+                        }
                     }
-                }
-                TextButton(
-                    onClick = onDismiss,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text("不用管", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
                 }
             }
         }

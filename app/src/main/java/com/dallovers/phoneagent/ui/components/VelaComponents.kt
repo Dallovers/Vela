@@ -7,11 +7,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -21,11 +23,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.ui.theme.VelaSpacing
@@ -36,21 +45,29 @@ fun VelaCard(
     modifier: Modifier = Modifier,
     containerColor: Color = VelaThemeTokens.colors.surfaceCard,
     borderColor: Color = VelaThemeTokens.colors.outlineSubtle,
+    contentPadding: PaddingValues = PaddingValues(VelaSpacing.lg),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(16.dp)
-    val border = BorderStroke(1.dp, borderColor)
+    val colors = VelaThemeTokens.colors
+    val shape = RoundedCornerShape(18.dp)
+    val border = if (colors.isDark) {
+        BorderStroke(1.dp, borderColor)
+    } else {
+        BorderStroke(0.5.dp, borderColor)
+    }
+    val elevation = if (colors.isDark) 0.dp else 1.5.dp
     if (onClick != null) {
         Surface(
             onClick = onClick,
             modifier = modifier.fillMaxWidth(),
             shape = shape,
             color = containerColor,
+            shadowElevation = elevation,
             border = border,
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(VelaSpacing.lg),
+                Modifier.fillMaxWidth().padding(contentPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 content = content,
             )
@@ -60,12 +77,161 @@ fun VelaCard(
             modifier = modifier.fillMaxWidth(),
             shape = shape,
             color = containerColor,
+            shadowElevation = elevation,
             border = border,
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(VelaSpacing.lg),
+                Modifier.fillMaxWidth().padding(contentPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 content = content,
+            )
+        }
+    }
+}
+
+/**
+ * Apple / Linear style vivid solid rounded-square icon badge.
+ */
+@Composable
+fun VelaIconBadge(
+    glyph: String,
+    badgeColor: Color,
+    modifier: Modifier = Modifier,
+    iconTint: Color = Color.White,
+    size: Dp = 36.dp,
+    iconSize: Dp = 18.dp,
+    cornerRadius: Dp = 10.dp,
+) {
+    Surface(
+        modifier = modifier.size(size),
+        shape = RoundedCornerShape(cornerRadius),
+        color = badgeColor,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            AgentGlyph(glyph, color = iconTint, modifier = Modifier.size(iconSize))
+        }
+    }
+}
+
+/**
+ * Geometric Vela "V" brand mark — crisp vector sails in deep teal + living emerald.
+ */
+@Composable
+fun VelaBrandMark(
+    modifier: Modifier = Modifier,
+    size: Dp = 28.dp,
+) {
+    val colors = VelaThemeTokens.colors
+    val leftWing = if (colors.isDark) Color(0xFF34D399) else Color(0xFF0F3D4C)
+    val rightWing = colors.mintPulse
+    Canvas(modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val left = Path().apply {
+            moveTo(w * 0.14f, h * 0.18f)
+            lineTo(w * 0.38f, h * 0.18f)
+            lineTo(w * 0.56f, h * 0.82f)
+            lineTo(w * 0.42f, h * 0.82f)
+            close()
+        }
+        val right = Path().apply {
+            moveTo(w * 0.62f, h * 0.18f)
+            lineTo(w * 0.86f, h * 0.18f)
+            lineTo(w * 0.56f, h * 0.82f)
+            lineTo(w * 0.45f, h * 0.56f)
+            close()
+        }
+        drawPath(left, leftWing)
+        drawPath(right, rightWing)
+    }
+}
+
+/**
+ * Crisp vector illustration of Main Phone + Secondary Virtual Display collaboration.
+ */
+@Composable
+fun VelaDualScreenIllustration(
+    connected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = VelaThemeTokens.colors
+    val mainStroke = if (colors.isDark) Color(0xFF94A3B8) else Color(0xFFCBD5E1)
+    val secondaryStroke = if (connected) colors.mintPulse else mainStroke
+    val secondaryFill = if (connected) {
+        if (colors.isDark) Color(0xFF0F2E28) else Color(0xFF134E4A)
+    } else {
+        if (colors.isDark) Color(0xFF1E2631) else Color(0xFF164A5B)
+    }
+    val mainFill = if (colors.isDark) Color(0xFF1C232D) else Color(0xFF134555)
+
+    Canvas(modifier.size(width = 96.dp, height = 64.dp)) {
+        val strokeW = 1.8.dp.toPx()
+        // Main phone (left)
+        val mainW = 34.dp.toPx()
+        val mainH = 56.dp.toPx()
+        val mainLeft = 14.dp.toPx()
+        val mainTop = 4.dp.toPx()
+        drawRoundRect(
+            color = mainFill,
+            topLeft = Offset(mainLeft, mainTop),
+            size = Size(mainW, mainH),
+            cornerRadius = CornerRadius(7.dp.toPx()),
+        )
+        drawRoundRect(
+            color = mainStroke,
+            topLeft = Offset(mainLeft, mainTop),
+            size = Size(mainW, mainH),
+            cornerRadius = CornerRadius(7.dp.toPx()),
+            style = Stroke(width = strokeW),
+        )
+        // Top speaker bar on main phone
+        drawLine(
+            color = mainStroke.copy(alpha = 0.7f),
+            start = Offset(mainLeft + mainW * 0.35f, mainTop + 5.dp.toPx()),
+            end = Offset(mainLeft + mainW * 0.65f, mainTop + 5.dp.toPx()),
+            strokeWidth = 1.5.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+
+        // Secondary virtual display (right, slightly smaller)
+        val secW = 26.dp.toPx()
+        val secH = 44.dp.toPx()
+        val secLeft = 56.dp.toPx()
+        val secTop = 10.dp.toPx()
+        drawRoundRect(
+            color = secondaryFill,
+            topLeft = Offset(secLeft, secTop),
+            size = Size(secW, secH),
+            cornerRadius = CornerRadius(6.dp.toPx()),
+        )
+        drawRoundRect(
+            color = secondaryStroke,
+            topLeft = Offset(secLeft, secTop),
+            size = Size(secW, secH),
+            cornerRadius = CornerRadius(6.dp.toPx()),
+            style = Stroke(width = strokeW),
+        )
+        // Mini content lines inside secondary display
+        val lineColor = if (connected) colors.mintPulse.copy(alpha = 0.85f) else mainStroke.copy(alpha = 0.45f)
+        drawLine(
+            color = lineColor,
+            start = Offset(secLeft + 5.dp.toPx(), secTop + 14.dp.toPx()),
+            end = Offset(secLeft + secW - 5.dp.toPx(), secTop + 14.dp.toPx()),
+            strokeWidth = 1.6.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = lineColor.copy(alpha = 0.65f),
+            start = Offset(secLeft + 5.dp.toPx(), secTop + 21.dp.toPx()),
+            end = Offset(secLeft + secW - 9.dp.toPx(), secTop + 21.dp.toPx()),
+            strokeWidth = 1.6.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        if (connected) {
+            drawCircle(
+                color = colors.mintPulse,
+                radius = 3.dp.toPx(),
+                center = Offset(secLeft + secW / 2f, secTop + secH - 8.dp.toPx()),
             )
         }
     }
@@ -80,7 +246,7 @@ fun VelaSectionHeader(
 ) {
     val colors = VelaThemeTokens.colors
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -98,6 +264,7 @@ fun VelaSectionHeader(
                     text = count.toString(),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onMintContainer,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                 )
             }
@@ -122,10 +289,11 @@ fun VelaStatusPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+            Box(Modifier.size(6.5.dp).clip(CircleShape).background(dotColor))
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
                 color = contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -162,7 +330,7 @@ fun VelaSegmentedControl(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(999.dp),
         color = colors.surfaceElevated,
-        border = BorderStroke(1.dp, colors.outlineSubtle),
+        border = if (colors.isDark) BorderStroke(1.dp, colors.outlineSubtle) else null,
     ) {
         Row(
             Modifier.fillMaxWidth().padding(4.dp),
@@ -175,7 +343,8 @@ fun VelaSegmentedControl(
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(999.dp),
                     color = if (selected) colors.surfaceCard else Color.Transparent,
-                    border = if (selected) BorderStroke(1.dp, colors.outlineSubtle) else null,
+                    shadowElevation = if (selected && !colors.isDark) 2.dp else 0.dp,
+                    border = if (selected && colors.isDark) BorderStroke(1.dp, colors.outlineSubtle) else null,
                 ) {
                     Box(
                         Modifier.fillMaxWidth().padding(vertical = 9.dp, horizontal = 8.dp),
@@ -210,23 +379,31 @@ fun VelaPermissionRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 4.dp),
+            .padding(vertical = 10.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            Modifier
-                .size(9.dp)
-                .clip(CircleShape)
-                .background(if (ready) colors.mintPulse else colors.warning)
-        )
+        Surface(
+            shape = CircleShape,
+            color = if (ready) colors.mintPulse else colors.warningContainer,
+            modifier = Modifier.size(22.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (ready) {
+                    AgentGlyph("check", color = colors.onMintPulse, modifier = Modifier.size(13.dp))
+                } else {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(colors.warning))
+                }
+            }
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Text(
             text = statusLabel,
             style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
             color = if (ready) colors.mintPulse else colors.warning,
         )
         Text("›", style = MaterialTheme.typography.titleMedium, color = colors.textSecondary)
@@ -254,7 +431,7 @@ fun VelaBreathingDot(
     } else 1f
     Box(
         modifier
-            .size(8.dp)
+            .size(7.5.dp)
             .alpha(alpha)
             .clip(CircleShape)
             .background(color)
@@ -271,13 +448,13 @@ fun VelaSecondaryBanner(
 ) {
     val colors = VelaThemeTokens.colors
     Surface(
+        onClick = onAction,
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(12.dp),
         color = colors.mintContainer,
-        border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = if (pulsing) 0.55f else 0.35f)),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -285,20 +462,17 @@ fun VelaSecondaryBanner(
             Text(
                 text = text,
                 modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
                 color = colors.onMintContainer,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = actionLabel,
+                text = "$actionLabel ›",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = colors.mintPulse,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(onClick = onAction)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                color = if (colors.isDark) colors.mintPulse else colors.onMintContainer,
             )
         }
     }
@@ -319,11 +493,12 @@ fun VelaBottomNavBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = VelaThemeTokens.colors
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = colors.surfaceCard,
-        border = BorderStroke(1.dp, colors.outlineSubtle),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.surfaceCard),
     ) {
+        HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -345,13 +520,6 @@ fun VelaBottomNavBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(24.dp)
-                            .height(2.5.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (selected) activeColor else Color.Transparent)
-                    )
                     Box(contentAlignment = Alignment.TopEnd) {
                         AgentGlyph(dest.glyph, color = tint, modifier = Modifier.size(22.dp))
                         if (dest.badgeCount > 0) {

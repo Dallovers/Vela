@@ -193,7 +193,7 @@ fun VelaAllFeaturesScreen(
                 FeatureTile(
                     glyph = "image",
                     title = "外观主题",
-                    subtitle = "温润陶瓷浅色 / 深海静夜",
+                    subtitle = "极净瓷白浅色 / 黑曜深墨",
                     accent = colors.mintPulse,
                     onClick = onOpenAppearance,
                 ),
@@ -229,7 +229,8 @@ private fun FeatureSection(title: String, tiles: List<FeatureTile>) {
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(18.dp),
                         color = colors.surfaceCard,
-                        border = BorderStroke(1.dp, colors.outlineSubtle),
+                        shadowElevation = if (colors.isDark) 0.dp else 1.5.dp,
+                        border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(14.dp),

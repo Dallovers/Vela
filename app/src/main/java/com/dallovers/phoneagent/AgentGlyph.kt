@@ -204,6 +204,64 @@ internal fun AgentGlyph(
                 line(6.5f, 12f, 17.5f, 12f)
                 line(12f, 12f, 12f, 20f)
             }
+            "sliders" -> {
+                line(4f, 7f, 20f, 7f)
+                line(4f, 12f, 20f, 12f)
+                line(4f, 17f, 20f, 17f)
+                drawCircle(color, 2.2f * unit, Offset(9f * unit, 7f * unit))
+                drawCircle(color, 2.2f * unit, Offset(15.5f * unit, 12f * unit))
+                drawCircle(color, 2.2f * unit, Offset(10.5f * unit, 17f * unit))
+            }
+            "moon" -> {
+                val moon = Path().apply {
+                    moveTo(19.5f * unit, 14.5f * unit)
+                    quadraticTo(14f * unit, 14.8f * unit, 11.2f * unit, 11.2f * unit)
+                    quadraticTo(8.5f * unit, 7.6f * unit, 10.6f * unit, 4f * unit)
+                    quadraticTo(5.2f * unit, 5.2f * unit, 4.5f * unit, 11.4f * unit)
+                    quadraticTo(4f * unit, 17.8f * unit, 10.4f * unit, 19.6f * unit)
+                    quadraticTo(16.2f * unit, 21f * unit, 19.5f * unit, 14.5f * unit)
+                    close()
+                }
+                drawPath(moon, color, style = stroke)
+            }
+            "sun" -> {
+                drawCircle(color, 4.2f * unit, Offset(12f * unit, 12f * unit), style = stroke)
+                line(12f, 3f, 12f, 5.2f)
+                line(12f, 18.8f, 12f, 21f)
+                line(3f, 12f, 5.2f, 12f)
+                line(18.8f, 12f, 21f, 12f)
+                line(5.6f, 5.6f, 7.2f, 7.2f)
+                line(16.8f, 16.8f, 18.4f, 18.4f)
+                line(18.4f, 5.6f, 16.8f, 7.2f)
+                line(7.2f, 16.8f, 5.6f, 18.4f)
+            }
+            "bell" -> {
+                val bell = Path().apply {
+                    moveTo(6f * unit, 16f * unit)
+                    lineTo(6f * unit, 10.5f * unit)
+                    quadraticTo(6f * unit, 4.5f * unit, 12f * unit, 4.5f * unit)
+                    quadraticTo(18f * unit, 4.5f * unit, 18f * unit, 10.5f * unit)
+                    lineTo(18f * unit, 16f * unit)
+                    lineTo(20f * unit, 17.8f * unit)
+                    lineTo(4f * unit, 17.8f * unit)
+                    close()
+                }
+                drawPath(bell, color, style = stroke)
+                line(10f, 20.5f, 14f, 20.5f)
+            }
+            "lock" -> {
+                drawRoundRect(color, Offset(5f * unit, 10.5f * unit), Size(14f * unit, 10f * unit), CornerRadius(2.5f * unit), style = stroke)
+                drawArc(color, 180f, 180f, false, Offset(8f * unit, 4.5f * unit), Size(8f * unit, 11f * unit), style = stroke)
+            }
+            "user" -> {
+                drawCircle(color, 3.6f * unit, Offset(12f * unit, 8f * unit), style = stroke)
+                val body = Path().apply {
+                    moveTo(5.2f * unit, 19.5f * unit)
+                    quadraticTo(5.8f * unit, 14.5f * unit, 12f * unit, 14.5f * unit)
+                    quadraticTo(18.2f * unit, 14.5f * unit, 18.8f * unit, 19.5f * unit)
+                }
+                drawPath(body, color, style = stroke)
+            }
             else -> {
                 drawCircle(color, 7f * unit, style = stroke)
                 drawCircle(color, 2f * unit)

@@ -261,8 +261,14 @@ fun SecondaryEngineControlSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(onClick = { showManualConnect = !showManualConnect }) {
-                            Text(if (showManualConnect) "收起手动端口" else "自动发现超时？点此填无线调试端口")
+                        TextButton(
+                            onClick = { showManualConnect = !showManualConnect },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = if (showManualConnect) "收起手动端口" else "手动填无线调试端口",
+                                maxLines = 1,
+                            )
                         }
                         TextButton(
                             onClick = {
@@ -270,7 +276,8 @@ fun SecondaryEngineControlSection(
                                     context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
                                 }
                             },
-                        ) { Text("开发者选项") }
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        ) { Text("开发者选项", maxLines = 1) }
                     }
                     if (showManualConnect) {
                         Row(

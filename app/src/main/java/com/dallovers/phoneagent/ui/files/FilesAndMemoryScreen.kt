@@ -6,13 +6,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -20,9 +20,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.AgentController
+import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.AgentState
 import com.dallovers.phoneagent.WorkspaceFilesPage
 import com.dallovers.phoneagent.autonomy.FeedbackKind
@@ -52,9 +58,13 @@ fun FilesAndMemoryScreen(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = VelaSpacing.lg, vertical = VelaSpacing.sm)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = VelaSpacing.lg, end = VelaSpacing.lg, top = 12.dp, bottom = 6.dp),
+        ) {
             VelaSegmentedControl(
-                options = listOf("我的文件", "主人记忆库"),
+                options = listOf("我的文件", "主人记忆"),
                 selectedIndex = selectedSegment,
                 onSelect = onSelectSegment,
             )
@@ -117,99 +127,136 @@ private fun OwnerMemoryPanel(
             .padding(horizontal = VelaSpacing.lg, vertical = VelaSpacing.sm),
         verticalArrangement = Arrangement.spacedBy(VelaSpacing.lg),
     ) {
-        VelaCard(containerColor = colors.surfaceCard) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Vela 记得的你", style = MaterialTheme.typography.titleMedium)
-                    Text("长期画像 · 只保存在这台手机", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-                }
-                TextButton(onClick = { editingProfile = true }) { Text("编辑") }
-            }
-
-            MemoryDetailRow(
-                label = "称呼与背景",
-                value = profile.identityNote.ifBlank { "还没告诉 Vela，点右上角补充" },
-                valueMuted = profile.identityNote.isBlank(),
-            )
-            MemoryDetailRow(
-                label = "默认学习目录",
-                value = profile.defaultStudyFolder.ifBlank { "未设置" },
-                valueMuted = profile.defaultStudyFolder.isBlank(),
-            )
-
-            HorizontalDivider(color = colors.outlineSubtle)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("关注课程", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                TextButton(onClick = { editingCourses = true }) { Text("新增 / 修改") }
-            }
-            if (profile.courses.isEmpty()) {
-                Text("还没有记录课程。Vela 会从课件和聊天里慢慢学会，也可以手动添加。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            } else {
+        // 1. Deep Ink Teal "Vela 认识的你" Hero Card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = colors.heroStart,
+            shadowElevation = if (colors.isDark) 0.dp else 3.dp,
+            border = if (colors.isDark) BorderStroke(1.dp, colors.outlineSubtle) else null,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.linearGradient(listOf(colors.heroStart, colors.heroEnd)))
+                    .padding(VelaSpacing.xl),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Vela 认识的你",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "本地加密存储，仅保存在本机",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.72f),
+                        )
+                    }
+                    Surface(
+                        onClick = { editingProfile = true },
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.White.copy(alpha = 0.14f),
+                    ) {
+                        Text(
+                            text = "编辑",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
+                if (profile.identityNote.isNotBlank() || profile.defaultStudyFolder.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (profile.identityNote.isNotBlank()) {
+                            Text(
+                                text = profile.identityNote,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.92f),
+                            )
+                        }
+                        if (profile.defaultStudyFolder.isNotBlank()) {
+                            Text(
+                                text = "默认学习目录 · ${profile.defaultStudyFolder}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.68f),
+                            )
+                        }
+                    }
+                }
+
+                // Built-in Courses Capsules
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     profile.courses.forEach { course ->
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = colors.surfaceElevated,
-                            border = BorderStroke(1.dp, colors.outlineSubtle),
+                            color = Color.White.copy(alpha = 0.14f),
                         ) {
                             Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(course, style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    text = course,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                )
                                 Text(
                                     text = "×",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = colors.textSecondary,
+                                    color = Color.White.copy(alpha = 0.7f),
                                     modifier = Modifier.clickable { saveCourses(profile.courses.filterNot { it == course }) },
                                 )
                             }
                         }
                     }
-                }
-            }
-
-            HorizontalDivider(color = colors.outlineSubtle)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("个人习惯规则", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                TextButton(onClick = { addingHabit = true }) { Text("+ 新增习惯") }
-            }
-            if (profile.habitRules.isEmpty()) {
-                Text("还没有保存习惯。比如：学习通发新作业 → 副屏读题并匹配课件。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            } else {
-                profile.habitRules.forEach { habit ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Surface(
+                        onClick = { editingCourses = true },
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.mintPulse.copy(alpha = 0.24f),
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("当：${habit.triggerText}", style = MaterialTheme.typography.bodyMedium)
-                            Text("就：${habit.actionText}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                        }
-                        Switch(
-                            checked = habit.enabled,
-                            onCheckedChange = { memoryStore.toggleHabitRule(habit.id, it) },
+                        Text(
+                            text = if (profile.courses.isEmpty()) "+ 添加关注课程" else "+ 管理课程",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFFA7F3D0),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                         )
-                        TextButton(onClick = { memoryStore.removeHabitRule(habit.id) }) {
-                            Text("删除", color = colors.danger)
-                        }
                     }
                 }
             }
         }
 
-        VelaCard(containerColor = colors.surfaceCard) {
+        // 2. "近期在忙" Timeline Card with Emerald Dots & Vertical Connector
+        VelaCard {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("近期在忙", style = MaterialTheme.typography.titleMedium)
-                    Text("聊天里随口提到的事，Vela 会先记一小段时间", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                Text(
+                    text = "近期在忙",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { addingShortTerm = true },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("+ 记一条", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 }
-                TextButton(onClick = { addingShortTerm = true }) { Text("+ 记一条近况") }
             }
             if (shortTermItems.isEmpty()) {
                 Text(
@@ -218,101 +265,257 @@ private fun OwnerMemoryPanel(
                     color = colors.textSecondary,
                 )
             } else {
-                shortTermItems.forEach { item ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.surfaceElevated,
-                            modifier = Modifier.size(8.dp),
-                        ) {}
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(item.content, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                text = "${item.topic.ifBlank { "近况" }} · ${formatForgettingHint(item.expiresAt)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                            )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    shortTermItems.forEachIndexed { index, item ->
+                        val isLast = index == shortTermItems.lastIndex
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            // Vertical timeline track
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.width(12.dp).fillMaxHeight(),
+                            ) {
+                                Spacer(Modifier.height(6.dp))
+                                Box(
+                                    Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.mintPulse)
+                                )
+                                if (!isLast) {
+                                    Box(
+                                        Modifier
+                                            .width(1.5.dp)
+                                            .weight(1f)
+                                            .background(colors.outlineSubtle)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(bottom = if (isLast) 2.dp else 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = item.content,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.textPrimary,
+                                    )
+                                    Text(
+                                        text = "${item.topic.ifBlank { "近况" }} · ${formatForgettingHint(item.expiresAt)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            shortTermMemoryStore.remove(item.content)
+                                            memoryTick++
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AgentGlyph("close", color = colors.textSecondary, modifier = Modifier.size(14.dp))
+                                }
+                            }
                         }
-                        TextButton(onClick = {
-                            shortTermMemoryStore.remove(item.content)
-                            memoryTick++
-                        }) { Text("×") }
                     }
                 }
             }
         }
 
-        VelaCard(containerColor = colors.surfaceCard) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("安全与隐私边界", style = MaterialTheme.typography.titleMedium)
-                Text("这些开关决定 Vela 什么时候可以自己动手，什么时候必须先问你。", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+        // 3. Personal Habit Rules Card
+        VelaCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "个人习惯规则",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { addingHabit = true },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("+ 新增习惯", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (profile.habitRules.isEmpty()) {
+                Text(
+                    text = "还没有保存习惯。比如：学习通发新作业 → 副屏读题并匹配课件。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+            } else {
+                profile.habitRules.forEachIndexed { idx, habit ->
+                    if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("当：${habit.triggerText}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                            Text("就：${habit.actionText}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        }
+                        Switch(
+                            checked = habit.enabled,
+                            onCheckedChange = { memoryStore.toggleHabitRule(habit.id, it) },
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable { memoryStore.removeHabitRule(habit.id) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AgentGlyph("close", color = colors.danger, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. "安全与隐私边界" High-Craft Card (No raw RadioButton form stack)
+        VelaCard {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "安全与隐私边界",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = "决定 Vela 何时自主执行、何时必须先征求你的确认。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
             }
 
-            Text("审批模式", style = MaterialTheme.typography.titleSmall)
-            ApprovalPolicyMode.entries.forEach { mode ->
-                val selected = profile.approvalMode == mode
-                Surface(
-                    onClick = { memoryStore.setApprovalMode(mode) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) colors.surfaceElevated else colors.surfaceCard,
-                    border = BorderStroke(1.dp, if (selected) colors.outlineSubtle else colors.outlineSubtle),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            // Approval mode sleek selector tiles
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ApprovalPolicyMode.entries.forEach { mode ->
+                    val selected = profile.approvalMode == mode
+                    Surface(
+                        onClick = { memoryStore.setApprovalMode(mode) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) colors.mintContainer else colors.surfaceElevated,
+                        border = if (selected) BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.5f)) else null,
                     ) {
-                        RadioButton(selected = selected, onClick = null)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(mode.title, style = MaterialTheme.typography.bodyMedium)
-                            Text(mode.subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) colors.mintPulse else colors.surfaceCard,
+                                border = if (selected) null else BorderStroke(1.dp, colors.outlineSubtle),
+                                modifier = Modifier.size(20.dp),
+                            ) {
+                                if (selected) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        AgentGlyph("check", color = colors.onMintPulse, modifier = Modifier.size(12.dp))
+                                    }
+                                }
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = mode.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) colors.onMintContainer else colors.textPrimary,
+                                )
+                                Text(
+                                    text = mode.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (selected) colors.onMintContainer.copy(alpha = 0.8f) else colors.textSecondary,
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            HorizontalDivider(color = colors.outlineSubtle)
-            Text("应用规则", style = MaterialTheme.typography.titleSmall)
-            if (profile.appRules.isEmpty()) {
-                Text("还没有应用规则。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            } else {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
+
+            // Sensitive file read protection row (matches light reference)
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.surfaceElevated,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        AgentGlyph("lock", color = colors.brandPrimary, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("敏感文件读取保护", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                    Text("密码 / 证件 / 密钥等文件读取前强制询问", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.mintPulse,
+                ) {
+                    Text(
+                        text = "已开启",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onMintPulse,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            if (profile.appRules.isNotEmpty()) {
+                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
+                Text("应用规则", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                 profile.appRules.forEach { rule ->
                     Row(
-                        Modifier.fillMaxWidth(),
+                        Modifier.fillMaxWidth().padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(rule.appName, style = MaterialTheme.typography.bodyMedium)
+                            Text(rule.appName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = colors.textPrimary)
                             Text(rule.policy.label, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
-                        TextButton(onClick = { memoryStore.cycleAppRulePolicy(rule.id) }) { Text("切换") }
+                        Surface(
+                            onClick = { memoryStore.cycleAppRulePolicy(rule.id) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.surfaceElevated,
+                        ) {
+                            Text(
+                                text = "切换",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
-            }
-
-            HorizontalDivider(color = colors.outlineSubtle)
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Surface(shape = RoundedCornerShape(999.dp), color = colors.surfaceElevated, modifier = Modifier.size(10.dp)) {}
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("敏感文件读取保护", style = MaterialTheme.typography.bodyMedium)
-                    Text("密码 / 证件 / 密钥等文件，读取前也会先问你。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                }
-                Text("已开启", style = MaterialTheme.typography.labelMedium, color = colors.mintPulse)
             }
 
             if (noiseInsights.isNotEmpty()) {
-                HorizontalDivider(color = colors.outlineSubtle)
-                Text("已收进简报的来源", style = MaterialTheme.typography.titleSmall)
+                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
+                Text("已收进简报的来源", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                 noiseInsights.forEach { insight ->
                     val topic = insight.topic.ifBlank { "主动建议" }
                     Row(
@@ -321,7 +524,7 @@ private fun OwnerMemoryPanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("${insight.sourceApp} · $topic", style = MaterialTheme.typography.bodyMedium)
+                            Text("${insight.sourceApp} · $topic", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                             Text("连续忽略 ${insight.dismissedInARow} 次后，Vela 暂时只放进简报。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
                         TextButton(onClick = {
@@ -451,24 +654,6 @@ private fun OwnerMemoryPanel(
                 ) { Text("记住") }
             },
             dismissButton = { TextButton(onClick = { addingShortTerm = false }) { Text("取消") } },
-        )
-    }
-}
-
-@Composable
-private fun MemoryDetailRow(label: String, value: String, valueMuted: Boolean) {
-    val colors = VelaThemeTokens.colors
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (valueMuted) colors.textSecondary else colors.textPrimary,
-            modifier = Modifier.weight(1f),
         )
     }
 }

@@ -6,7 +6,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -209,19 +212,27 @@ internal fun WorkspaceFilesPage(
                 Button(
                     onClick = { uploader.launch(arrayOf("*/*")) },
                     enabled = !busy,
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (colors.isDark) colors.mintPulse else colors.brandPrimary,
+                        contentColor = if (colors.isDark) colors.onMintPulse else colors.onBrandPrimary,
+                    ),
                     modifier = Modifier.weight(1f).height(46.dp),
                 ) {
                     Text("+ 上传文件", fontWeight = FontWeight.SemiBold)
                 }
-                OutlinedButton(
+                Surface(
                     onClick = { newName = ""; create = true },
                     enabled = !busy,
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceCard,
+                    shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+                    border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
                     modifier = Modifier.height(46.dp),
                 ) {
-                    Text("新建笔记")
+                    Box(Modifier.padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
+                        Text("新建笔记", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                    }
                 }
             }
             Text(
@@ -239,16 +250,35 @@ internal fun WorkspaceFilesPage(
                 }
             } else if (!loading && files.isEmpty()) {
                 VelaCard {
-                    Text(
-                        text = "还没有上传文件",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.textPrimary,
-                    )
-                    Text(
-                        text = "点上方「+ 上传文件」从手机选择 PDF、Word、PPT、Excel、图片或文本（最大 50 MB），上传后随时可以点「问 Vela」让助手解析讲解。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = androidx.compose.ui.graphics.Color.White,
+                            modifier = Modifier.size(124.dp),
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.vela_empty_files),
+                                contentDescription = "文件库为空",
+                                modifier = Modifier.fillMaxSize().padding(8.dp),
+                            )
+                        }
+                        Text(
+                            text = "还没有上传文件",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                        )
+                        Text(
+                            text = "点上方「+ 上传文件」从手机选择 PDF、Word、PPT、Excel、图片或文本（最大 50 MB），上传后随时点「问 Vela」解析讲解。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             } else {
                 LazyColumn(
@@ -471,12 +501,13 @@ private fun FileEntryRow(
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = colors.surfaceCard,
-        border = BorderStroke(1.dp, colors.outlineSubtle),
+        shadowElevation = if (colors.isDark) 0.dp else 1.5.dp,
+        border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(enabled = !busy, onClick = onOpen),
     ) {
         Row(

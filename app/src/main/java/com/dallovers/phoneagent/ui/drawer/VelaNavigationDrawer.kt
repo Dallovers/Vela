@@ -3,11 +3,9 @@ package com.dallovers.phoneagent.ui.drawer
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -29,8 +27,12 @@ import com.dallovers.phoneagent.ServiceAvailability
 import com.dallovers.phoneagent.SessionStatus
 import com.dallovers.phoneagent.TaskSession
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
+import com.dallovers.phoneagent.ui.components.VelaBrandMark
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 @Composable
 internal fun VelaNavigationDrawerSheet(
@@ -56,11 +58,13 @@ internal fun VelaNavigationDrawerSheet(
     onOpenControl: () -> Unit,
     onOpenAllFeatures: () -> Unit,
     onOpenSettings: () -> Unit,
+    isDarkTheme: Boolean = false,
+    onToggleTheme: () -> Unit = {},
     serviceAvailability: ServiceAvailability = if (state.connected) ServiceAvailability.READY else ServiceAvailability.DISABLED,
 ) {
     val colors = VelaThemeTokens.colors
-    var folderMenu by remember { mutableStateOf(false) }
-    var actionMenu by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(search.isNotBlank()) }
+    var filterMenu by remember { mutableStateOf(false) }
 
     val folders = remember(state.sessions) {
         state.sessions.map { it.folder }.filter { it.isNotBlank() }.distinct().sorted()
@@ -75,49 +79,42 @@ internal fun VelaNavigationDrawerSheet(
             }
     }
 
-    val startOfToday = remember {
-        Calendar.getInstance().apply {
+    val (startOfToday, startOf7Days) = remember {
+        val cal = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        }
+        val today = cal.timeInMillis
+        cal.add(Calendar.DAY_OF_YEAR, -6)
+        today to cal.timeInMillis
     }
     val pinnedItems = remember(listed) { listed.filter { it.pinned } }
     val todayItems = remember(listed, startOfToday) { listed.filter { !it.pinned && it.updatedAt >= startOfToday } }
-    val earlierItems = remember(listed, startOfToday) { listed.filter { !it.pinned && it.updatedAt < startOfToday } }
+    val last7DaysItems = remember(listed, startOfToday, startOf7Days) {
+        listed.filter { !it.pinned && it.updatedAt < startOfToday && it.updatedAt >= startOf7Days }
+    }
+    val earlierItems = remember(listed, startOf7Days) { listed.filter { !it.pinned && it.updatedAt < startOf7Days } }
 
     ModalDrawerSheet(
-        modifier = Modifier.widthIn(max = 316.dp),
+        modifier = Modifier.widthIn(max = 312.dp),
         drawerContainerColor = colors.surfaceCard,
         drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 1. DSH-style compact top brand row + compact New Chat pill
+            // 1. Minimal Brand Header: Vela mark + title + Search & Filter/Manage icons
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.brandPrimary,
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Box(
-                            Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(colors.mintPulse)
-                        )
-                    }
-                }
+                VelaBrandMark(size = 26.dp)
                 Text(
                     text = "Vela",
                     style = MaterialTheme.typography.titleLarge,
@@ -125,153 +122,157 @@ internal fun VelaNavigationDrawerSheet(
                     color = colors.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
-                Surface(
-                    onClick = onNewChat,
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.brandPrimary,
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            showSearchBar = !showSearchBar
+                            if (!showSearchBar) onSearchChange("")
+                        }
+                        .semantics { contentDescription = "搜索对话" },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    AgentGlyph("search", color = if (showSearchBar) colors.mintPulse else colors.textSecondary, modifier = Modifier.size(19.dp))
+                }
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable { filterMenu = true }
+                            .semantics { contentDescription = "筛选与管理" },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        AgentGlyph("new", color = colors.onBrandPrimary, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = "新对话",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.onBrandPrimary,
-                            fontWeight = FontWeight.SemiBold,
+                        AgentGlyph("more", color = if (filter != 0 || folderFilter != null || managing) colors.mintPulse else colors.textSecondary, modifier = Modifier.size(18.dp))
+                    }
+                    DropdownMenu(expanded = filterMenu, onDismissRequest = { filterMenu = false }) {
+                        DropdownMenuItem(text = { Text("全部对话" + if (filter == 0 && folderFilter == null) " ✓" else "") }, onClick = { onFilterChange(0); onFolderFilterChange(null); filterMenu = false })
+                        DropdownMenuItem(text = { Text("运行中" + if (filter == 1) " ✓" else "") }, onClick = { onFilterChange(1); filterMenu = false })
+                        DropdownMenuItem(text = { Text("待确认" + if (filter == 2) " ✓" else "") }, onClick = { onFilterChange(2); filterMenu = false })
+                        DropdownMenuItem(text = { Text("已归档" + if (filter == 3) " ✓" else "") }, onClick = { onFilterChange(3); filterMenu = false })
+                        if (folders.isNotEmpty()) {
+                            HorizontalDivider()
+                            folders.forEach { folder ->
+                                DropdownMenuItem(
+                                    text = { Text("文件夹：$folder" + if (folderFilter == folder) " ✓" else "") },
+                                    onClick = { onFolderFilterChange(if (folderFilter == folder) null else folder); filterMenu = false },
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(if (managing) "退出批量管理" else "批量管理") },
+                            onClick = { filterMenu = false; onToggleManaging() },
                         )
                     }
                 }
             }
 
-            // 2. Slim filled search capsule (no heavy OutlinedTextField box)
+            // 2. Prominent Full-Width "+ 开启新对话" Button (matches flagship reference)
+            val newChatBg = if (colors.isDark) Color(0xFF164354) else colors.brandPrimary
+            val newChatFg = Color.White
             Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = colors.surfaceElevated,
-                border = BorderStroke(1.dp, colors.outlineSubtle),
-                modifier = Modifier.fillMaxWidth().height(42.dp),
+                onClick = onNewChat,
+                shape = RoundedCornerShape(14.dp),
+                color = newChatBg,
+                modifier = Modifier.fillMaxWidth().height(46.dp),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    AgentGlyph("plus", color = newChatFg, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "开启新对话",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = newChatFg,
+                    )
+                }
+            }
+
+            // Optional expandable search capsule (only shown when user taps search icon)
+            if (showSearchBar) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceElevated,
+                    border = if (colors.isDark) BorderStroke(1.dp, colors.outlineSubtle) else null,
+                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AgentGlyph("search", color = colors.textSecondary, modifier = Modifier.size(16.dp))
+                        BasicTextField(
+                            value = search,
+                            onValueChange = onSearchChange,
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            cursorBrush = SolidColor(colors.brandPrimary),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                            decorationBox = { inner ->
+                                if (search.isEmpty()) {
+                                    Text("搜索历史对话…", style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
+                                }
+                                inner()
+                            },
+                        )
+                        if (search.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier.size(22.dp).clip(CircleShape).clickable { onSearchChange("") },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AgentGlyph("close", color = colors.textSecondary, modifier = Modifier.size(13.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Active filter chip indicator (only shown when non-default filter is active)
+            if (filter != 0 || folderFilter != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AgentGlyph("search", color = colors.textSecondary, modifier = Modifier.size(17.dp))
-                    BasicTextField(
-                        value = search,
-                        onValueChange = onSearchChange,
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        cursorBrush = SolidColor(colors.brandPrimary),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
-                        decorationBox = { inner ->
-                            if (search.isEmpty()) {
-                                Text("搜索对话", style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
-                            }
-                            inner()
-                        },
-                    )
-                    if (search.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .clickable { onSearchChange("") },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AgentGlyph("close", color = colors.textSecondary, modifier = Modifier.size(14.dp))
+                    val label = buildString {
+                        if (filter == 1) append("运行中")
+                        else if (filter == 2) append("待确认")
+                        else if (filter == 3) append("已归档")
+                        if (folderFilter != null) {
+                            if (isNotEmpty()) append(" · ")
+                            append(folderFilter.ifBlank { "未分类" })
                         }
                     }
-                }
-            }
-
-            // 3. Single compact folder dropdown + batch manage menu (replaces entire 2nd row of chips)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { folderMenu = true }
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        AgentGlyph("chat", color = colors.textSecondary, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = when (folderFilter) {
-                                null -> "全部对话"
-                                "" -> "未分类"
-                                else -> folderFilter
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.textPrimary,
-                        )
-                        AgentGlyph("chevron_down", color = colors.textSecondary, modifier = Modifier.size(15.dp))
-                    }
-                    DropdownMenu(expanded = folderMenu, onDismissRequest = { folderMenu = false }) {
-                        DropdownMenuItem(text = { Text("全部对话") }, onClick = { onFolderFilterChange(null); folderMenu = false })
-                        DropdownMenuItem(text = { Text("未分类") }, onClick = { onFolderFilterChange(""); folderMenu = false })
-                        folders.forEach { folder ->
-                            DropdownMenuItem(text = { Text(folder) }, onClick = { onFolderFilterChange(folder); folderMenu = false })
-                        }
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                if (managing) {
-                    TextButton(onClick = onToggleManaging, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                        Text("完成", style = MaterialTheme.typography.labelLarge)
-                    }
-                } else {
-                    Box {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .clickable { actionMenu = true }
-                                .semantics { contentDescription = "列表管理" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AgentGlyph("more", color = colors.textSecondary, modifier = Modifier.size(18.dp))
-                        }
-                        DropdownMenu(expanded = actionMenu, onDismissRequest = { actionMenu = false }) {
-                            DropdownMenuItem(text = { Text("批量管理") }, onClick = { actionMenu = false; onToggleManaging() })
-                        }
-                    }
-                }
-            }
-
-            // 4. Single clean row of borderless status pills (DSH style)
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf("全部", "运行中", "待确认", "已归档").forEachIndexed { index, label ->
-                    val active = filter == index
                     Surface(
-                        onClick = { onFilterChange(index) },
                         shape = RoundedCornerShape(999.dp),
-                        color = if (active) colors.textPrimary else colors.surfaceElevated,
+                        color = colors.mintContainer,
                     ) {
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (active) colors.surfaceCard else colors.textSecondary,
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onMintContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        onClick = { onFilterChange(0); onFolderFilterChange(null) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text("清除筛选", style = MaterialTheme.typography.labelSmall) }
                 }
             }
 
-            // 5. Clean time-grouped conversation list
+            // 3. Clean Time-Grouped Conversation List (置顶 / 今天 / 近 7 天 / 更早)
             if (listed.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text("没有找到对话", style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
+                    Text("还没有对话记录", style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary)
                 }
             } else {
                 LazyColumn(
@@ -286,6 +287,7 @@ internal fun VelaNavigationDrawerSheet(
                                 selected = session.id == state.selectedSessionId,
                                 managing = managing,
                                 checked = session.id in selectedIds,
+                                timeText = formatDrawerTime(session.updatedAt, startOfToday),
                                 onOpen = { onOpenSession(session.id) },
                                 onToggle = { onToggleSelect(session.id) },
                                 onPin = { onPinSession(session) },
@@ -302,6 +304,24 @@ internal fun VelaNavigationDrawerSheet(
                                 selected = session.id == state.selectedSessionId,
                                 managing = managing,
                                 checked = session.id in selectedIds,
+                                timeText = formatDrawerTime(session.updatedAt, startOfToday),
+                                onOpen = { onOpenSession(session.id) },
+                                onToggle = { onToggleSelect(session.id) },
+                                onPin = { onPinSession(session) },
+                                onArchive = { onArchiveSession(session) },
+                                onDelete = { onDeleteSession(session) },
+                            )
+                        }
+                    }
+                    if (last7DaysItems.isNotEmpty()) {
+                        item(key = "hdr-7days") { DrawerGroupHeader("近 7 天") }
+                        items(last7DaysItems, key = { it.id }) { session ->
+                            DrawerSessionRow(
+                                session = session,
+                                selected = session.id == state.selectedSessionId,
+                                managing = managing,
+                                checked = session.id in selectedIds,
+                                timeText = formatDrawerTime(session.updatedAt, startOfToday),
                                 onOpen = { onOpenSession(session.id) },
                                 onToggle = { onToggleSelect(session.id) },
                                 onPin = { onPinSession(session) },
@@ -318,6 +338,7 @@ internal fun VelaNavigationDrawerSheet(
                                 selected = session.id == state.selectedSessionId,
                                 managing = managing,
                                 checked = session.id in selectedIds,
+                                timeText = formatDrawerTime(session.updatedAt, startOfToday),
                                 onOpen = { onOpenSession(session.id) },
                                 onToggle = { onToggleSelect(session.id) },
                                 onPin = { onPinSession(session) },
@@ -331,96 +352,71 @@ internal fun VelaNavigationDrawerSheet(
 
             // Batch management bar when active
             if (managing) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { onSelectAll(listed.filter { it.status != SessionStatus.RUNNING }.map { it.id }.toSet()) }) {
                         Text("全选")
                     }
+                    TextButton(onClick = onToggleManaging) { Text("完成") }
                     TextButton(onClick = { onDeleteSelected(selectedIds) }, enabled = selectedIds.isNotEmpty()) {
                         Text("删除（${selectedIds.size}）", color = colors.danger)
                     }
                 }
             }
 
-            // 6. DSH-style bottom device status dock + quick grid + settings gear
-            HorizontalDivider(color = colors.outlineSubtle)
+            // 4. Fixed 3-Key Bottom Dock (全部功能 / 外观主题 / 设置)
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Local device status pill
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onOpenControl)
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = colors.surfaceElevated,
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            AgentGlyph("phone", color = colors.brandPrimary, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("本机", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            val active = state.connected || secondaryStatus.available
-                            Box(
-                                Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (active) colors.mintPulse else colors.warning)
-                            )
-                            Text(
-                                text = when {
-                                    secondaryStatus.available -> "副屏就绪"
-                                    state.running -> "运行中"
-                                    serviceAvailability == ServiceAvailability.READY -> "已连接"
-                                    serviceAvailability == ServiceAvailability.STARTING -> "正在连接"
-                                    else -> "已关闭"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-
-                // Quick features grid icon -> opens full All Features page
-                Surface(
+                DrawerBottomAction(
+                    glyph = "grid",
+                    label = "全部功能",
                     onClick = onOpenAllFeatures,
-                    shape = CircleShape,
-                    color = colors.surfaceElevated,
-                    border = BorderStroke(1.dp, colors.outlineSubtle),
-                    modifier = Modifier.size(40.dp).semantics { contentDescription = "全部功能" },
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        AgentGlyph("grid", color = colors.textPrimary, modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                // Settings gear icon -> opens full Settings hub page
-                Surface(
+                    modifier = Modifier.weight(1f),
+                )
+                DrawerBottomAction(
+                    glyph = if (isDarkTheme) "sun" else "moon",
+                    label = if (isDarkTheme) "浅色主题" else "深色主题",
+                    onClick = onToggleTheme,
+                    modifier = Modifier.weight(1f),
+                )
+                DrawerBottomAction(
+                    glyph = "settings",
+                    label = "设置",
                     onClick = onOpenSettings,
-                    shape = CircleShape,
-                    color = colors.surfaceElevated,
-                    border = BorderStroke(1.dp, colors.outlineSubtle),
-                    modifier = Modifier.size(40.dp).semantics { contentDescription = "设置" },
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        AgentGlyph("settings", color = colors.textPrimary, modifier = Modifier.size(18.dp))
-                    }
-                }
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun DrawerBottomAction(
+    glyph: String,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = VelaThemeTokens.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp)
+            .semantics { contentDescription = label },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        AgentGlyph(glyph, color = colors.textSecondary, modifier = Modifier.size(20.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
+            maxLines = 1,
+        )
     }
 }
 
@@ -430,7 +426,7 @@ private fun DrawerGroupHeader(title: String) {
         text = title,
         style = MaterialTheme.typography.labelSmall,
         color = VelaThemeTokens.colors.textSecondary,
-        modifier = Modifier.padding(start = 10.dp, top = 8.dp, bottom = 4.dp),
+        modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 4.dp),
     )
 }
 
@@ -440,6 +436,7 @@ private fun DrawerSessionRow(
     selected: Boolean,
     managing: Boolean,
     checked: Boolean,
+    timeText: String,
     onOpen: () -> Unit,
     onToggle: () -> Unit,
     onPin: () -> Unit,
@@ -458,7 +455,7 @@ private fun DrawerSessionRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = if (managing) onToggle else onOpen)
-                .padding(start = if (managing) 4.dp else 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
+                .padding(start = if (managing) 4.dp else 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -468,13 +465,6 @@ private fun DrawerSessionRow(
                     onCheckedChange = { onToggle() },
                     enabled = session.status != SessionStatus.RUNNING,
                     modifier = Modifier.size(24.dp).semantics { contentDescription = "选择对话" },
-                )
-            } else if (session.status == SessionStatus.RUNNING || session.question != null) {
-                Box(
-                    Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (session.question != null) colors.warning else colors.mintPulse)
                 )
             }
             Text(
@@ -487,16 +477,29 @@ private fun DrawerSessionRow(
                 modifier = Modifier.weight(1f),
             )
             if (!managing) {
+                Text(
+                    text = timeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary.copy(alpha = 0.78f),
+                )
+                if (session.status == SessionStatus.RUNNING || session.question != null) {
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (session.question != null) colors.warning else colors.mintPulse)
+                    )
+                }
                 Box {
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(26.dp)
                             .clip(CircleShape)
                             .clickable { menu = true }
                             .semantics { contentDescription = "对话操作" },
                         contentAlignment = Alignment.Center,
                     ) {
-                        AgentGlyph("more", color = colors.textSecondary.copy(alpha = if (selected) 0.9f else 0.45f), modifier = Modifier.size(16.dp))
+                        AgentGlyph("more", color = colors.textSecondary.copy(alpha = if (selected) 0.85f else 0.4f), modifier = Modifier.size(15.dp))
                     }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text(if (session.pinned) "取消置顶" else "置顶") }, onClick = { menu = false; onPin() })
@@ -514,5 +517,14 @@ private fun DrawerSessionRow(
                 }
             }
         }
+    }
+}
+
+private fun formatDrawerTime(updatedAt: Long, startOfToday: Long): String {
+    if (updatedAt <= 0L) return ""
+    return if (updatedAt >= startOfToday) {
+        SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(updatedAt))
+    } else {
+        SimpleDateFormat("E", Locale.CHINA).format(Date(updatedAt))
     }
 }

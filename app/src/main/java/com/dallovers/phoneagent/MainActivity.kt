@@ -13,12 +13,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -27,6 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -141,7 +144,7 @@ internal enum class VelaRoute(val id: String, val title: String, val isPrimaryTa
     PROACTIVE("proactive", "主动中心", true),
     FILES("files", "文件与记忆", true),
     SETTINGS("settings", "设置", true),
-    CONTROL("control", "手机操控与安全", false),
+    CONTROL("control", "操控与无线副屏", false),
     ALL_FEATURES("all_features", "全部功能", false),
     MODELS("models", "模型设置", false),
     APPEARANCE("appearance", "外观主题", false),
@@ -442,6 +445,12 @@ private fun AgentScreen(
                     onOpenControl = { navigateTo(VelaRoute.CONTROL); envTick++; uiScope.launch { drawer.close() } },
                     onOpenAllFeatures = { navigateTo(VelaRoute.ALL_FEATURES); uiScope.launch { drawer.close() } },
                     onOpenSettings = { navigateTo(VelaRoute.SETTINGS); envTick++; uiScope.launch { drawer.close() } },
+                    isDarkTheme = useDark,
+                    onToggleTheme = {
+                        val next = if (useDark) "light" else "dark"
+                        controller.setAppearance(next)
+                        appearance = next
+                    },
                     serviceAvailability = serviceAvailability,
                 )
             },
@@ -454,108 +463,104 @@ private fun AgentScreen(
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
-                // Unified Vela Top Header
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val showBack = !route.isPrimaryTab || (route == VelaRoute.FILES && filesDirty)
-                    Surface(
-                        onClick = {
-                            if (route == VelaRoute.FILES && filesBack != null && filesDirty) filesBack?.invoke()
-                            else if (!route.isPrimaryTab) navigateBack()
-                            else uiScope.launch { drawer.open() }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.surfaceCard,
-                        border = BorderStroke(1.dp, colors.outlineSubtle),
-                        modifier = Modifier.size(44.dp).semantics { contentDescription = if (showBack) "返回" else "打开对话列表" },
+                // UI 2.0 Flagship Minimal Top Header (only shown for Chat and sub-pages; Proactive/Files/Settings own their clean headers)
+                if (route == VelaRoute.CHAT) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            AgentGlyph(if (showBack) "back" else "menu", color = colors.textPrimary)
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable { uiScope.launch { drawer.open() } }
+                                .semantics { contentDescription = "打开对话列表" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AgentGlyph("menu", color = colors.textPrimary, modifier = Modifier.size(21.dp))
                         }
-                    }
 
-                    val serviceShortcut = route == VelaRoute.CHAT &&
-                        state.selectedSessionId == null &&
-                        serviceAvailability == ServiceAvailability.DISABLED
-                    val titleText = when (route) {
-                        VelaRoute.CHAT -> state.sessions.firstOrNull { it.id == state.selectedSessionId }?.title ?: "新对话"
-                        else -> route.title
-                    }
-                    val subtitleText = when {
-                        state.running -> "正在处理中…"
-                        secondaryStatus.available && ownerProfile.preferredChannel == ExecutionChannel.SECONDARY_DISPLAY ->
-                            "副屏已就绪 · ${secondaryStatus.transport}"
-                        serviceAvailability == ServiceAvailability.READY -> "本机操作服务已连接"
-                        serviceAvailability == ServiceAvailability.STARTING -> "操作服务已开启，正在连接…"
-                        serviceShortcut -> "操作服务已关闭 · 点此开启"
-                        else -> "操作服务已关闭"
-                    }
-                    Surface(
-                        onClick = {
-                            if (serviceShortcut) {
-                                navigateTo(VelaRoute.CONTROL)
-                                envTick++
-                            } else if (route == VelaRoute.CHAT && state.selectedSessionId != null) {
-                                detail = 0
+                        val modelLabel = remember(model, thinking) {
+                            val base = when {
+                                model.isBlank() -> "选择模型"
+                                model.contains("deepseek", ignoreCase = true) -> "DeepSeek"
+                                else -> model.substringAfterLast('/').take(18)
                             }
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.surfaceCard,
-                        border = BorderStroke(1.dp, colors.outlineSubtle),
-                        modifier = Modifier
-                            .weight(1f)
-                            .semantics(mergeDescendants = true) {
-                                liveRegion = LiveRegionMode.Polite
-                                contentDescription = "$titleText，$subtitleText"
-                            },
-                    ) {
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                            Text(
-                                text = titleText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = subtitleText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = when {
-                                    secondaryStatus.available -> colors.mintPulse
-                                    serviceShortcut -> colors.warning
-                                    else -> colors.textSecondary
-                                },
-                            )
+                            if (model.isNotBlank() && thinking) "$base · 深度思考" else base
+                        }
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { profiles = controller.modelProfiles(); modelPicker = true }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .semantics(mergeDescendants = true) {
+                                        liveRegion = LiveRegionMode.Polite
+                                        contentDescription = "当前模型 $modelLabel，点击切换"
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = modelLabel,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                AgentGlyph("chevron_down", color = colors.textSecondary, modifier = Modifier.size(14.dp))
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable { controller.selectSession(null); detail = -1 }
+                                .semantics { contentDescription = "新对话" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AgentGlyph("new", color = colors.textPrimary, modifier = Modifier.size(20.dp))
                         }
                     }
-
-                    if (route == VelaRoute.CHAT) {
-                        Surface(
-                            onClick = { controller.selectSession(null); detail = -1 },
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.surfaceCard,
-                            border = BorderStroke(1.dp, colors.outlineSubtle),
-                            modifier = Modifier.size(44.dp).semantics { contentDescription = "新对话" },
+                } else if (!route.isPrimaryTab) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(contentAlignment = Alignment.Center) { AgentGlyph("new", color = colors.textPrimary) }
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .clickable { navigateBack() }
+                                    .semantics { contentDescription = "返回" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AgentGlyph("back", color = colors.textPrimary, modifier = Modifier.size(21.dp))
+                            }
+                            Text(
+                                text = route.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
-                        TextButton(
-                            onClick = { profiles = controller.modelProfiles(); modelPicker = true },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Text(if (model.isBlank()) "选模型" else "模型 ▾", color = colors.brandPrimary, maxLines = 1)
-                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
                     }
                 }
 
-                // Live Secondary Display Banner in Chat when active/connected
+                // Live Secondary Display Micro-Status Strip in Chat (shown only when connected or running, zero duplicate text)
                 if (route == VelaRoute.CHAT && (secondaryStatus.available || secondarySnapshot.runningTask || state.secondaryPracticeStatus.contains("正在"))) {
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp)) {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
                         VelaSecondaryBanner(
                             text = when {
                                 secondarySnapshot.runningTask && secondarySnapshot.stepSummary.isNotBlank() ->
@@ -563,7 +568,7 @@ private fun AgentScreen(
                                 state.running && state.secondaryPracticeStatus.isNotBlank() -> state.secondaryPracticeStatus
                                 else -> "副屏通道就绪 · ${secondaryStatus.transport}"
                             },
-                            actionLabel = if (secondaryStatus.available) "偷看副屏" else "管理",
+                            actionLabel = if (secondaryStatus.available) "偷看" else "管理",
                             pulsing = state.running || secondarySnapshot.runningTask,
                             onAction = {
                                 if (secondaryStatus.available) showSecondaryPeek = true
@@ -886,19 +891,19 @@ private fun AppearanceSettingsContent(appearance: String, onSelect: (String) -> 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         VelaCard {
             Text("选择你喜欢的外观", style = MaterialTheme.typography.titleMedium)
-            Text("浅色采用温润陶瓷风格，深色采用深海静夜风格，立即生效并持久保留。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            listOf("system" to "跟随系统", "light" to "浅色 · 温润陶瓷", "dark" to "深色 · 深海静夜").forEach { (value, label) ->
+            Text("浅色采用极净瓷白纯色实底，深色采用黑曜深墨高对比度护眼风格，立即生效并持久保留。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            listOf("system" to "跟随系统", "light" to "浅色 · 极净瓷白", "dark" to "深色 · 黑曜深墨").forEach { (value, label) ->
                 val selected = appearance == value
                 Surface(
                     onClick = { onSelect(value) },
                     shape = RoundedCornerShape(14.dp),
-                    color = if (selected) colors.mintContainer.copy(alpha = 0.65f) else colors.surfaceElevated,
+                    color = if (selected) colors.mintContainer else colors.surfaceElevated,
                     border = BorderStroke(1.dp, if (selected) colors.mintPulse else colors.outlineSubtle),
                 ) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected = selected, onClick = null)
                         Spacer(Modifier.width(12.dp))
-                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                        Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                     }
                 }
             }

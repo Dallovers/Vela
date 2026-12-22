@@ -29,8 +29,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import com.dallovers.phoneagent.ui.chat.ExecutionTraceCard
 import com.dallovers.phoneagent.ui.chat.ExecutionTraceSummary
+import com.dallovers.phoneagent.ui.components.VelaBrandMark
 import com.dallovers.phoneagent.ui.demo.SetupChecklistStatus
 import com.dallovers.phoneagent.ui.demo.VelaQuickSetupCard
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
@@ -175,12 +179,37 @@ internal fun ColumnScope.SessionWorkspace(
         if (messages.isNotEmpty()) list.animateScrollToItem(if (question != null || state.streamingSessionId == session?.id) messages.size else messages.lastIndex)
     }
     if (session == null) {
-        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), contentAlignment = Alignment.CenterStart) {
-            Column(Modifier.fillMaxWidth().widthIn(max = 640.dp).padding(horizontal = 24.dp, vertical = 20.dp), horizontalAlignment = Alignment.Start,
-                verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                val greeting = when (LocalTime.now().hour) { in 5..10 -> "早上好"; in 11..13 -> "中午好"; in 14..17 -> "下午好"; else -> "晚上好" }
-                Text(greeting, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("想做什么，直接说。", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+        val colors = VelaThemeTokens.colors
+        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 640.dp)
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceCard,
+                        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                        border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
+                        modifier = Modifier.size(46.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            VelaBrandMark(size = 26.dp)
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val greeting = when (LocalTime.now().hour) { in 5..10 -> "早上好"; in 11..13 -> "中午好"; in 14..17 -> "下午好"; else -> "晚上好" }
+                        Text(greeting, style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                        Text("想做什么，直接说。", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                    }
+                }
                 if (setupChecklist != null && !setupChecklist.allReady) {
                     VelaQuickSetupCard(
                         checklist = setupChecklist,
@@ -190,27 +219,30 @@ internal fun ColumnScope.SessionWorkspace(
                         onOpenDemoStudio = onOpenDemoStudio,
                     )
                 }
-                Spacer(Modifier.height(4.dp))
                 if (mode == ConversationMode.CHAT) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Suggestion("帮我写写", "把想法整理成文字", "帮我写一段文字，先问我写给谁、想表达什么。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
-                        Suggestion("一起想想", "理清思路与选择", "我有件事想和你商量，先听我说。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
+                        Suggestion("帮我写写", "把想法整理成文字", "spark", "帮我写一段文字，先问我写给谁、想表达什么。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
+                        Suggestion("一起想想", "理清思路与选择", "chat", "我有件事想和你商量，先听我说。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Suggestion("学点东西", "把复杂问题讲明白", "我想学点东西，先问问我对什么感兴趣。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
-                        Suggestion("安排一下", "一起规划接下来的事", "帮我安排接下来的事情，先问我有哪些事和时间限制。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
+                        Suggestion("学点东西", "把复杂问题讲明白", "file", "我想学点东西，先问问我对什么感兴趣。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
+                        Suggestion("安排一下", "一起规划接下来的事", "bell", "帮我安排接下来的事情，先问我有哪些事和时间限制。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
                     }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Suggestion("看看屏幕", "说说当前页面", "观察当前页面，用中文告诉我上面有什么，先不要点击。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
-                        Suggestion("操控与副屏", "权限体检与副屏练习", "phone", Modifier.weight(1f)) { onPhone() }
+                        Suggestion("看看屏幕", "读懂当前页面内容", "phone", "观察当前页面，用中文告诉我上面有什么，先不要点击。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
+                        Suggestion("操控与副屏", "无线副屏与权限体检", "display", "phone", Modifier.weight(1f)) { onPhone() }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Suggestion("帮我找找", "查找页面里的内容", "看看当前页面有什么可以搜索的内容，先问我想找什么。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
-                        Suggestion("比赛演示台", "3 分钟核心闭环演练", "demo", Modifier.weight(1f)) { onOpenDemoStudio() }
+                        Suggestion("帮我找找", "查找页面或课件信息", "search", "看看当前页面有什么可以搜索的内容，先问我想找什么。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
+                        Suggestion("演示台", "核心能力快速演练", "play", "demo", Modifier.weight(1f)) { onOpenDemoStudio() }
                     }
                 }
-                Text("进度会自动保存。拿不准时，助手会在当前页面通过悬浮窗问你。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "进度自动保存 · 遇到高风险动作时 Vela 会先征得你的同意。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
             }
         }
     } else {
@@ -488,52 +520,19 @@ internal fun ColumnScope.SessionWorkspace(
                 }
             }
         }
+        val composerColors = VelaThemeTokens.colors
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = VelaThemeTokens.colors.surfaceCard,
-            border = BorderStroke(1.dp, VelaThemeTokens.colors.outlineSubtle),
+            color = composerColors.surfaceCard,
+            shadowElevation = if (composerColors.isDark) 0.dp else 3.dp,
+            border = BorderStroke(if (composerColors.isDark) 1.dp else 0.5.dp, composerColors.outlineSubtle),
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val colors = VelaThemeTokens.colors
-                    Surface(
-                        onClick = { if (!importing && question == null && session?.archived != true) { focus.clearFocus(); addSheet = true } },
-                        shape = RoundedCornerShape(999.dp),
-                        color = colors.surfaceElevated,
-                    ) {
-                        Text("文件", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
-                    }
-                    Surface(
-                        onClick = { if (!importing && !listening && session?.archived != true) { focus.clearFocus(); voice.start() } },
-                        shape = RoundedCornerShape(999.dp),
-                        color = colors.surfaceElevated,
-                    ) {
-                        Text(if (listening) "听写中…" else "语音", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
-                    }
-                    Surface(
-                        onClick = onToggleSecondary,
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (preferredSecondary) colors.mintContainer else colors.surfaceElevated,
-                        border = if (preferredSecondary) BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.5f)) else null,
-                    ) {
-                        Text(
-                            text = when {
-                                preferredSecondary && secondaryAvailable -> "副屏: 已就绪"
-                                preferredSecondary -> "副屏: 开"
-                                else -> "副屏: 关"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (preferredSecondary) colors.onMintContainer else colors.textSecondary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
-                    }
-                }
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (visibleFiles.isNotEmpty()) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         visibleFiles.forEach { file -> InputChip(selected = true, onClick = { previewFile = file },
                             leadingIcon = { file.pages.firstOrNull()?.let { SnapshotImage(controller.media, it, file.name, true) } ?: AgentGlyph("file") },
                             label = { Text(file.name + if (file.pageCount > 0) " · ${file.pageCount}页" else "", Modifier.widthIn(max = 150.dp), maxLines = 1, overflow = TextOverflow.Ellipsis) }, trailingIcon = {
@@ -541,25 +540,114 @@ internal fun ColumnScope.SessionWorkspace(
                                     modifier = Modifier.semantics { contentDescription = "移除${file.name}" }) { AgentGlyph("close") }
                             }) }
                     }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("随消息发给 ${settings.model.ifBlank { "当前模型" }}", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("随消息发给 ${settings.model.ifBlank { "当前模型" }}", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = composerColors.textSecondary)
                         if (session == null) FilterChip(selected = useScreen, onClick = { useScreen = !useScreen }, label = { Text("结合手机操作") })
                     }
                 }
                 if (importing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box {
-                        FilledTonalIconButton(onClick = {
+
+                // Input Field Row
+                if (listening) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(voice.recorder.phase + " · ${voice.recorder.elapsedSeconds} 秒", style = MaterialTheme.typography.labelSmall, color = composerColors.mintPulse)
+                        Text(voice.recorder.transcript.ifBlank { "说完点右侧结束，文字可以再改" }, maxLines = 5, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                    }
+                } else {
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it; controller.saveDraft(session?.id, question?.id, it) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 30.dp)
+                            .padding(vertical = 4.dp)
+                            .onFocusChanged { composing = it.isFocused }
+                            .semantics { contentDescription = if (question != null) "回复助手的问题" else "消息" },
+                        maxLines = 6,
+                        cursorBrush = SolidColor(composerColors.brandPrimary),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = composerColors.textPrimary),
+                        decorationBox = { inner ->
+                            if (draft.isEmpty()) {
+                                Text(
+                                    text = if (question != null) "直接回复…" else "给 Vela 发消息…",
+                                    color = composerColors.textSecondary.copy(alpha = 0.72f),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                            }
+                            inner()
+                        },
+                    )
+                }
+
+                // Bottom Action Row: + 附件 / 副屏语义胶囊 / 更多 + Circular Send/Voice Primary Button
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        onClick = {
                             if (listening) voice.recorder.cancel()
-                            else if (question != null || session?.archived == true) extras = true
-                            else { focus.clearFocus(); addSheet = true }
-                        }, enabled = !importing, modifier = Modifier.semantics { contentDescription = if (listening) "取消听写" else if (question != null || session?.archived == true) "更多" else "添加图片或文件" }) {
-                            AgentGlyph(if (listening) "close" else "plus")
+                            else if (!importing && question == null && session?.archived != true) { focus.clearFocus(); addSheet = true }
+                            else extras = true
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = composerColors.surfaceElevated,
+                        modifier = Modifier.semantics { contentDescription = if (listening) "取消听写" else "添加附件" },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            AgentGlyph(if (listening) "close" else "plus", color = composerColors.textPrimary, modifier = Modifier.size(14.dp))
+                            Text(if (listening) "取消" else "附件", style = MaterialTheme.typography.labelMedium, color = composerColors.textPrimary)
                         }
-                        DropdownMenu(expanded = extras, onDismissRequest = { extras = false }) {
-                            DropdownMenuItem(text = { Text(workspaceName) }, onClick = { extras = false; if (session == null) onWorkspace() else onFiles(workspaceId) })
-                            DropdownMenuItem(text = { Text("手机操控") }, onClick = { extras = false; onPhone() })
-                            if (session != null) {
+                    }
+
+                    Surface(
+                        onClick = onToggleSecondary,
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (preferredSecondary) composerColors.mintContainer else composerColors.surfaceElevated,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            AgentGlyph(
+                                "display",
+                                color = if (preferredSecondary) composerColors.onMintContainer else composerColors.textSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = when {
+                                    preferredSecondary && secondaryAvailable -> "副屏 · 就绪"
+                                    preferredSecondary -> "副屏 · 开"
+                                    else -> "副屏 · 关"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (preferredSecondary) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (preferredSecondary) composerColors.onMintContainer else composerColors.textSecondary,
+                            )
+                        }
+                    }
+
+                    if (session != null) {
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .clickable { extras = true }
+                                    .semantics { contentDescription = "更多" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AgentGlyph("more", color = composerColors.textSecondary, modifier = Modifier.size(17.dp))
+                            }
+                            DropdownMenu(expanded = extras, onDismissRequest = { extras = false }) {
+                                DropdownMenuItem(text = { Text(workspaceName) }, onClick = { extras = false; onFiles(workspaceId) })
+                                DropdownMenuItem(text = { Text("手机操控") }, onClick = { extras = false; onPhone() })
                                 DropdownMenuItem(text = { Text(if (mode == ConversationMode.CHAT) "对话详情" else "查看进度") }, onClick = { extras = false; focus.clearFocus(); onDetail(0) })
                                 DropdownMenuItem(text = { Text("记住的信息") }, onClick = { extras = false; focus.clearFocus(); onDetail(1) })
                                 DropdownMenuItem(text = { Text("命名与整理") }, onClick = { extras = false; organizing = true })
@@ -576,45 +664,75 @@ internal fun ColumnScope.SessionWorkspace(
                                 )
                                 DropdownMenuItem(text = { Text(if (session.archived) "移出归档" else "归档对话") }, enabled = session.status != SessionStatus.RUNNING && question == null,
                                     onClick = { extras = false; controller.archiveSession(session.id, !session.archived) })
-                                DropdownMenuItem(text = { Text("删除对话", color = MaterialTheme.colorScheme.error) }, enabled = session.status != SessionStatus.RUNNING, onClick = { extras = false; deleting = true })
+                                DropdownMenuItem(text = { Text("删除对话", color = composerColors.danger) }, enabled = session.status != SessionStatus.RUNNING, onClick = { extras = false; deleting = true })
                             }
                         }
                     }
-                    if (listening) Column(Modifier.weight(1f).align(Alignment.CenterVertically), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(voice.recorder.phase + " · ${voice.recorder.elapsedSeconds} 秒", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(voice.recorder.transcript.ifBlank { "说完点右侧结束，文字可以再改" }, maxLines = 5, overflow = TextOverflow.Ellipsis)
-                    }
-                    else BasicTextField(value = draft, onValueChange = { draft = it; controller.saveDraft(session?.id, question?.id, it) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).padding(vertical = 12.dp).onFocusChanged { composing = it.isFocused }
-                            .semantics { contentDescription = if (question != null) "回复助手的问题" else "消息" },
-                        maxLines = 6, cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                        decorationBox = { inner ->
-                            if (draft.isEmpty()) Text(if (question != null) "直接回复…" else "给 Vela 发消息…", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyLarge)
-                            inner()
-                        })
+
+                    Spacer(Modifier.weight(1f))
+
                     if (listening) {
-                        FilledTonalIconButton(onClick = { voice.recorder.stop() }, enabled = voice.recorder.phase == "正在听…",
-                            modifier = Modifier.size(48.dp).semantics { contentDescription = "结束听写" }) { AgentGlyph("stop") }
-                    } else if (state.running && session?.status == SessionStatus.RUNNING && draft.isBlank() && visibleFiles.isEmpty()) {
-                        FilledTonalIconButton(onClick = { controller.stop("已暂停") }, modifier = Modifier.size(48.dp).semantics { contentDescription = "停止" }) { AgentGlyph("stop") }
-                    } else if (draft.isBlank() && visibleFiles.isEmpty()) {
-                        FilledTonalIconButton(onClick = { focus.clearFocus(); voice.start() }, enabled = !importing && session?.archived != true,
-                            modifier = Modifier.size(48.dp).semantics { contentDescription = "语音输入" }) { AgentGlyph("mic") }
-                    } else FilledIconButton(onClick = {
-                        focus.clearFocus()
-                        val oldId = session?.id
-                        val oldQuestion = question?.id
-                        if (controller.sendMessage(draft.ifBlank { "请看看这些附件，概括主要内容。" }, settings, replaceCurrent = replaceCurrent && session?.status in setOf(SessionStatus.RUNNING, SessionStatus.PAUSED, SessionStatus.FAILED), mode = if (session == null && visibleFiles.isNotEmpty() && !useScreen) ConversationMode.CHAT else mode, attachments = visibleFiles)) {
-                            controller.saveDraft(oldId, oldQuestion, ""); draft = ""
-                            if (oldQuestion == null) { controller.saveAttachmentDraft(oldId, workspaceId, emptyList()); attachments = emptyList() }
+                        Surface(
+                            onClick = { voice.recorder.stop() },
+                            enabled = voice.recorder.phase == "正在听…",
+                            shape = CircleShape,
+                            color = composerColors.danger,
+                            modifier = Modifier.size(38.dp).semantics { contentDescription = "结束听写" },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) { AgentGlyph("stop", color = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(18.dp)) }
                         }
-                    }, enabled = !importing && draft.length <= 4000 && session?.archived != true,
-                        modifier = Modifier.size(48.dp).semantics { contentDescription = "发送" }) { AgentGlyph("send", color = LocalContentColor.current) }
+                    } else if (state.running && session?.status == SessionStatus.RUNNING && draft.isBlank() && visibleFiles.isEmpty()) {
+                        Surface(
+                            onClick = { controller.stop("已暂停") },
+                            shape = CircleShape,
+                            color = composerColors.surfaceElevated,
+                            modifier = Modifier.size(38.dp).semantics { contentDescription = "停止" },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) { AgentGlyph("stop", color = composerColors.danger, modifier = Modifier.size(18.dp)) }
+                        }
+                    } else if (draft.isBlank() && visibleFiles.isEmpty()) {
+                        Surface(
+                            onClick = { focus.clearFocus(); voice.start() },
+                            enabled = !importing && session?.archived != true,
+                            shape = CircleShape,
+                            color = if (composerColors.isDark) composerColors.mintPulse else composerColors.brandPrimary,
+                            modifier = Modifier.size(38.dp).semantics { contentDescription = "语音输入" },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                AgentGlyph(
+                                    "mic",
+                                    color = if (composerColors.isDark) composerColors.onMintPulse else composerColors.onBrandPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            onClick = {
+                                focus.clearFocus()
+                                val oldId = session?.id
+                                val oldQuestion = question?.id
+                                if (controller.sendMessage(draft.ifBlank { "请看看这些附件，概括主要内容。" }, settings, replaceCurrent = replaceCurrent && session?.status in setOf(SessionStatus.RUNNING, SessionStatus.PAUSED, SessionStatus.FAILED), mode = if (session == null && visibleFiles.isNotEmpty() && !useScreen) ConversationMode.CHAT else mode, attachments = visibleFiles)) {
+                                    controller.saveDraft(oldId, oldQuestion, ""); draft = ""
+                                    if (oldQuestion == null) { controller.saveAttachmentDraft(oldId, workspaceId, emptyList()); attachments = emptyList() }
+                                }
+                            },
+                            enabled = !importing && draft.length <= 4000 && session?.archived != true,
+                            shape = CircleShape,
+                            color = if (composerColors.isDark) composerColors.mintPulse else composerColors.brandPrimary,
+                            modifier = Modifier.size(38.dp).semantics { contentDescription = "发送" },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                AgentGlyph(
+                                    "send",
+                                    color = if (composerColors.isDark) composerColors.onMintPulse else composerColors.onBrandPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
-                if (draft.length > 4000) Text("这条消息太长了，最多 4000 字。", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                if (draft.length > 4000) Text("这条消息太长了，最多 4000 字。", color = composerColors.danger, style = MaterialTheme.typography.labelSmall)
                 else if (question == null && draft.isNotBlank() && session?.status in setOf(SessionStatus.RUNNING, SessionStatus.PAUSED, SessionStatus.FAILED)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = replaceCurrent, onClick = { replaceCurrent = true }, label = { Text("改做这件事") })
@@ -723,18 +841,30 @@ internal fun ColumnScope.SessionWorkspace(
 }
 
 @Composable
-private fun Suggestion(title: String, subtitle: String, prompt: String, modifier: Modifier, onPick: (String) -> Unit) {
+private fun Suggestion(title: String, subtitle: String, glyph: String, prompt: String, modifier: Modifier, onPick: (String) -> Unit) {
     val colors = VelaThemeTokens.colors
     Surface(
         onClick = { onPick(prompt) },
         modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = colors.surfaceCard,
-        border = BorderStroke(1.dp, colors.outlineSubtle),
+        shadowElevation = if (colors.isDark) 0.dp else 1.5.dp,
+        border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = colors.surfaceElevated,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    AgentGlyph(glyph, color = colors.brandPrimary, modifier = Modifier.size(16.dp))
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.textPrimary, maxLines = 1)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }

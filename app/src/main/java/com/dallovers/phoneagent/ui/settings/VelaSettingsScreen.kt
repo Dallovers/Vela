@@ -10,7 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -28,13 +27,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.AgentState
 import com.dallovers.phoneagent.ServiceAvailability
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
 import com.dallovers.phoneagent.proactive.ProactiveSnapshot
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
 import com.dallovers.phoneagent.ui.components.VelaCard
+import com.dallovers.phoneagent.ui.components.VelaIconBadge
 import com.dallovers.phoneagent.ui.theme.VelaSpacing
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 
@@ -83,197 +82,187 @@ fun VelaSettingsScreen(
     ).count { it }
 
     val appearanceLabel = when (appearance) {
-        "light" -> "浅色 · 温润陶瓷"
-        "dark" -> "深色 · 深海静夜"
+        "light" -> "极净瓷白"
+        "dark" -> "黑曜深墨"
         else -> "跟随系统"
     }
     val enabledRulesCount = proactiveSnapshot.rules.count { it.enabled }
     val memoryCount = ownerProfile.courses.size + ownerProfile.habitRules.size + if (ownerProfile.identityNote.isNotBlank()) 1 else 0
+    val shortModelValue = when {
+        currentModel.isBlank() -> "去配置"
+        currentModel.contains("deepseek", ignoreCase = true) -> "DeepSeek"
+        else -> currentModel.substringAfterLast('/').take(12)
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = VelaSpacing.lg, vertical = VelaSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(VelaSpacing.lg),
+            .padding(horizontal = VelaSpacing.lg, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Overview status card (DSH-inspired hub summary)
+        // Large crisp header matching flagship light/dark reference
+        Text(
+            text = "设置",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textPrimary,
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+        )
+
+        // Deep Ink Teal "Vela 本机助手" Status Hub Card
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
-            color = Color.Transparent,
-            border = BorderStroke(1.dp, if (colors.isDark) colors.outlineSubtle else Color.Transparent),
+            color = colors.heroStart,
+            shadowElevation = if (colors.isDark) 0.dp else 3.dp,
+            border = if (colors.isDark) BorderStroke(1.dp, colors.outlineSubtle) else null,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Brush.linearGradient(listOf(colors.heroStart, colors.heroEnd)))
                     .padding(VelaSpacing.xl),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color.White.copy(alpha = 0.14f),
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Box(Modifier.size(12.dp).clip(CircleShape).background(colors.mintPulse))
-                        }
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Vela 本机助手", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Vela 本机助手",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
                         Text(
                             text = currentModel.ifBlank { "尚未配置模型接口" },
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = Color.White.copy(alpha = 0.72f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = if (serviceAvailability == ServiceAvailability.READY) colors.mintPulse.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.14f),
+                        color = if (serviceAvailability == ServiceAvailability.READY) colors.mintPulse else Color.White.copy(alpha = 0.16f),
                     ) {
                         Text(
                             text = when (serviceAvailability) {
-                                ServiceAvailability.READY -> "服务已连接"
-                                ServiceAvailability.STARTING -> "正在连接…"
-                                ServiceAvailability.DISABLED -> "待开启服务"
+                                ServiceAvailability.READY -> "运行中"
+                                ServiceAvailability.STARTING -> "连接中…"
+                                ServiceAvailability.DISABLED -> "待开启"
                             },
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (serviceAvailability == ServiceAvailability.READY) colors.mintPulse else Color.White.copy(alpha = 0.9f),
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
                             maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                         )
                     }
                 }
+                HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.14f))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    OverviewStatPill("权限", "$readyCount/6", Modifier.weight(1f))
-                    OverviewStatPill("主动规则", "$enabledRulesCount 条", Modifier.weight(1f))
-                    OverviewStatPill("副屏通道", if (secondaryStatus.available) "已就绪" else "未连接", Modifier.weight(1f))
+                    HeroMetricColumn("权限", "$readyCount/6", Modifier.weight(1f))
+                    HeroMetricColumn("主动规则", "$enabledRulesCount", Modifier.weight(1f))
+                    HeroMetricColumn("无线副屏", if (secondaryStatus.available) "已就绪" else "未连接", Modifier.weight(1f))
                 }
             }
         }
 
-        // Group 1: AI & Model
-        SettingsGroupTitle("AI 与模型")
-        VelaCard {
+        // Group 1: AI & Memory
+        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
             SettingsTileRow(
                 glyph = "spark",
-                iconTint = colors.brandPrimary,
+                badgeColor = Color(0xFF0EA5E9),
                 title = "模型与 API 配置",
-                subtitle = if (thinkingEnabled) "已开启深度思考 · 密钥加密保存在本机" else "配置接口地址、模型名称与密钥",
-                value = currentModel.ifBlank { "去配置" },
+                value = shortModelValue,
                 valueHighlight = currentModel.isNotBlank(),
                 onClick = onOpenModels,
             )
-            HorizontalDivider(color = colors.outlineSubtle)
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
             SettingsTileRow(
-                glyph = "chat",
-                iconTint = colors.skyInfo,
+                glyph = "user",
+                badgeColor = Color(0xFF4F46E5),
                 title = "主人记忆与偏好",
-                subtitle = "身份、关注课程、免打扰时段与习惯规则",
-                value = if (memoryCount > 0) "已设 $memoryCount 项" else "未填写",
-                valueHighlight = memoryCount > 0,
+                value = if (memoryCount > 0) "$memoryCount 项" else "未填写",
+                valueHighlight = false,
                 onClick = onOpenMemory,
             )
         }
 
-        // Group 2: Phone Control & Permissions
-        SettingsGroupTitle("权限与手机操控")
-        VelaCard {
-            SettingsTileRow(
-                glyph = "shield",
-                iconTint = colors.mintPulse,
-                title = "权限体检与授权管理",
-                subtitle = "无障碍、所有文件、通知监听与任务提醒",
-                value = "$readyCount/6 就绪",
-                valueHighlight = readyCount >= 5,
-                onClick = onOpenControl,
-            )
-            HorizontalDivider(color = colors.outlineSubtle)
+        // Group 2: Dual-Screen Control & Permissions
+        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
             SettingsTileRow(
                 glyph = "display",
-                iconTint = colors.mintPulse,
-                title = "主屏 / 副屏不打扰通道",
-                subtitle = "当前偏好：${ownerProfile.preferredChannel.label}",
-                value = if (secondaryStatus.available) "副屏就绪" else ownerProfile.preferredChannel.label,
+                badgeColor = Color(0xFF10B981),
+                title = "无线副屏与手机操控",
+                value = if (secondaryStatus.available) "已就绪" else ownerProfile.preferredChannel.label,
                 valueHighlight = secondaryStatus.available,
                 onClick = onOpenControl,
             )
-            HorizontalDivider(color = colors.outlineSubtle)
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
             SettingsTileRow(
-                glyph = "control",
-                iconTint = colors.warning,
-                title = "安全确认策略与黑白名单",
-                subtitle = ownerProfile.approvalMode.title,
-                value = "${ownerProfile.appRules.size} 条规则",
-                valueHighlight = false,
+                glyph = "shield",
+                badgeColor = Color(0xFFF59E0B),
+                title = "权限体检与安全边界",
+                value = "$readyCount/6",
+                valueHighlight = readyCount >= 5,
                 onClick = onOpenControl,
             )
         }
 
-        // Group 3: Autonomy & Appearance
-        SettingsGroupTitle("主动能力与外观")
-        VelaCard {
+        // Group 3: Proactive & Appearance
+        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
             SettingsTileRow(
-                glyph = "spark",
-                iconTint = colors.mintPulse,
-                title = "主动感知与定时巡检",
-                subtitle = "通知历史、学习通等白名单应用监听、截屏识别与行动账本",
-                value = if (enabledRulesCount > 0) "已启 $enabledRulesCount 条" else "未启用",
-                valueHighlight = enabledRulesCount > 0,
+                glyph = "bell",
+                badgeColor = Color(0xFF475569),
+                title = "主动监听与通知规则",
+                value = if (enabledRulesCount > 0) "$enabledRulesCount 条" else "未启用",
+                valueHighlight = false,
                 onClick = onOpenProactive,
             )
-            HorizontalDivider(color = colors.outlineSubtle)
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
             SettingsTileRow(
-                glyph = "settings",
-                iconTint = colors.brandPrimary,
+                glyph = if (colors.isDark) "moon" else "sun",
+                badgeColor = Color(0xFF7C3AED),
                 title = "外观主题",
-                subtitle = "浅色温润陶瓷 / 深色深海静夜 / 跟随系统",
                 value = appearanceLabel,
                 valueHighlight = false,
                 onClick = onOpenAppearance,
             )
         }
 
-        // Group 4: Workspace & Diagnostics
-        SettingsGroupTitle("数据与诊断")
-        VelaCard {
+        // Group 4: Files, Logs & Demo Studio
+        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
             SettingsTileRow(
                 glyph = "folder",
-                iconTint = colors.brandPrimary,
+                badgeColor = Color(0xFF0F766E),
                 title = "文件与工作区",
-                subtitle = "支持 50MB PDF / Office / 图片解析与原件编辑",
                 value = activeWorkspaceName,
                 valueHighlight = false,
                 onClick = onOpenFiles,
             )
-            HorizontalDivider(color = colors.outlineSubtle)
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
             SettingsTileRow(
                 glyph = "file",
-                iconTint = colors.textSecondary,
-                title = "运行日志与诊断导出",
-                subtitle = "本地滚动保留 14 天，不含密钥与正文",
+                badgeColor = Color(0xFF64748B),
+                title = "运行日志与诊断",
                 value = formatBytes(runLogSizeBytes),
                 valueHighlight = false,
                 onClick = onOpenLogs,
             )
             if (onOpenDemoStudio != null) {
-                HorizontalDivider(color = colors.outlineSubtle)
+                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
                 SettingsTileRow(
                     glyph = "play",
-                    iconTint = colors.mintPulse,
-                    title = "比赛 3 分钟核心闭环演示台",
-                    subtitle = "一键预置样例课件、双主动建议卡、跨应用悬浮窗与排版样板",
+                    badgeColor = Color(0xFF059669),
+                    title = "比赛演示台",
                     value = "演练",
                     valueHighlight = true,
                     onClick = onOpenDemoStudio,
@@ -281,40 +270,33 @@ fun VelaSettingsScreen(
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
     }
 }
 
 @Composable
-private fun OverviewStatPill(label: String, value: String, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = Color.White.copy(alpha = 0.11f),
-    ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
-            Text(value, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
-        }
+private fun HeroMetricColumn(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.68f),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1,
+        )
     }
-}
-
-@Composable
-private fun SettingsGroupTitle(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.labelLarge,
-        color = VelaThemeTokens.colors.textSecondary,
-        modifier = Modifier.padding(start = 4.dp),
-    )
 }
 
 @Composable
 private fun SettingsTileRow(
     glyph: String,
-    iconTint: Color,
+    badgeColor: Color,
     title: String,
-    subtitle: String,
     value: String,
     valueHighlight: Boolean,
     onClick: () -> Unit,
@@ -325,32 +307,36 @@ private fun SettingsTileRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 2.dp),
+            .padding(vertical = 10.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = iconTint.copy(alpha = if (colors.isDark) 0.18f else 0.12f),
-            modifier = Modifier.size(38.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                AgentGlyph(glyph, color = iconTint, modifier = Modifier.size(18.dp))
-            }
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        VelaIconBadge(
+            glyph = glyph,
+            badgeColor = badgeColor,
+            size = 34.dp,
+            iconSize = 17.dp,
+            cornerRadius = 9.dp,
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         Text(
             text = value,
             style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (valueHighlight) FontWeight.SemiBold else FontWeight.Normal,
             color = if (valueHighlight) colors.mintPulse else colors.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = 96.dp),
         )
-        Text("›", style = MaterialTheme.typography.titleMedium, color = colors.textSecondary)
+        Text("›", style = MaterialTheme.typography.titleMedium, color = colors.textSecondary.copy(alpha = 0.7f))
     }
 }
 

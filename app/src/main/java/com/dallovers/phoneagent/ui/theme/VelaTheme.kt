@@ -47,56 +47,64 @@ data class VelaExtendedColors(
     val onUserBubble: Color,
 )
 
+/**
+ * Light Mode — 「极净瓷白」 (Pure Porcelain White)
+ * Strictly solid surfaces, crisp tonal hierarchy, deep ink teal + living emerald.
+ */
 val VelaLightExtendedColors = VelaExtendedColors(
     isDark = false,
-    bgCanvas = Color(0xFFF6F3EC),
-    surfaceCard = Color(0xFFFFFDF9),
-    surfaceElevated = Color(0xFFEFEAE0),
-    brandPrimary = Color(0xFF0E4A66),
-    onBrandPrimary = Color(0xFFFFFDF9),
-    mintPulse = Color(0xFF0E9F72),
+    bgCanvas = Color(0xFFF6F6F3),
+    surfaceCard = Color(0xFFFFFFFF),
+    surfaceElevated = Color(0xFFEEEEEC),
+    brandPrimary = Color(0xFF0F3D4C),
+    onBrandPrimary = Color(0xFFFFFFFF),
+    mintPulse = Color(0xFF10B981),
     onMintPulse = Color(0xFFFFFFFF),
-    mintContainer = Color(0xFFDFF6EC),
-    onMintContainer = Color(0xFF095C42),
-    skyInfo = Color(0xFF2B6CB0),
-    skyContainer = Color(0xFFE3EFFC),
-    textPrimary = Color(0xFF16222E),
-    textSecondary = Color(0xFF566573),
-    outlineSubtle = Color(0xFFE2DCD0),
-    danger = Color(0xFFC63B48),
-    dangerContainer = Color(0xFFFCE6E8),
-    warning = Color(0xFFC97A10),
-    warningContainer = Color(0xFFFFF2DD),
-    heroStart = Color(0xFF0E4A66),
-    heroEnd = Color(0xFF093449),
-    userBubble = Color(0xFF0E4A66),
-    onUserBubble = Color(0xFFFFFDF9),
+    mintContainer = Color(0xFFE6F7F0),
+    onMintContainer = Color(0xFF065F46),
+    skyInfo = Color(0xFF2563EB),
+    skyContainer = Color(0xFFEBF2FE),
+    textPrimary = Color(0xFF111827),
+    textSecondary = Color(0xFF6B7280),
+    outlineSubtle = Color(0xFFE8E8E4),
+    danger = Color(0xFFDC2626),
+    dangerContainer = Color(0xFFFEF2F2),
+    warning = Color(0xFFD97706),
+    warningContainer = Color(0xFFFFF7ED),
+    heroStart = Color(0xFF0F3D4C),
+    heroEnd = Color(0xFF0B2F3B),
+    userBubble = Color(0xFF0F3D4C),
+    onUserBubble = Color(0xFFFFFFFF),
 )
 
+/**
+ * Dark Mode — 「黑曜深墨」 (Matte Obsidian Ink)
+ * Strictly solid matte obsidian canvas + solid slate cards + crisp 1dp dark hairlines.
+ */
 val VelaDarkExtendedColors = VelaExtendedColors(
     isDark = true,
-    bgCanvas = Color(0xFF0B1622),
-    surfaceCard = Color(0xFF122233),
-    surfaceElevated = Color(0xFF1A2F44),
-    brandPrimary = Color(0xFF7CC4FA),
-    onBrandPrimary = Color(0xFF082032),
-    mintPulse = Color(0xFF2EE5A5),
-    onMintPulse = Color(0xFF05291D),
-    mintContainer = Color(0xFF103A33),
-    onMintContainer = Color(0xFF8BF5CC),
-    skyInfo = Color(0xFF6EA8FE),
-    skyContainer = Color(0xFF153152),
-    textPrimary = Color(0xFFEEF3F8),
-    textSecondary = Color(0xFF94A8BC),
-    outlineSubtle = Color(0xFF233A52),
-    danger = Color(0xFFFF7A85),
-    dangerContainer = Color(0xFF3E1C24),
-    warning = Color(0xFFF6B84C),
-    warningContainer = Color(0xFF3B2C12),
-    heroStart = Color(0xFF132E45),
-    heroEnd = Color(0xFF0D2031),
-    userBubble = Color(0xFF193C59),
-    onUserBubble = Color(0xFFEEF5FC),
+    bgCanvas = Color(0xFF0D1117),
+    surfaceCard = Color(0xFF161B22),
+    surfaceElevated = Color(0xFF21262D),
+    brandPrimary = Color(0xFF4FD1C5),
+    onBrandPrimary = Color(0xFF06242E),
+    mintPulse = Color(0xFF10B981),
+    onMintPulse = Color(0xFF04261B),
+    mintContainer = Color(0xFF0F2E28),
+    onMintContainer = Color(0xFF6EE7B7),
+    skyInfo = Color(0xFF60A5FA),
+    skyContainer = Color(0xFF172554),
+    textPrimary = Color(0xFFF0F6FC),
+    textSecondary = Color(0xFF8B949E),
+    outlineSubtle = Color(0xFF262C36),
+    danger = Color(0xFFF87171),
+    dangerContainer = Color(0xFF3B181E),
+    warning = Color(0xFFFBBF24),
+    warningContainer = Color(0xFF38280E),
+    heroStart = Color(0xFF132D38),
+    heroEnd = Color(0xFF0E222C),
+    userBubble = Color(0xFF164354),
+    onUserBubble = Color(0xFFF0F6FC),
 )
 
 val LocalVelaColors = staticCompositionLocalOf { VelaLightExtendedColors }
@@ -148,9 +156,9 @@ val VelaDarkColorScheme = darkColorScheme(
 )
 
 val VelaTypography = Typography(
-    headlineMedium = TextStyle(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold),
-    headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
-    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
+    headlineMedium = TextStyle(fontSize = 26.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp),
+    headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 29.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
+    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
     titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
     titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
     bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal),
@@ -163,7 +171,7 @@ val VelaTypography = Typography(
 
 val VelaShapes = Shapes(
     small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(18.dp),
     large = RoundedCornerShape(24.dp),
 )
 
