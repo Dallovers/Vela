@@ -33,16 +33,22 @@ object ProactiveStream {
     fun effectiveCategory(
         message: ProactiveChatMessage,
         proposalsById: Map<String, ProactiveProposal>,
-    ): ProactiveCategory = ProactiveCategoryClassifier.effectiveCategory(message, proposalsById[message.proposalId])
+        quietHours: String = "",
+    ): ProactiveCategory = ProactiveCategoryClassifier.effectiveCategory(
+        message,
+        proposalsById[message.proposalId],
+        quietHours = ProactiveCategoryClassifier.inQuietHours(message.timestamp, quietHours),
+    )
 
     /** Messages visible under [category], newest last (merged bubbles jump to the newest update). */
     fun visibleMessages(
         messages: List<ProactiveChatMessage>,
         category: ProactiveCategory,
         proposalsById: Map<String, ProactiveProposal>,
+        quietHours: String = "",
     ): List<ProactiveChatMessage> = messages
         .filter { message ->
-            val actual = effectiveCategory(message, proposalsById)
+            val actual = effectiveCategory(message, proposalsById, quietHours)
             when (category) {
                 ProactiveCategory.ALL -> actual != ProactiveCategory.ARCHIVED
                 ProactiveCategory.ARCHIVED -> actual == ProactiveCategory.ARCHIVED
@@ -93,6 +99,7 @@ object ProactiveStream {
     fun unreadCounts(
         messages: List<ProactiveChatMessage>,
         proposals: List<ProactiveProposal>,
+        quietHours: String = "",
     ): Map<ProactiveCategory, Int> {
         val pending = proposals
             .filter { it.status == ProposalStatus.PENDING && it.level != AutonomyLevel.L1_SILENT }
@@ -102,7 +109,7 @@ object ProactiveStream {
         val counts = HashMap<ProactiveCategory, Int>()
         messages.forEach { message ->
             if (message.role != "assistant" || message.proposalId !in pending) return@forEach
-            val category = effectiveCategory(message, byId)
+            val category = effectiveCategory(message, byId, quietHours)
             if (category == ProactiveCategory.ALL || category == ProactiveCategory.ARCHIVED) return@forEach
             counts[category] = (counts[category] ?: 0) + 1
         }

@@ -51,6 +51,8 @@ class ProactiveSignalHub(
     private val dedupWindowMs: Long = ProactiveSignalPolicy.DEFAULT_DEDUP_WINDOW_MS,
     private val cooldownMs: Long = ProactiveSignalPolicy.DEFAULT_COOLDOWN_MS,
     engine: SignalProposalEngine = DefaultSignalProposalEngine,
+    /** Owner-configured quiet hours check: during quiet hours new items land in ARCHIVED. */
+    private val quietCheck: (Long) -> Boolean = { false },
 ) {
     /** Hot-swappable by Member C's decision engine. */
     @Volatile
@@ -117,7 +119,12 @@ class ProactiveSignalHub(
         )
         val rule = rules.first()
         val proposal = engine.propose(signal, rule)?.let { raw ->
-            if (raw.category == ProactiveCategory.ALL) raw.copy(category = ProactiveCategoryClassifier.classify(raw)) else raw
+            when {
+                quietCheck(now) -> raw.copy(category = ProactiveCategory.ARCHIVED)
+                raw.category == ProactiveCategory.ALL ->
+                    raw.copy(category = ProactiveCategoryClassifier.classify(raw))
+                else -> raw
+            }
         }
         ledger.remember(key, scope, now)
         store.recordSignal(signal, proposal)

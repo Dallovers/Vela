@@ -27,10 +27,15 @@ internal class ProactiveChatResponder(
         userMessage: String,
         onDelta: (String) -> Unit,
         onStep: (ProactiveToolStep) -> Unit,
-    ): String {
+    ): ProactiveChatReply {
         val settings = runCatching { controller.loadSettings() }.getOrNull()
-        val configured = settings != null && settings.endpoint.isNotBlank() && settings.model.isNotBlank()
-        if (configured && settings != null) {
+        val notConfigured = when {
+            settings == null -> "读取模型配置失败"
+            settings.endpoint.isBlank() -> "还没填写模型接口地址"
+            settings.model.isBlank() -> "还没选择模型"
+            else -> ""
+        }
+        if (settings != null && notConfigured.isEmpty()) {
             val attempt = runCatching {
                 withContext(Dispatchers.IO) {
                     val messages = ProactiveNarration.chatMessages(
@@ -58,16 +63,24 @@ internal class ProactiveChatResponder(
                 }
             }
             attempt.onSuccess { answer ->
-                if (answer.isNotBlank()) return answer
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
+                if (answer.isNotBlank()) return ProactiveChatReply(answer.trim())
             }
+            val failure = attempt.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            val reason = failure?.message?.takeIf { it.isNotBlank() }
+                ?: if (attempt.isSuccess) "模型返回了空回复" else "连不上模型"
+            return ProactiveChatReply(
+                text = localReply(userMessage),
+                fallbackReason = reason.take(120),
+            )
         }
-        return ProactiveNarration.localChatReply(
-            userMessage = userMessage,
-            recentNotifications = notificationHistory?.records?.value.orEmpty(),
-            recentProposals = store.state.value.proposals,
-            now = now(),
-        )
+        return ProactiveChatReply(text = localReply(userMessage), fallbackReason = notConfigured)
     }
+
+    private fun localReply(userMessage: String): String = ProactiveNarration.localChatReply(
+        userMessage = userMessage,
+        recentNotifications = notificationHistory?.records?.value.orEmpty(),
+        recentProposals = store.state.value.proposals,
+        now = now(),
+    )
 }

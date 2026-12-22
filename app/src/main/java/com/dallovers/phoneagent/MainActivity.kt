@@ -534,6 +534,8 @@ private fun AgentScreen(
                                     onQuestion = onQuestion,
                                 )
                             },
+                            quietHours = ownerProfile.quietHours,
+                            onStopPhoneTask = { controller.stop("已停止手机操作") },
                         )
 
                         VelaRoute.CONTROL -> PhoneControlScreen(

@@ -65,6 +65,22 @@ class ProactiveSignalHubTest {
     }
 
     @Test
+    fun quietHoursWindowArchivesNewProposal() {
+        val store = enabledNotificationStore()
+        val hub = ProactiveSignalHub(store, SignalDedupLedger(null), quietCheck = { true })
+        val outcome = hub.submit(
+            SignalSource.NOTIFICATION,
+            "com.chaoxing.mobile",
+            "作业提醒",
+            "《数据结构》实验报告 12月25日 23:59 截止",
+            now = t0,
+        )
+        val accepted = outcome as SignalOutcome.Accepted
+        assertEquals(ProactiveCategory.ARCHIVED, accepted.proposal!!.category)
+        assertEquals(ProactiveCategory.ARCHIVED, store.state.value.proposals.single().category)
+    }
+
+    @Test
     fun nonWhitelistedAppAndSelfNotificationsAreRejected() {
         val store = enabledNotificationStore()
         val hub = ProactiveSignalHub(store, SignalDedupLedger(null))

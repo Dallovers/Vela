@@ -41,10 +41,14 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.PendingFileWrite
 import com.dallovers.phoneagent.ProactiveChatDelegate
+import com.dallovers.phoneagent.ProactiveChatReply
 import com.dallovers.phoneagent.ProactivePhoneOutcome
 import com.dallovers.phoneagent.ProactivePhoneRunner
 import com.dallovers.phoneagent.ProactiveToolStep
@@ -97,6 +101,10 @@ fun ProactiveHubScreen(
     pendingFileWrite: PendingFileWrite? = null,
     onResolveFileWrite: (String, Boolean) -> Unit = { _, _ -> },
     phoneRunner: ProactivePhoneRunner? = null,
+    /** Owner's editable quiet-hours window (e.g. "23:00 - 07:30"); items in it are archived, not pushed. */
+    quietHours: String = "",
+    /** Stops an in-progress in-place phone task (wired to `controller.stop`). */
+    onStopPhoneTask: (() -> Unit)? = null,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val emptyRecords = remember { MutableStateFlow(emptyList<NotificationRecord>()) }
@@ -107,6 +115,7 @@ fun ProactiveHubScreen(
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val permissions = rememberProactivePermissionState()
 
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -136,21 +145,27 @@ fun ProactiveHubScreen(
     var executionTitle by remember { mutableStateOf("") }
     var executionSteps by remember { mutableStateOf(emptyList<String>()) }
     var executionJob by remember { mutableStateOf<Job?>(null) }
+    var executionStopping by remember { mutableStateOf(false) }
+    var guideDismissed by rememberSaveable { mutableStateOf(false) }
+    var retryPrompts by remember { mutableStateOf(mapOf<String, String>()) }
 
+    val quietNow = remember(now, quietHours) {
+        ProactiveCategoryClassifier.inQuietHours(now, quietHours)
+    }
     val activeCategory = ProactiveCategory.fromWire(selectedCategoryWire) ?: ProactiveCategory.ALL
     val enabledRules = snapshot.rules.count { it.enabled }
     val proposalsById = remember(snapshot.proposals) { snapshot.proposals.associateBy { it.id } }
-    val unread = remember(snapshot.chatMessages, snapshot.proposals) {
-        ProactiveStream.unreadCounts(snapshot.chatMessages, snapshot.proposals)
+    val unread = remember(snapshot.chatMessages, snapshot.proposals, quietHours) {
+        ProactiveStream.unreadCounts(snapshot.chatMessages, snapshot.proposals, quietHours)
     }
     val searchHit = remember(showSearch, searchQuery, snapshot.chatMessages, snapshot.proposals, records) {
         if (showSearch && searchQuery.isNotBlank()) {
             ProactiveStream.search(searchQuery, snapshot.chatMessages, snapshot.proposals, records)
         } else null
     }
-    val streamMessages = remember(snapshot.chatMessages, snapshot.proposals, activeCategory, searchHit) {
+    val streamMessages = remember(snapshot.chatMessages, snapshot.proposals, activeCategory, searchHit, quietHours) {
         if (searchHit != null) searchHit.messages
-        else ProactiveStream.visibleMessages(snapshot.chatMessages, activeCategory, proposalsById)
+        else ProactiveStream.visibleMessages(snapshot.chatMessages, activeCategory, proposalsById, quietHours)
     }
     val streamItems = remember(streamMessages, now) { ProactiveStream.withDateCapsules(streamMessages, now) }
     val archivableCount = remember(snapshot.chatMessages, snapshot.proposals) {
@@ -235,6 +250,7 @@ fun ProactiveHubScreen(
             } else {
                 val context = formatPhoneContext(snapshot.chatMessages)
                 executing = true
+                executionStopping = false
                 executionTitle = cleanGoal.take(48)
                 executionSteps = emptyList()
                 executionJob = scope.launch {
@@ -257,24 +273,115 @@ fun ProactiveHubScreen(
                             },
                         )
                     } catch (cancelled: CancellationException) {
-                        throw cancelled
+                        if (!executionStopping) throw cancelled
+                        null
                     } catch (error: Throwable) {
                         thrown = error
                         null
                     }
+                    val stopped = executionStopping
                     executing = false
+                    executionStopping = false
                     executionTitle = ""
                     executionSteps = emptyList()
                     executionJob = null
-                    val message = when (outcome) {
-                        null -> "没办成：${thrown?.message?.take(120) ?: "操作被打断"}。"
-                        is ProactivePhoneOutcome.Done -> {
+                    val message = when {
+                        stopped -> "⏹ 已经停止操作，后面的步骤没有再执行。要继续的话再告诉我一次就行。"
+                        outcome == null -> "没办成：${thrown?.message?.take(120) ?: "操作被打断"}。"
+                        outcome is ProactivePhoneOutcome.Done -> {
                             val detail = outcome.summary.trim().take(200)
                             "✅ 已经帮你操作好了" + if (detail.isNotBlank()) "：$detail" else "。"
                         }
-                        is ProactivePhoneOutcome.Failed -> "没办成：${outcome.message.take(160)}"
+                        else -> "没办成：${(outcome as ProactivePhoneOutcome.Failed).message.take(160)}"
                     }
                     appendVela(message, "手机操作")
+                }
+            }
+        }
+    }
+
+    val stopPhoneTask: () -> Unit = {
+        if (executing && !executionStopping) {
+            executionStopping = true
+            val stopper = onStopPhoneTask
+            if (stopper != null) {
+                runCatching { stopper() }
+            } else {
+                executionJob?.cancel()
+            }
+        }
+    }
+
+    // Runs one model chat turn (optionally retrying a degraded bubble) and records the reply.
+    val startChatReply: (String, String?) -> Unit = { rawText, retryOf ->
+        val clean = rawText.trim()
+        if (clean.isNotEmpty() && !replying && !executing) {
+            val rawHistory = snapshot.chatMessages
+            val trimmedHistory = if (rawHistory.lastOrNull()?.let { it.role == "user" && it.text == clean } == true) {
+                rawHistory.dropLast(1)
+            } else {
+                rawHistory
+            }
+            val historySnapshot = if (retryOf != null) {
+                val withoutDegraded = if (trimmedHistory.lastOrNull()?.id == retryOf) trimmedHistory.dropLast(1) else trimmedHistory
+                if (withoutDegraded.lastOrNull()?.let { it.role == "user" && it.text == clean } == true) {
+                    withoutDegraded.dropLast(1)
+                } else {
+                    withoutDegraded
+                }
+            } else {
+                trimmedHistory
+            }
+            replying = true
+            streamingText = ""
+            replySteps = emptyList()
+            val turn = ++replyTurn
+            val delegate = chatDelegate
+            replyJob = scope.launch {
+                var accumulated = ""
+                val result = runCatching {
+                    delegate?.reply(
+                        history = historySnapshot,
+                        userMessage = clean,
+                        onDelta = { text ->
+                            accumulated = text
+                            scope.launch { if (replyTurn == turn) streamingText = text }
+                        },
+                        onStep = { step ->
+                            scope.launch { if (replyTurn == turn) replySteps = (replySteps + step).takeLast(6) }
+                        },
+                    ) ?: ProactiveChatReply(ProactiveNarration.localChatReply(clean, records, snapshot.proposals))
+                }
+                val failure = result.exceptionOrNull()
+                val cancelled = failure is CancellationException
+                val reply = result.getOrNull()
+                val baseAnswer = reply?.text?.trim().orEmpty().ifBlank { accumulated.trim() }
+                val failed = !cancelled && (failure != null || reply?.degraded == true)
+                val failureReason = reply?.fallbackReason?.takeIf { it.isNotBlank() }
+                    ?: failure?.message?.takeIf { it.isNotBlank() }
+                    ?: if (failed) "未知原因" else ""
+                if (!cancelled || baseAnswer.isNotBlank()) {
+                    val fallbackText = ProactiveNarration.localChatReply(clean, records, snapshot.proposals)
+                    val finalAnswer = baseAnswer.ifBlank { fallbackText }
+                    val text = when {
+                        cancelled -> "$finalAnswer\n\n（已停止生成）"
+                        failed -> "$finalAnswer\n\n（没连上模型：${failureReason.take(80)}，先用本地回复）"
+                        baseAnswer.isNotBlank() -> baseAnswer
+                        else -> fallbackText
+                    }
+                    store.appendChatMessage(ProactiveChatMessage(role = "assistant", text = text))
+                    if (failed) {
+                        val id = store.state.value.chatMessages.lastOrNull()?.id
+                        if (id != null) retryPrompts = retryPrompts + (id to clean)
+                    } else if (retryOf != null) {
+                        retryPrompts = retryPrompts - retryOf
+                    }
+                }
+                if (replyTurn == turn) {
+                    replying = false
+                    streamingText = ""
+                    replySteps = emptyList()
+                    replyJob = null
                 }
             }
         }
@@ -283,7 +390,6 @@ fun ProactiveHubScreen(
     val sendUserReply: (String) -> Unit = { rawText ->
         val clean = rawText.trim()
         if (clean.isNotEmpty() && !replying && !executing) {
-            val historySnapshot = snapshot.chatMessages
             store.appendChatMessage(ProactiveChatMessage(role = "user", text = clean))
             draft = ""
             focus.clearFocus()
@@ -313,52 +419,7 @@ fun ProactiveHubScreen(
                     }
                     appendVela(answer, "系统日历")
                 }
-                else -> {
-                    replying = true
-                    streamingText = ""
-                    replySteps = emptyList()
-                    val turn = ++replyTurn
-                    val delegate = chatDelegate
-                    replyJob = scope.launch {
-                        var accumulated = ""
-                        val result = runCatching {
-                            delegate?.reply(
-                                history = historySnapshot,
-                                userMessage = clean,
-                                onDelta = { text ->
-                                    accumulated = text
-                                    scope.launch { if (replyTurn == turn) streamingText = text }
-                                },
-                                onStep = { step ->
-                                    scope.launch { if (replyTurn == turn) replySteps = (replySteps + step).takeLast(6) }
-                                },
-                            ) ?: ProactiveNarration.localChatReply(clean, records, snapshot.proposals)
-                        }
-                        val cancelled = result.exceptionOrNull() is CancellationException
-                        val answer = result.getOrNull()?.trim().orEmpty().ifBlank { accumulated.trim() }
-                        when {
-                            answer.isNotBlank() -> store.appendChatMessage(
-                                ProactiveChatMessage(
-                                    role = "assistant",
-                                    text = if (cancelled) "$answer\n\n（已停止生成）" else answer,
-                                ),
-                            )
-                            cancelled -> Unit
-                            else -> store.appendChatMessage(
-                                ProactiveChatMessage(
-                                    role = "assistant",
-                                    text = ProactiveNarration.localChatReply(clean, records, snapshot.proposals),
-                                ),
-                            )
-                        }
-                        if (replyTurn == turn) {
-                            replying = false
-                            streamingText = ""
-                            replySteps = emptyList()
-                            replyJob = null
-                        }
-                    }
-                }
+                else -> startChatReply(clean, null)
             }
         }
     }
@@ -390,9 +451,19 @@ fun ProactiveHubScreen(
     val greetingRow = if (streamItems.isEmpty() && searchHit == null) 1 else 0
     val totalRows = streamItems.size + historyRows + searchEmptyRow + greetingRow +
         (if (executing) 1 else 0) + (if (replying) 1 else 0)
-    LaunchedEffect(totalRows) {
-        if (totalRows > 0) runCatching { listState.animateScrollToItem(totalRows - 1) }
+    // Only auto-follow when the owner is already near the newest row; scrolling up through
+    // history is never yanked away by a new message or tool progress update.
+    val nearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            total == 0 || (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= total - 2
+        }
     }
+    LaunchedEffect(totalRows) {
+        if (totalRows > 0 && nearBottom) runCatching { listState.animateScrollToItem(totalRows - 1) }
+    }
+    val showPermissionGuide = !guideDismissed && (!permissions.listenerReady || !permissions.postNotifyReady)
 
     Column(modifier = modifier.fillMaxSize()) {
         // Compact calm status bar + right-side search / tidy entries
@@ -409,6 +480,7 @@ fun ProactiveHubScreen(
                     append(if (enabledRules > 0) "主动留意中" else "未开启监听规则")
                     if (records.isNotEmpty()) append(" · 已记 ${records.size} 条通知")
                     if (secondaryStatus.available) append(" · 副屏就绪")
+                    if (quietNow) append(" · 免打扰中（只归档不弹通知）")
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.textSecondary,
@@ -470,15 +542,42 @@ fun ProactiveHubScreen(
             )
         }
 
-        // Chat stream (oldest -> newest)
-        LazyColumn(
+        if (showPermissionGuide) {
+            PermissionGuideCard(
+                listenerReady = permissions.listenerReady,
+                postNotifyReady = permissions.postNotifyReady,
+                onOpenListenerSettings = {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                        .onFailure {
+                            Toast.makeText(context, "无法自动打开，请在系统设置中搜索“通知使用权”", Toast.LENGTH_SHORT).show()
+                        }
+                },
+                onRequestNotify = {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        requestRuntimePermissions(
+                            context,
+                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                            REQUEST_NOTIFY_PERMISSION,
+                        )
+                    }
+                },
+                onOpenRules = { showRules = true },
+                onDismiss = { guideDismissed = true },
+            )
+        }
+
+        // Chat stream (oldest -> newest), with a "back to bottom" pill when reading older history
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            state = listState,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = listState,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             if (streamItems.isEmpty() && searchHit == null) {
                 item(key = "greeting") {
                     VelaChatGreeting(
@@ -510,6 +609,7 @@ fun ProactiveHubScreen(
                                 }
                                 quickChipsFor(linked, hasDeadline)
                             } else emptyList()
+                            val retryPrompt = retryPrompts[message.id]
                             VelaProactiveBubble(
                                 message = message,
                                 linked = linked,
@@ -530,6 +630,9 @@ fun ProactiveHubScreen(
                                         { onOpenChat(proposal, proposal.recommendedPrompt.ifBlank { proposal.title }) }
                                     } else null
                                 },
+                                onRetry = retryPrompt?.let { prompt ->
+                                    { startChatReply(prompt, message.id) }
+                                },
                             )
                         }
                     }
@@ -537,7 +640,12 @@ fun ProactiveHubScreen(
             }
             if (executing) {
                 item(key = "executing") {
-                    ExecutionProgressCard(title = executionTitle, steps = executionSteps)
+                    ExecutionProgressCard(
+                        title = executionTitle,
+                        steps = executionSteps,
+                        stopping = executionStopping,
+                        onStop = stopPhoneTask,
+                    )
                 }
             }
             if (replying) {
@@ -552,6 +660,28 @@ fun ProactiveHubScreen(
                 }
                 if (searchHit.messages.isEmpty() && searchHit.records.isEmpty()) {
                     item(key = "search-empty") { SearchEmptyHint(searchQuery) }
+                }
+            }
+            }
+            if (!nearBottom && totalRows > 0) {
+                Surface(
+                    onClick = {
+                        scope.launch { runCatching { listState.animateScrollToItem((totalRows - 1).coerceAtLeast(0)) } }
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.mintPulse,
+                    border = BorderStroke(1.dp, colors.onMintPulse.copy(alpha = 0.15f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 12.dp),
+                ) {
+                    Text(
+                        text = "回到底部 ↓",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onMintPulse,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
                 }
             }
         }
@@ -677,6 +807,7 @@ fun ProactiveHubScreen(
             store = store,
             onTestNotification = onTestNotification,
             onDismiss = { showRules = false },
+            quietHours = quietHours,
         )
     }
     if (showHistory && history != null) {
@@ -1052,6 +1183,7 @@ private fun VelaProactiveBubble(
     onChip: (QuickChip) -> Unit,
     onDismiss: () -> Unit,
     onOpenChat: (() -> Unit)?,
+    onRetry: (() -> Unit)? = null,
 ) {
     val colors = VelaThemeTokens.colors
     val zonedNow = remember(now) {
@@ -1163,7 +1295,7 @@ private fun VelaProactiveBubble(
             }
         }
 
-        if (isPending && (chips.isNotEmpty() || linked != null)) {
+        if ((isPending && (chips.isNotEmpty() || linked != null)) || onRetry != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1171,6 +1303,9 @@ private fun VelaProactiveBubble(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onRetry != null) {
+                    QuickReplyChip(label = "重试", emphasized = true, onClick = onRetry)
+                }
                 chips.forEach { chip ->
                     QuickReplyChip(
                         label = chip.label,
@@ -1178,19 +1313,21 @@ private fun VelaProactiveBubble(
                         onClick = { onChip(chip) },
                     )
                 }
-                if (onOpenChat != null) {
+                if (isPending) {
+                    if (onOpenChat != null) {
+                        TextButton(
+                            onClick = onOpenChat,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text("转到对话", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                        }
+                    }
                     TextButton(
-                        onClick = onOpenChat,
+                        onClick = onDismiss,
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                     ) {
-                        Text("转到对话", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                        Text("不用管", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
                     }
-                }
-                TextButton(
-                    onClick = onDismiss,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text("不用管", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
                 }
             }
         }
@@ -1531,7 +1668,12 @@ private fun TypingOrProgressCard(streamingText: String, steps: List<ProactiveToo
 
 /** Progress card for an in-place phone task (`controller.executeProactivePhoneTask`). */
 @Composable
-private fun ExecutionProgressCard(title: String, steps: List<String>) {
+private fun ExecutionProgressCard(
+    title: String,
+    steps: List<String>,
+    stopping: Boolean,
+    onStop: () -> Unit,
+) {
     val colors = VelaThemeTokens.colors
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1543,6 +1685,7 @@ private fun ExecutionProgressCard(title: String, steps: List<String>) {
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1552,12 +1695,28 @@ private fun ExecutionProgressCard(title: String, steps: List<String>) {
                     color = colors.mintPulse,
                 )
                 Text(
-                    text = "Vela 正在操作手机：${title.take(40)}",
+                    text = if (stopping) "正在停止手机操作…" else "Vela 正在操作手机：${title.take(40)}",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                Surface(
+                    onClick = onStop,
+                    enabled = !stopping,
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.dangerContainer,
+                    border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.35f)),
+                ) {
+                    Text(
+                        text = if (stopping) "停止中" else "停止",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.danger,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
             }
             steps.forEach { line ->
                 Text(
@@ -1781,12 +1940,116 @@ private fun HistoryRow(record: NotificationRecord) {
     }
 }
 
+private data class ProactivePermissionState(
+    val listenerReady: Boolean,
+    val postNotifyReady: Boolean,
+    val mediaReady: Boolean,
+    val calendarReady: Boolean,
+)
+
+private fun readProactivePermissionState(context: Context): ProactivePermissionState =
+    ProactivePermissionState(
+        listenerReady = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+            .orEmpty().contains(context.packageName),
+        postNotifyReady = ProactiveNotifications.hasPostPermission(context),
+        mediaReady = ScreenshotWatcher.hasPermission(context),
+        calendarReady = CalendarTool.hasPermission(context),
+    )
+
+/** Permission snapshot refreshed every ON_RESUME so returning from system settings updates the UI. */
+@Composable
+private fun rememberProactivePermissionState(): ProactivePermissionState {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var state by remember { mutableStateOf(readProactivePermissionState(context)) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) state = readProactivePermissionState(context)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    return state
+}
+
+/** First-run guidance card: guide the owner to grant notification listener / post permission. */
+@Composable
+private fun PermissionGuideCard(
+    listenerReady: Boolean,
+    postNotifyReady: Boolean,
+    onOpenListenerSettings: () -> Unit,
+    onRequestNotify: () -> Unit,
+    onOpenRules: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = VelaThemeTokens.colors
+    val needsListener = !listenerReady
+    val title = if (needsListener) "开启通知使用权，我才能开始留意" else "允许通知，我才能主动弹提醒"
+    val body = if (needsListener) {
+        "现在我还看不到微信、QQ、学习通的通知。开启后我会安静地记下通知历史，只在发现作业、截止或要紧消息时在这里告诉你。"
+    } else {
+        "别忘了允许 Vela 发送系统通知；这样你不在页面里时，我也能把重要提醒第一时间推给你。"
+    }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.mintContainer,
+        border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onMintContainer,
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                color = colors.onMintContainer.copy(alpha = 0.82f),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Surface(
+                    onClick = if (needsListener) onOpenListenerSettings else onRequestNotify,
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.mintPulse,
+                ) {
+                    Text(
+                        text = if (needsListener) "去开启" else "允许通知",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onMintPulse,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
+                TextButton(onClick = onOpenRules, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                    Text("全部权限", style = MaterialTheme.typography.labelMedium, color = colors.onMintContainer)
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                    Text("稍后", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProactiveRulesSheet(
     store: ProactiveStore,
     onTestNotification: (() -> String)? = null,
     onDismiss: () -> Unit,
+    quietHours: String = "",
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
@@ -1798,13 +2061,11 @@ private fun ProactiveRulesSheet(
     var addingApp by remember { mutableStateOf(false) }
     var newPkg by remember { mutableStateOf("") }
     var newAppName by remember { mutableStateOf("") }
-    val listenerReady = remember {
-        Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
-            .orEmpty().contains(context.packageName)
-    }
-    val postNotifyReady = remember { ProactiveNotifications.hasPostPermission(context) }
-    val mediaReady = remember { ScreenshotWatcher.hasPermission(context) }
-    val calendarReady = remember { CalendarTool.hasPermission(context) }
+    val permissions = rememberProactivePermissionState()
+    val listenerReady = permissions.listenerReady
+    val postNotifyReady = permissions.postNotifyReady
+    val mediaReady = permissions.mediaReady
+    val calendarReady = permissions.calendarReady
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
         Column(
@@ -1827,6 +2088,13 @@ private fun ProactiveRulesSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
+            if (quietHours.isNotBlank()) {
+                Text(
+                    text = "免打扰时段：${quietHours.trim()}（这个时段来的提醒只收进「已归档」，不弹系统通知；可在「记忆与边界」修改）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+            }
             VelaCard(containerColor = colors.bgCanvas) {
                 Text(
                     text = "监听与授权状态",
