@@ -1,0 +1,161 @@
+package com.dallovers.phoneagent.ui.proactive
+
+import com.dallovers.phoneagent.proactive.AutonomyLevel
+import com.dallovers.phoneagent.proactive.NotificationRecord
+import com.dallovers.phoneagent.proactive.ProactiveCategory
+import com.dallovers.phoneagent.proactive.ProactiveCategoryClassifier
+import com.dallovers.phoneagent.proactive.ProactiveChatMessage
+import com.dallovers.phoneagent.proactive.ProactiveProposal
+import com.dallovers.phoneagent.proactive.ProposalStatus
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Locale
+
+/** One row of the Proactive Chat stream: a centered date capsule or a message bubble. */
+sealed interface ProactiveStreamItem {
+    val key: String
+
+    data class DateCapsule(val label: String, override val key: String) : ProactiveStreamItem
+    data class Bubble(val message: ProactiveChatMessage, override val key: String) : ProactiveStreamItem
+}
+
+data class ProactiveSearchHit(
+    val messages: List<ProactiveChatMessage>,
+    val records: List<NotificationRecord>,
+)
+
+/**
+ * Pure stream logic for the Proactive Chat page: category filtering, day grouping,
+ * unread badges and the keyword search over proactive messages + notification history.
+ */
+object ProactiveStream {
+    fun effectiveCategory(
+        message: ProactiveChatMessage,
+        proposalsById: Map<String, ProactiveProposal>,
+    ): ProactiveCategory = ProactiveCategoryClassifier.effectiveCategory(message, proposalsById[message.proposalId])
+
+    /** Messages visible under [category], newest last (merged bubbles jump to the newest update). */
+    fun visibleMessages(
+        messages: List<ProactiveChatMessage>,
+        category: ProactiveCategory,
+        proposalsById: Map<String, ProactiveProposal>,
+    ): List<ProactiveChatMessage> = messages
+        .filter { message ->
+            val actual = effectiveCategory(message, proposalsById)
+            when (category) {
+                ProactiveCategory.ALL -> actual != ProactiveCategory.ARCHIVED
+                ProactiveCategory.ARCHIVED -> actual == ProactiveCategory.ARCHIVED
+                else -> actual == category
+            }
+        }
+        .sortedBy { it.timestamp }
+
+    /** "今天" / "昨天" / "12月19日" / "2025年12月19日". */
+    fun dayLabel(
+        timestamp: Long,
+        now: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        val day = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        return when {
+            day == today -> "今天"
+            day == today.minusDays(1) -> "昨天"
+            day.year == today.year -> "${day.monthValue}月${day.dayOfMonth}日"
+            else -> "${day.year}年${day.monthValue}月${day.dayOfMonth}日"
+        }
+    }
+
+    /** Inserts one centered date capsule whenever the local calendar day changes. */
+    fun withDateCapsules(
+        messages: List<ProactiveChatMessage>,
+        now: Long = System.currentTimeMillis(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): List<ProactiveStreamItem> {
+        val items = ArrayList<ProactiveStreamItem>(messages.size + 4)
+        var lastDay: LocalDate? = null
+        messages.forEachIndexed { index, message ->
+            val day = Instant.ofEpochMilli(message.timestamp).atZone(zone).toLocalDate()
+            if (day != lastDay) {
+                items += ProactiveStreamItem.DateCapsule(dayLabel(message.timestamp, now, zone), "date-$day-$index")
+                lastDay = day
+            }
+            items += ProactiveStreamItem.Bubble(message, "msg-${message.id}")
+        }
+        return items
+    }
+
+    /**
+     * Unread badge per tab: still-pending proactive reminders grouped by their effective
+     * category (so badges shrink as soon as the owner replies, archives or dismisses).
+     */
+    fun unreadCounts(
+        messages: List<ProactiveChatMessage>,
+        proposals: List<ProactiveProposal>,
+    ): Map<ProactiveCategory, Int> {
+        val pending = proposals
+            .filter { it.status == ProposalStatus.PENDING && it.level != AutonomyLevel.L1_SILENT }
+            .map { it.id }
+            .toSet()
+        val byId = proposals.associateBy { it.id }
+        val counts = HashMap<ProactiveCategory, Int>()
+        messages.forEach { message ->
+            if (message.role != "assistant" || message.proposalId !in pending) return@forEach
+            val category = effectiveCategory(message, byId)
+            if (category == ProactiveCategory.ALL || category == ProactiveCategory.ARCHIVED) return@forEach
+            counts[category] = (counts[category] ?: 0) + 1
+        }
+        val total = counts.values.sum()
+        return ProactiveCategory.tabs.associateWith { tab ->
+            when (tab) {
+                ProactiveCategory.ALL -> total
+                ProactiveCategory.ARCHIVED -> 0
+                else -> counts[tab] ?: 0
+            }
+        }
+    }
+
+    /** Keyword search across proactive messages (all categories) and the notification history. */
+    fun search(
+        query: String,
+        messages: List<ProactiveChatMessage>,
+        proposals: List<ProactiveProposal>,
+        records: List<NotificationRecord>,
+        limit: Int = 40,
+    ): ProactiveSearchHit {
+        val tokens = query.trim().lowercase(Locale.ROOT).split(WS).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return ProactiveSearchHit(emptyList(), emptyList())
+        val byId = proposals.associateBy { it.id }
+        val messageHits = messages
+            .filter { message ->
+                val linked = byId[message.proposalId]
+                matchesTokens(
+                    listOf(
+                        message.text,
+                        message.sourceLabel,
+                        linked?.title.orEmpty(),
+                        linked?.summary.orEmpty(),
+                        linked?.situation.orEmpty(),
+                    ),
+                    tokens,
+                )
+            }
+            .sortedBy { it.timestamp }
+            .takeLast(limit)
+        val recordHits = records
+            .filter { record ->
+                matchesTokens(listOf(record.title, record.text, record.threadLabel, record.appLabel), tokens)
+            }
+            .sortedByDescending { it.postedAt }
+            .take(limit)
+        return ProactiveSearchHit(messageHits, recordHits)
+    }
+
+    private val WS = Regex("\\s+")
+
+    private fun matchesTokens(fields: List<String>, tokens: List<String>): Boolean {
+        val haystack = fields.joinToString(" ").lowercase(Locale.ROOT)
+        return tokens.all { haystack.contains(it) }
+    }
+}

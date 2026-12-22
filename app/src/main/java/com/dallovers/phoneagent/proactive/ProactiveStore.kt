@@ -103,6 +103,8 @@ data class ProactiveProposal(
     val sourceApp: String = "",
     /** Conversation/thread key for feedback-based demotion (app or group thread). */
     val conversationKey: String = "",
+    /** Category tab bucket; [ProactiveCategory.ALL] means "classify on the fly" (legacy default). */
+    val category: ProactiveCategory = ProactiveCategory.ALL,
 ) {
     /** Alias kept in sync with Member C's vocabulary. */
     val aiSuggestion: String get() = assistantPitch
@@ -135,6 +137,16 @@ data class ProactiveChatMessage(
     val sourceLabel: String = "",
     val proposalId: String = "",
     val attachmentHint: String = "",
+    /** Category tab bucket; [ProactiveCategory.ALL] means "classify on the fly" (legacy default). */
+    val category: ProactiveCategory = ProactiveCategory.ALL,
+    /** Folded updates for the anti-flood merge (empty when the bubble was never merged). */
+    val mergedUpdates: List<ProactiveMergedUpdate> = emptyList(),
+    /** Originating package, used to group same-source updates when merging. */
+    val sourceApp: String = "",
+    /** Conversation/thread key (app or group thread), used to group same-source updates. */
+    val conversationKey: String = "",
+    /** Normalised topic key of the linked proposal title, used for topic matching. */
+    val themeKey: String = "",
 )
 
 /** One app the owner allows Vela to observe (notification history + keyword triggers). */
@@ -226,20 +238,39 @@ class ProactiveStore(private val storageFile: File) {
             val next = (listOf(proposal) + current.proposals).take(80)
             current.copy(
                 proposals = next,
-                chatMessages = appendProposalChatMessage(current.chatMessages, proposal),
+                chatMessages = appendProposalChatMessage(current.chatMessages, proposal, current.proposals),
             )
         }
     }
 
+    /**
+     * Appends one chat bubble. User replies and unlinked assistant replies inherit the category
+     * of the latest visible bubble so a reply stays inside the tab where the topic lives.
+     */
     @Synchronized
     fun appendChatMessage(message: ProactiveChatMessage) {
         val cleanText = message.text.trim()
         if (cleanText.isEmpty()) return
         update { current ->
+            val normalised = message.copy(
+                text = cleanText.take(2000),
+                category = resolveMessageCategory(current, message),
+            )
             current.copy(
-                chatMessages = (current.chatMessages + message.copy(text = cleanText.take(2000))).takeLast(MAX_CHAT_MESSAGES),
+                chatMessages = (current.chatMessages + normalised).takeLast(MAX_CHAT_MESSAGES),
             )
         }
+    }
+
+    private fun resolveMessageCategory(snapshot: ProactiveSnapshot, message: ProactiveChatMessage): ProactiveCategory {
+        if (message.category != ProactiveCategory.ALL) return message.category
+        if (message.role == "user" || message.proposalId.isBlank()) {
+            val recent = snapshot.chatMessages.lastOrNull {
+                it.role == "assistant" && it.category != ProactiveCategory.ALL && it.category != ProactiveCategory.ARCHIVED
+            }
+            return recent?.category ?: ProactiveCategory.ALL
+        }
+        return ProactiveCategory.ALL
     }
 
     @Synchronized
@@ -276,14 +307,14 @@ class ProactiveStore(private val storageFile: File) {
                         it.conversationKey == conversationKey
                 }
             }
-            val remaining = if (staleSibling != null) {
+            val other = if (staleSibling != null) {
                 current.proposals.filterNot { it.id == staleSibling.id }
             } else {
                 current.proposals
             }
             current.copy(
-                proposals = (listOf(proposal) + remaining).take(80),
-                chatMessages = appendProposalChatMessage(current.chatMessages, proposal),
+                proposals = (listOf(proposal) + other).take(80),
+                chatMessages = appendProposalChatMessage(current.chatMessages, proposal, current.proposals),
             )
         }
     }
@@ -316,7 +347,19 @@ class ProactiveStore(private val storageFile: File) {
                 val refreshedText = formatProposalChatText(target)
                 current.chatMessages.map { msg ->
                     if (msg.proposalId == proposalId && msg.role == "assistant") {
-                        msg.copy(text = refreshedText, attachmentHint = target.relatedAttachmentHint)
+                        if (msg.mergedUpdates.isEmpty()) {
+                            msg.copy(
+                                text = refreshedText,
+                                attachmentHint = target.relatedAttachmentHint,
+                                category = if (target.category != ProactiveCategory.ALL) target.category else msg.category,
+                                themeKey = ProactiveMergePolicy.topicKey(
+                                    target.title.ifBlank { target.situation.ifBlank { target.summary } },
+                                ),
+                            )
+                        } else {
+                            // A merged bubble already carries the newest update's wording.
+                            msg.copy(attachmentHint = target.relatedAttachmentHint.ifBlank { msg.attachmentHint })
+                        }
                     } else msg
                 }
             } ?: current.chatMessages
@@ -342,7 +385,7 @@ class ProactiveStore(private val storageFile: File) {
                 signals = signals,
                 proposals = proposals,
                 actionLogs = (listOf(log) + current.actionLogs).take(120),
-                chatMessages = if (proposal != null) appendProposalChatMessage(current.chatMessages, proposal) else current.chatMessages,
+                chatMessages = if (proposal != null) appendProposalChatMessage(current.chatMessages, proposal, current.proposals) else current.chatMessages,
             )
         }
     }
@@ -351,8 +394,14 @@ class ProactiveStore(private val storageFile: File) {
     fun markProposalStatus(proposalId: String, status: ProposalStatus, actionNote: String) {
         update { current ->
             val target = current.proposals.firstOrNull { it.id == proposalId } ?: return@update current
+            val archived = status == ProposalStatus.DISMISSED
             val updated = current.proposals.map {
-                if (it.id == proposalId) it.copy(status = status) else it
+                if (it.id == proposalId) {
+                    it.copy(
+                        status = status,
+                        category = if (archived) ProactiveCategory.ARCHIVED else it.category,
+                    )
+                } else it
             }
             val log = ProactiveActionLog(
                 triggerSummary = "${target.sourceLabel} · ${target.title}",
@@ -367,8 +416,78 @@ class ProactiveStore(private val storageFile: File) {
             current.copy(
                 proposals = updated,
                 actionLogs = (listOf(log) + current.actionLogs).take(120),
+                chatMessages = if (archived) {
+                    current.chatMessages.map { msg ->
+                        if (msg.role == "assistant" && msg.proposalId == proposalId) {
+                            msg.copy(category = ProactiveCategory.ARCHIVED)
+                        } else msg
+                    }
+                } else current.chatMessages,
             )
         }
+    }
+
+    /**
+     * Moves bubbles whose linked proposal was already handled (completed / approved / dismissed)
+     * out of the 全部 stream and into the 已归档 tab. Returns how many bubbles were archived.
+     */
+    @Synchronized
+    fun archiveProcessed(): Int {
+        var archivedCount = 0
+        update { current ->
+            val decided = current.proposals
+                .filter {
+                    it.status == ProposalStatus.COMPLETED ||
+                        it.status == ProposalStatus.APPROVED ||
+                        it.status == ProposalStatus.DISMISSED
+                }
+                .map { it.id }
+                .toSet()
+            if (decided.isEmpty()) return@update current
+            val chats = current.chatMessages.map { msg ->
+                if (msg.role == "assistant" && msg.proposalId in decided && msg.category != ProactiveCategory.ARCHIVED) {
+                    archivedCount++
+                    msg.copy(category = ProactiveCategory.ARCHIVED)
+                } else msg
+            }
+            val proposals = current.proposals.map { p ->
+                if (p.id in decided && p.category != ProactiveCategory.ARCHIVED) {
+                    p.copy(category = ProactiveCategory.ARCHIVED)
+                } else p
+            }
+            if (archivedCount == 0 && proposals == current.proposals) return@update current
+            val log = ProactiveActionLog(
+                triggerSummary = "主动消息整理",
+                actionTaken = "归档已处理消息",
+                outcome = if (archivedCount > 0) "已归档 $archivedCount 条" else "已更新归档状态",
+            )
+            current.copy(
+                proposals = proposals,
+                chatMessages = chats,
+                actionLogs = (listOf(log) + current.actionLogs).take(120),
+            )
+        }
+        return archivedCount
+    }
+
+    /** Removes archived bubbles from the stream (archive first so handled ones are included). */
+    @Synchronized
+    fun clearArchivedMessages(): Int {
+        var removed = 0
+        update { current ->
+            val decided = current.proposals
+                .filter { it.status != ProposalStatus.PENDING || it.level == AutonomyLevel.L1_SILENT }
+                .map { it.id }
+                .toSet()
+            val kept = current.chatMessages.filterNot { msg ->
+                val archived = msg.category == ProactiveCategory.ARCHIVED ||
+                    (msg.role == "assistant" && msg.proposalId in decided)
+                if (archived) removed++
+                archived
+            }
+            if (removed == 0) current else current.copy(chatMessages = kept)
+        }
+        return removed
     }
 
     @Synchronized
@@ -479,6 +598,7 @@ class ProactiveStore(private val storageFile: File) {
             contextSummary = "学习通通知：《数据结构》实验三，明晚 23:59 截止。需要提交实验报告。",
             sourceApp = "com.chaoxing.mobile",
             conversationKey = "com.chaoxing.mobile|学习通",
+            category = ProactiveCategory.STUDY,
         )
         addProposal(sample)
     }
@@ -544,6 +664,7 @@ class ProactiveStore(private val storageFile: File) {
                             put("contextSummary", p.contextSummary)
                             put("sourceApp", p.sourceApp)
                             put("conversationKey", p.conversationKey)
+                            put("category", p.category.wireName)
                             put("suggestedActions", JSONArray().apply {
                                 p.suggestedActions.forEach { option ->
                                     put(JSONObject().apply {
@@ -612,6 +733,21 @@ class ProactiveStore(private val storageFile: File) {
                             put("sourceLabel", msg.sourceLabel)
                             put("proposalId", msg.proposalId)
                             put("attachmentHint", msg.attachmentHint)
+                            put("category", msg.category.wireName)
+                            put("sourceApp", msg.sourceApp)
+                            put("conversationKey", msg.conversationKey)
+                            put("themeKey", msg.themeKey)
+                            put("mergedUpdates", JSONArray().apply {
+                                msg.mergedUpdates.forEach { update ->
+                                    put(JSONObject().apply {
+                                        put("id", update.id)
+                                        put("text", update.text)
+                                        put("sourceLabel", update.sourceLabel)
+                                        put("timestamp", update.timestamp)
+                                        put("proposalId", update.proposalId)
+                                    })
+                                }
+                            })
                         })
                     }
                 })
@@ -650,6 +786,7 @@ class ProactiveStore(private val storageFile: File) {
                         contextSummary = obj.optString("contextSummary"),
                         sourceApp = obj.optString("sourceApp"),
                         conversationKey = obj.optString("conversationKey"),
+                        category = ProactiveCategory.fromWire(obj.optString("category")) ?: ProactiveCategory.ALL,
                     )
                 )
             }
@@ -749,10 +886,27 @@ class ProactiveStore(private val storageFile: File) {
     private fun appendProposalChatMessage(
         existing: List<ProactiveChatMessage>,
         proposal: ProactiveProposal,
+        proposals: List<ProactiveProposal> = emptyList(),
     ): List<ProactiveChatMessage> {
         if (proposal.level == AutonomyLevel.L1_SILENT) return existing
         if (existing.any { it.proposalId == proposal.id }) return existing
-        return (existing + toChatMessage(proposal)).takeLast(MAX_CHAT_MESSAGES)
+        val candidate = toChatMessage(proposal)
+        val decidedIds = proposals
+            .filter { it.status == ProposalStatus.DISMISSED || it.level == AutonomyLevel.L1_SILENT }
+            .map { it.id }
+            .toSet()
+        val mergeIndex = existing.indexOfLast { msg ->
+            msg.role == "assistant" && msg.proposalId.isNotBlank() && msg.proposalId !in decidedIds &&
+                msg.category != ProactiveCategory.ARCHIVED &&
+                ProactiveMergePolicy.canMerge(msg, candidate)
+        }
+        return if (mergeIndex >= 0) {
+            existing.mapIndexed { index, msg ->
+                if (index == mergeIndex) ProactiveMergePolicy.mergeInto(msg, candidate) else msg
+            }.takeLast(MAX_CHAT_MESSAGES)
+        } else {
+            (existing + candidate).takeLast(MAX_CHAT_MESSAGES)
+        }
     }
 
     private fun toChatMessage(proposal: ProactiveProposal): ProactiveChatMessage = ProactiveChatMessage(
@@ -762,6 +916,12 @@ class ProactiveStore(private val storageFile: File) {
         sourceLabel = proposal.sourceLabel.ifBlank { proposal.source.label },
         proposalId = proposal.id,
         attachmentHint = proposal.relatedAttachmentHint,
+        category = proposal.category,
+        sourceApp = proposal.sourceApp,
+        conversationKey = proposal.conversationKey,
+        themeKey = ProactiveMergePolicy.topicKey(
+            proposal.title.ifBlank { proposal.situation.ifBlank { proposal.summary } },
+        ),
     )
 
     private fun formatProposalChatText(proposal: ProactiveProposal): String {
@@ -779,24 +939,64 @@ class ProactiveStore(private val storageFile: File) {
 
     private fun JSONArray?.toChatMessageList(): List<ProactiveChatMessage> {
         if (this == null) return emptyList()
-        return buildList {
-            for (i in 0 until length()) {
-                val obj = optJSONObject(i) ?: continue
-                val text = obj.optString("text").trim()
-                if (text.isEmpty()) continue
-                add(
-                    ProactiveChatMessage(
-                        id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
-                        role = if (obj.optString("role") == "user") "user" else "assistant",
-                        text = text.take(2000),
-                        timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
-                        sourceLabel = obj.optString("sourceLabel"),
-                        proposalId = obj.optString("proposalId"),
-                        attachmentHint = obj.optString("attachmentHint"),
-                    ),
-                )
+        var lastVisible: ProactiveCategory? = null
+        val messages = ArrayList<ProactiveChatMessage>()
+        for (i in 0 until length()) {
+            val obj = optJSONObject(i) ?: continue
+            val text = obj.optString("text").trim()
+            if (text.isEmpty()) continue
+            val role = if (obj.optString("role") == "user") "user" else "assistant"
+            val sourceLabel = obj.optString("sourceLabel")
+            val sourceApp = obj.optString("sourceApp")
+            val proposalId = obj.optString("proposalId")
+            val stored = ProactiveCategory.fromWire(obj.optString("category"))
+            // Legacy messages without a stored category are classified from their own text;
+            // replies without a topic of their own follow the latest visible assistant bubble.
+            var category = stored ?: ProactiveCategoryClassifier.classifyText(
+                sourceLabel = sourceLabel,
+                text = text,
+                sourceApp = sourceApp,
+            )
+            if (stored == null && (role == "user" || proposalId.isBlank()) && lastVisible != null) {
+                category = lastVisible!!
             }
-        }.takeLast(MAX_CHAT_MESSAGES)
+            if (role == "assistant" && category != ProactiveCategory.ALL && category != ProactiveCategory.ARCHIVED) {
+                lastVisible = category
+            }
+            messages += ProactiveChatMessage(
+                id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                role = role,
+                text = text.take(2000),
+                timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
+                sourceLabel = sourceLabel,
+                proposalId = proposalId,
+                attachmentHint = obj.optString("attachmentHint"),
+                category = category,
+                mergedUpdates = obj.optJSONArray("mergedUpdates").toMergedUpdates(),
+                sourceApp = sourceApp,
+                conversationKey = obj.optString("conversationKey"),
+                themeKey = obj.optString("themeKey"),
+            )
+        }
+        return messages.takeLast(MAX_CHAT_MESSAGES)
+    }
+
+    private fun JSONArray?.toMergedUpdates(): List<ProactiveMergedUpdate> {
+        if (this == null) return emptyList()
+        val result = ArrayList<ProactiveMergedUpdate>()
+        for (i in 0 until length()) {
+            val obj = optJSONObject(i) ?: continue
+            val text = obj.optString("text").trim()
+            if (text.isEmpty()) continue
+            result += ProactiveMergedUpdate(
+                id = obj.optString("id"),
+                text = text.take(2000),
+                sourceLabel = obj.optString("sourceLabel"),
+                timestamp = obj.optLong("timestamp", 0L),
+                proposalId = obj.optString("proposalId"),
+            )
+        }
+        return result.take(ProactiveMergePolicy.MAX_MERGED_UPDATES)
     }
 
     companion object {

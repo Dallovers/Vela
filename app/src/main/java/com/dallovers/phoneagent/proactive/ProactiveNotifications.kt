@@ -111,7 +111,9 @@ class ProactiveNotifications(private val context: Context) {
 
         fun buildNotificationBody(proposal: ProactiveProposal): String {
             val primary = proposal.assistantPitch.ifBlank { proposal.situation.ifBlank { proposal.summary } }.trim()
-            return primary.ifBlank { proposal.title.ifBlank { "我有条新消息想跟你说，点进来看看吧。" } }
+            // Strip chat markup (**重点**, bullets, backticks) so the notification stays plain text.
+            val plain = ProactiveMarkup.plain(primary).replace('\n', ' ').trim()
+            return plain.ifBlank { proposal.title.ifBlank { "我有条新消息想跟你说，点进来看看吧。" } }
         }
 
         fun notificationIdFor(proposalId: String): Int =

@@ -188,23 +188,55 @@ class AgentController(
     fun loadSettings(): ModelSettings = settingsStore.load()
     fun workspaceFiles(id: String) = workspaceStore.files(id)
     private fun fileTools(session: TaskSession, task: SessionTask): FileTools {
+        val documents = (session.tasks.filter { it.status == TaskStatus.COMPLETED } + task)
+            .flatMap { it.attachments }.filter { it.document.isNotEmpty() }.associateBy { it.name }.values.toList()
+        return buildFileTools(
+            workspaceId = session.workspaceId,
+            fileChatDirectory = session.fileChatDirectory,
+            confirmWrite = { pending -> requestFileWriteApproval(session.id, task.id, pending) },
+            documents = documents,
+        )
+    }
+
+    /**
+     * The same file-tool surface the main chat uses (list_directory / read_text / read_file /
+     * write_text / edit_text over workspace/ and phone/ storage), exposed to the Proactive Chat
+     * page which has no TaskSession. Writes go through the in-chat confirm card via
+     * [requestFileWriteApproval] and surface on [AgentState.pendingFileWrite].
+     */
+    internal fun buildProactiveFileTools(
+        onApprovalRequested: (PendingFileWrite) -> Unit = {},
+        workspaceId: String = state.value.activeWorkspaceId,
+    ): FileTools = buildFileTools(
+        workspaceId = workspaceId,
+        fileChatDirectory = null,
+        confirmWrite = { pending ->
+            onApprovalRequested(pending)
+            requestFileWriteApproval(PROACTIVE_CHAT_SESSION_ID, PROACTIVE_CHAT_TASK_ID, pending)
+        },
+        documents = emptyList(),
+    )
+
+    private fun buildFileTools(
+        workspaceId: String,
+        fileChatDirectory: String?,
+        confirmWrite: suspend (PendingFileWrite) -> Boolean,
+        documents: List<TextAttachment>,
+    ): FileTools {
         val reader = DocumentReader(appContext, media)
         val readDocument = reader::read
-        val confirmWrite: suspend (PendingFileWrite) -> Boolean = { pending ->
-            requestFileWriteApproval(session.id, task.id, pending)
-        }
         val onWorkspaceWritten: (String) -> Unit = { relativePath ->
             runCatching {
                 UserUploadedFilesRegistry(java.io.File(appContext.filesDir, "vela_user_uploads.json"))
-                    .add(session.workspaceId, relativePath)
+                    .add(workspaceId, relativePath)
             }
         }
-        val base: FileTools = if (session.fileChatDirectory != null) {
+        val base: FileTools = if (fileChatDirectory != null) {
             WorkspaceFileTools(
-                files = workspaceFiles(session.workspaceId),
-                directory = session.fileChatDirectory,
+                files = workspaceFiles(workspaceId),
+                directory = fileChatDirectory,
                 readDocument = readDocument,
-                displayPrefix = session.fileChatDirectory,
+                displayPrefix = fileChatDirectory,
                 isPhoneStorage = false,
                 confirmWrite = confirmWrite,
                 onWritten = onWorkspaceWritten,
@@ -232,7 +264,7 @@ class AgentController(
             ConversationFileTools(
                 workspace = {
                     WorkspaceFileTools(
-                        files = workspaceFiles(session.workspaceId),
+                        files = workspaceFiles(workspaceId),
                         directory = "",
                         readDocument = readDocument,
                         displayPrefix = "workspace",
@@ -245,8 +277,6 @@ class AgentController(
                 shared = shared,
             )
         }
-        val documents = (session.tasks.filter { it.status == TaskStatus.COMPLETED } + task)
-            .flatMap { it.attachments }.filter { it.document.isNotEmpty() }.associateBy { it.name }.values.toList()
         return if (documents.isEmpty()) base else AttachedDocumentTools(base, documents, media, reader)
     }
 
@@ -1336,3 +1366,7 @@ class AgentController(
         mutableState.update { it.copy(logs = (it.logs + "$timestamp  $message").takeLast(80)) }
     }
 }
+
+/** Pseudo session/task ids recorded in the action journal for Proactive Chat file writes. */
+private const val PROACTIVE_CHAT_SESSION_ID = "proactive-chat"
+private const val PROACTIVE_CHAT_TASK_ID = "proactive-chat"

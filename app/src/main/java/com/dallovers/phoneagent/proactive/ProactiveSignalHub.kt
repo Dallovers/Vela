@@ -116,7 +116,9 @@ class ProactiveSignalHub(
             sourceLabel = allowedApps[cleanApp]?.takeIf { it.isNotBlank() }.orEmpty(),
         )
         val rule = rules.first()
-        val proposal = engine.propose(signal, rule)
+        val proposal = engine.propose(signal, rule)?.let { raw ->
+            if (raw.category == ProactiveCategory.ALL) raw.copy(category = ProactiveCategoryClassifier.classify(raw)) else raw
+        }
         ledger.remember(key, scope, now)
         store.recordSignal(signal, proposal)
         return SignalOutcome.Accepted(signal, proposal)
