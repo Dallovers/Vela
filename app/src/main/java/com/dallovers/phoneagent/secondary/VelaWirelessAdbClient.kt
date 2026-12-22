@@ -8,6 +8,9 @@ import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import com.dallovers.phoneagent.AgentApplication
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
@@ -51,8 +54,24 @@ class VelaWirelessAdbClient(context: Context) {
     private val certFile = File(identityDir, "cert.der")
 
     private var pairingMdns: AdbMdns? = null
+    private var pairingMulticastLock: WifiManager.MulticastLock? = null
     @Volatile
     private var manager: VelaAdbConnectionManager? = null
+
+    fun isWifiConnected(): Boolean {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    private fun acquireMulticastLock(tag: String): WifiManager.MulticastLock? = runCatching {
+        val wm = appContext.getSystemService(WifiManager::class.java) ?: return null
+        wm.createMulticastLock(tag).apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }.getOrNull()
 
     private fun ensureManager(): VelaAdbConnectionManager {
         manager?.let { return it }
@@ -66,6 +85,7 @@ class VelaWirelessAdbClient(context: Context) {
 
     fun startPairingDiscovery(onDiscovered: (host: String, port: Int) -> Unit) {
         stopPairingDiscovery()
+        pairingMulticastLock = acquireMulticastLock("vela:adb_pairing_mdns")
         val mdns = AdbMdns(appContext, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { hostAddress, port ->
             if (port in 1..65535) {
                 val host = hostAddress?.hostAddress?.takeIf { it.isNotBlank() } ?: "127.0.0.1"
@@ -81,10 +101,17 @@ class VelaWirelessAdbClient(context: Context) {
     fun stopPairingDiscovery() {
         runCatching { pairingMdns?.stop() }
         pairingMdns = null
+        runCatching {
+            if (pairingMulticastLock?.isHeld == true) pairingMulticastLock?.release()
+        }
+        pairingMulticastLock = null
         cancelPairingNotification()
     }
 
     suspend fun pair(host: String, port: Int, pairingCode: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isWifiConnected()) {
+            return@withContext Result.failure(IllegalStateException("当前未连接 Wi‑Fi：请先连接 Wi‑Fi 并打开系统「无线调试」后再配对。"))
+        }
         val cleanCode = pairingCode.filter { it.isDigit() }
         if (cleanCode.length != 6) {
             return@withContext Result.failure(IllegalArgumentException("请输入 6 位无线调试配对码"))
@@ -110,27 +137,39 @@ class VelaWirelessAdbClient(context: Context) {
         explicitHost: String? = null,
         explicitPort: Int? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val adb = ensureManager()
-            val connected = if (explicitPort != null && explicitPort in 1..65535) {
-                val host = explicitHost?.trim().orEmpty().ifBlank { "127.0.0.1" }
-                adb.connect(host, explicitPort)
-            } else {
-                adb.autoConnect(appContext, 6500L)
-            }
-            check(connected) { "未能连上本机无线调试服务，请确认已在开发者选项开启「无线调试」且已连接 Wi‑Fi" }
+        if (!isWifiConnected()) {
+            return@withContext Result.failure(
+                IllegalStateException("当前未连接 Wi‑Fi：Android 系统的「无线调试」必须先连上 Wi‑Fi 才能开启；成功启动内置通道后，即使断开 Wi‑Fi 副屏仍可继续使用。")
+            )
+        }
+        val multicastLock = acquireMulticastLock("vela:adb_connect_mdns")
+        try {
+            runCatching {
+                val adb = ensureManager()
+                val connected = if (explicitPort != null && explicitPort in 1..65535) {
+                    val host = explicitHost?.trim().orEmpty().ifBlank { "127.0.0.1" }
+                    adb.connect(host, explicitPort)
+                } else {
+                    adb.autoConnect(appContext, 6500L)
+                }
+                check(connected) { "未能连上本机无线调试服务：请确认系统「开发者选项 → 无线调试」已开启；若是首次使用或更换了网络，请先点「重新配对」输入一次 6 位配对码。" }
 
-            val apkPath = appContext.applicationInfo.sourceDir
-            val launchCmd = buildDaemonBootstrapCommand(apkPath, token, daemonPort)
-            adb.openStream(LocalServices.SHELL).use { stream ->
-                val payload = "$launchCmd\n".toByteArray(StandardCharsets.UTF_8)
-                stream.write(payload, 0, payload.size)
-                stream.flush()
-                // Give adbd a short moment to fork the setsid/nohup daemon before closing the shell stream.
-                Thread.sleep(450)
+                val apkPath = appContext.applicationInfo.sourceDir
+                val launchCmd = buildDaemonBootstrapCommand(apkPath, token, daemonPort)
+                adb.openStream(LocalServices.SHELL).use { stream ->
+                    val payload = "$launchCmd\n".toByteArray(StandardCharsets.UTF_8)
+                    stream.write(payload, 0, payload.size)
+                    stream.flush()
+                    // Give adbd a short moment to fork the setsid/nohup daemon before closing the shell stream.
+                    Thread.sleep(450)
+                }
+                runCatching { adb.disconnect() }
+                Unit
             }
-            runCatching { adb.disconnect() }
-            Unit
+        } finally {
+            runCatching {
+                if (multicastLock?.isHeld == true) multicastLock.release()
+            }
         }
     }
 
