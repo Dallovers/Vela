@@ -171,9 +171,6 @@ class ShizukuSecondaryBridge(
         val alive = resp?.optBoolean("ok", false) == true
         lastPingConnected = alive
         lastManagedDisplayId = if (alive) resp?.optInt("activeDisplayId", -1)?.takeIf { it > 0 } else null
-        if (alive && !isPaired()) {
-            prefs.edit().putBoolean(KEY_PAIRED, true).apply()
-        }
         refreshStatus()
         onStateChanged()
         alive
@@ -221,10 +218,24 @@ class ShizukuSecondaryBridge(
                 explicitPort = explicitPort,
             )
             if (launched.isFailure) {
+                val raw = launched.exceptionOrNull()
+                val rawMsg = raw?.message.orEmpty()
+                val looksUnpaired = raw?.javaClass?.simpleName?.contains("Pairing", ignoreCase = true) == true ||
+                    rawMsg.contains("BAD_CERTIFICATE", ignoreCase = true) ||
+                    rawMsg.contains("certificate", ignoreCase = true) ||
+                    rawMsg.contains("SSLHandshake", ignoreCase = true) ||
+                    rawMsg.contains("pairing", ignoreCase = true)
+                if (looksUnpaired) {
+                    prefs.edit().putBoolean(KEY_PAIRED, false).apply()
+                    return@withContext Result.failure(
+                        IllegalStateException("本机无线调试尚未信任 Vela 证书（或配对已失效），请先点「开始配对 · 去无线调试」完成一次 6 位配对码配对。")
+                    )
+                }
                 return@withContext Result.failure(
-                    launched.exceptionOrNull() ?: IllegalStateException("连接本机无线调试失败")
+                    raw ?: IllegalStateException("连接本机无线调试失败")
                 )
             }
+            prefs.edit().putBoolean(KEY_PAIRED, true).apply()
             repeat(16) {
                 if (probeDaemon()) {
                     return@withContext Result.success(Unit)
