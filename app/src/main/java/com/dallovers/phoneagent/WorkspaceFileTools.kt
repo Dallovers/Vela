@@ -322,6 +322,7 @@ internal suspend fun answerWithFiles(
     messages: JSONArray,
     files: FileTools,
     imageUrl: (String) -> String = { error("图片读取器未连接") },
+    onToolCall: ((String, String, Boolean) -> Unit)? = null,
     request: suspend (JSONArray, Boolean) -> JSONObject,
 ): String {
     val system = messages.getJSONObject(0)
@@ -343,16 +344,20 @@ internal suspend fun answerWithFiles(
         for (index in 0 until calls.length()) {
             val call = calls.getJSONObject(index)
             val function = call.getJSONObject("function")
+            val toolName = function.getString("name")
+            val toolArgs = runCatching { JSONObject(function.getString("arguments")) }.getOrNull()
+            val toolPath = toolArgs?.optString("path").orEmpty()
             val result = if (callsLeft <= 0) JSONObject().put("error", "本轮文件操作次数已用完，请根据已有结果作答") else {
                 callsLeft--
                 try {
-                    files.executeAsync(function.getString("name"), JSONObject(function.getString("arguments")))
+                    files.executeAsync(toolName, toolArgs ?: error("参数格式无效"))
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
                     JSONObject().put("error", error.message?.take(200) ?: "文件操作失败，请检查路径、权限或文件格式")
                 }
             }
+            onToolCall?.invoke(toolName, toolPath, !result.has("error"))
             FileVisuals.append(visuals, result, imageUrl)
             messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.getString("id")).put("content", result.toString()))
         }

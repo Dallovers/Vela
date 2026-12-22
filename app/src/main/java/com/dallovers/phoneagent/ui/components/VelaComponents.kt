@@ -1,5 +1,11 @@
 package com.dallovers.phoneagent.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,8 +16,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
@@ -226,25 +234,54 @@ fun VelaPermissionRow(
 }
 
 @Composable
+fun VelaBreathingDot(
+    color: Color,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val alpha = if (active) {
+        val transition = rememberInfiniteTransition(label = "velaBreathingDot")
+        val value by transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "dotAlpha",
+        )
+        value
+    } else 1f
+    Box(
+        modifier
+            .size(8.dp)
+            .alpha(alpha)
+            .clip(CircleShape)
+            .background(color)
+    )
+}
+
+@Composable
 fun VelaSecondaryBanner(
     text: String,
     actionLabel: String,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
+    pulsing: Boolean = false,
 ) {
     val colors = VelaThemeTokens.colors
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(999.dp),
         color = colors.mintContainer,
-        border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = if (pulsing) 0.55f else 0.35f)),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(colors.mintPulse))
+            VelaBreathingDot(color = colors.mintPulse, active = pulsing)
             Text(
                 text = text,
                 modifier = Modifier.weight(1f),

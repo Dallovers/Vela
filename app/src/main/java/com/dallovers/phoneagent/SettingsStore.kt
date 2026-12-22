@@ -34,6 +34,9 @@ class SettingsStore(context: Context) {
         )
     }
 
+    /** 只读模型名给导出用：导出永远不需要碰密钥，也就不解密。 */
+    fun modelName(): String = preferences.getString("model", "").orEmpty()
+
     fun save(settings: ModelSettings) {
         val encrypted = if (settings.apiKey.isEmpty()) "" else encrypt(settings.apiKey)
         check(preferences.edit()
@@ -48,6 +51,12 @@ class SettingsStore(context: Context) {
     fun setAppearance(value: String) {
         require(value in listOf("system", "light", "dark"))
         check(preferences.edit().putString("appearance", value).commit())
+    }
+
+    /** 默认开。关掉只是应用不再发通知，系统通知权限本身不动。 */
+    fun notificationsEnabled(): Boolean = preferences.getBoolean("notifications", true)
+    fun setNotificationsEnabled(enabled: Boolean) {
+        check(preferences.edit().putBoolean("notifications", enabled).commit()) { "通知设置保存失败，请重试" }
     }
 
     fun profiles(): List<ModelProfile> {

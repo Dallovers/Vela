@@ -21,14 +21,21 @@ class ChatClient(private val imageUrl: (String) -> String) {
         .readTimeout(180, TimeUnit.SECONDS).callTimeout(210, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
 
-    internal suspend fun reply(settings: ModelSettings, session: TaskSession, task: SessionTask, files: FileTools? = null, onText: (String) -> Unit): String {
+    internal suspend fun reply(
+        settings: ModelSettings,
+        session: TaskSession,
+        task: SessionTask,
+        files: FileTools? = null,
+        onToolCall: ((String, String, Boolean) -> Unit)? = null,
+        onText: (String) -> Unit,
+    ): String {
         settings.validate()
         val base = settings.endpoint.trim().trimEnd('/')
         val url = (if (base.endsWith("/chat/completions")) base else "$base/chat/completions").toHttpUrlOrNull()
         require(url != null) { "接口地址格式有误" }
         if (files != null) return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val messages = ChatProtocol.messages(session, task, imageUrl)
-            answerWithFiles(messages, files, imageUrl) { history, toolsEnabled ->
+            answerWithFiles(messages, files, imageUrl, onToolCall) { history, toolsEnabled ->
                 val body = ModelProtocol.options(JSONObject().put("model", settings.model.trim()).put("stream", false)
                     .put("max_tokens", 8192).put("messages", history), url.host == "api.deepseek.com", settings.thinking, null)
                 if (toolsEnabled) body.put("tools", WorkspaceFileTools.schema())

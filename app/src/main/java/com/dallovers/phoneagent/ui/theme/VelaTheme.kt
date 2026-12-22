@@ -1,5 +1,8 @@
 package com.dallovers.phoneagent.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -180,8 +183,56 @@ object VelaThemeTokens {
 
 @Composable
 fun VelaTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
-    val extended = if (darkTheme) VelaDarkExtendedColors else VelaLightExtendedColors
-    val scheme = if (darkTheme) VelaDarkColorScheme else VelaLightColorScheme
+    val target = if (darkTheme) VelaDarkExtendedColors else VelaLightExtendedColors
+    val spec = tween<Color>(durationMillis = 220, easing = FastOutSlowInEasing)
+    val extended = VelaExtendedColors(
+        isDark = darkTheme,
+        bgCanvas = animateColorAsState(target.bgCanvas, spec, label = "bgCanvas").value,
+        surfaceCard = animateColorAsState(target.surfaceCard, spec, label = "surfaceCard").value,
+        surfaceElevated = animateColorAsState(target.surfaceElevated, spec, label = "surfaceElevated").value,
+        brandPrimary = animateColorAsState(target.brandPrimary, spec, label = "brandPrimary").value,
+        onBrandPrimary = animateColorAsState(target.onBrandPrimary, spec, label = "onBrandPrimary").value,
+        mintPulse = animateColorAsState(target.mintPulse, spec, label = "mintPulse").value,
+        onMintPulse = animateColorAsState(target.onMintPulse, spec, label = "onMintPulse").value,
+        mintContainer = animateColorAsState(target.mintContainer, spec, label = "mintContainer").value,
+        onMintContainer = animateColorAsState(target.onMintContainer, spec, label = "onMintContainer").value,
+        skyInfo = animateColorAsState(target.skyInfo, spec, label = "skyInfo").value,
+        skyContainer = animateColorAsState(target.skyContainer, spec, label = "skyContainer").value,
+        textPrimary = animateColorAsState(target.textPrimary, spec, label = "textPrimary").value,
+        textSecondary = animateColorAsState(target.textSecondary, spec, label = "textSecondary").value,
+        outlineSubtle = animateColorAsState(target.outlineSubtle, spec, label = "outlineSubtle").value,
+        danger = animateColorAsState(target.danger, spec, label = "danger").value,
+        dangerContainer = animateColorAsState(target.dangerContainer, spec, label = "dangerContainer").value,
+        warning = animateColorAsState(target.warning, spec, label = "warning").value,
+        warningContainer = animateColorAsState(target.warningContainer, spec, label = "warningContainer").value,
+        heroStart = animateColorAsState(target.heroStart, spec, label = "heroStart").value,
+        heroEnd = animateColorAsState(target.heroEnd, spec, label = "heroEnd").value,
+        userBubble = animateColorAsState(target.userBubble, spec, label = "userBubble").value,
+        onUserBubble = animateColorAsState(target.onUserBubble, spec, label = "onUserBubble").value,
+    )
+    val baseScheme = if (darkTheme) VelaDarkColorScheme else VelaLightColorScheme
+    val scheme = baseScheme.copy(
+        primary = extended.brandPrimary,
+        onPrimary = extended.onBrandPrimary,
+        primaryContainer = extended.mintContainer,
+        onPrimaryContainer = extended.onMintContainer,
+        secondary = extended.mintPulse,
+        onSecondary = extended.onMintPulse,
+        secondaryContainer = extended.mintContainer,
+        onSecondaryContainer = extended.onMintContainer,
+        tertiary = extended.skyInfo,
+        tertiaryContainer = extended.skyContainer,
+        background = extended.bgCanvas,
+        onBackground = extended.textPrimary,
+        surface = extended.surfaceCard,
+        onSurface = extended.textPrimary,
+        surfaceVariant = extended.surfaceElevated,
+        onSurfaceVariant = extended.textSecondary,
+        outline = extended.outlineSubtle,
+        outlineVariant = extended.outlineSubtle,
+        error = extended.danger,
+        errorContainer = extended.dangerContainer,
+    )
     CompositionLocalProvider(LocalVelaColors provides extended) {
         MaterialTheme(colorScheme = scheme, typography = VelaTypography, shapes = VelaShapes) {
             CompositionLocalProvider(LocalContentColor provides extended.textPrimary) {
