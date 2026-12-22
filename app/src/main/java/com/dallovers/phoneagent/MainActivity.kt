@@ -236,6 +236,14 @@ private fun AgentScreen(
     val drawerFocus = LocalFocusManager.current
     val uiScope = rememberCoroutineScope()
     val settings = ModelSettings(endpoint.trim(), model.trim(), key, thinking)
+    val proactiveResponder = remember(controller, proactiveStore, notificationHistory, memoryStore) {
+        ProactiveChatResponder(
+            controller = controller,
+            store = proactiveStore,
+            notificationHistory = notificationHistory,
+            ownerSummary = { memoryStore.profile.value.toPromptSummary() },
+        )
+    }
     val sendProactivePrompt: (String, ConversationMode) -> Unit = { raw, targetMode ->
         controller.selectSession(null)
         routeId = VelaRoute.CHAT.id
@@ -269,7 +277,8 @@ private fun AgentScreen(
     }
     LaunchedEffect(drawer.currentValue) { if (drawer.currentValue == DrawerValue.Closed) drawerFocus.clearFocus() }
     LaunchedEffect(state.selectedSessionId, state.questionNavigation) {
-        if (pendingRoute.value == null) {
+        // Proactive-side in-place execution selects its own session; keep the owner on the chat page.
+        if (pendingRoute.value == null && routeId != VelaRoute.PROACTIVE.id) {
             routeId = VelaRoute.CHAT.id
             detail = -1
         }
@@ -513,17 +522,11 @@ private fun AgentScreen(
                             feedback = feedbackLedger,
                             onOpenChat = { _, message -> sendProactivePrompt(message, ConversationMode.CHAT) },
                             summarizer = { records -> narrator.summarize(controller.loadSettings(), records) },
-                            onReplyInChat = { chatHistory, userMessage ->
-                                narrator.replyInProactiveChat(
-                                    settings = controller.loadSettings(),
-                                    history = chatHistory,
-                                    userMessage = userMessage,
-                                    ownerSummary = ownerProfile.toPromptSummary(),
-                                    recentNotifications = notificationHistory.records.value,
-                                    recentProposals = proactiveStore.state.value.proposals,
-                                )
-                            },
+                            chatDelegate = proactiveResponder,
                             onTestNotification = { proactiveNotifications.notifyTestMessage() },
+                            pendingFileWrite = state.pendingFileWrite,
+                            onResolveFileWrite = { id, approved -> controller.resolveFileWrite(id, approved) },
+                            onRunPhoneTask = { goal, onStep -> controller.executeSecondaryTask(goal, null, onStep) },
                         )
 
                         VelaRoute.CONTROL -> PhoneControlScreen(

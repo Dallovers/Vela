@@ -104,11 +104,14 @@ object ProactiveRuntime {
         val candidates = synthesizer.threadProposals(records, snapshot.pendingProposals, app.feedbackLedger, now)
         candidates.forEach { proposal ->
             if (snapshot.proposals.any { it.id == proposal.id }) return@forEach
-            app.proactiveStore.upsertProposal(proposal)
-            if (narrationAttempted.add(proposal.id)) {
+            val classified = if (proposal.category == ProactiveCategory.ALL) {
+                proposal.copy(category = ProactiveCategoryClassifier.classify(proposal))
+            } else proposal
+            app.proactiveStore.upsertProposal(classified)
+            if (narrationAttempted.add(classified.id)) {
                 scope.launch {
-                    val narrated = runCatching { narrateProposal(app, proposal) }.getOrNull()
-                    runCatching { app.proactiveNotifications.notifyProposal(narrated ?: proposal) }
+                    val narrated = runCatching { narrateProposal(app, classified) }.getOrNull()
+                    runCatching { app.proactiveNotifications.notifyProposal(narrated ?: classified) }
                 }
             }
         }
@@ -198,11 +201,14 @@ object ProactiveRuntime {
                 nudges.forEach { nudge ->
                     val stableId = "cross-${nudge.kind.name.lowercase(Locale.ROOT)}-${nudge.proposal.title.hashCode() and 0x7fffffff}"
                     if (app.proactiveStore.hasProposal(stableId)) return@forEach
-                    val proposal = nudge.proposal.copy(
+                    val draft = nudge.proposal.copy(
                         id = stableId,
                         situation = nudge.proposal.title,
                         assistantPitch = nudge.proposal.summary,
                     )
+                    val proposal = if (draft.category == ProactiveCategory.ALL) {
+                        draft.copy(category = ProactiveCategoryClassifier.classify(draft))
+                    } else draft
                     app.proactiveStore.upsertProposal(proposal)
                     runCatching { app.proactiveNotifications.notifyProposal(proposal) }
                 }
