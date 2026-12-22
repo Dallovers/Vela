@@ -53,6 +53,15 @@ object SafetyPolicyEvaluator {
     private const val RULE_WHITELIST = "whitelist_secondary_only"
     private const val RULE_ALWAYS_ASK = "always_ask"
     private const val RULE_UNKNOWN_APP = "unknown_app"
+    private const val RULE_PRIVACY_FILE = "privacy_file"
+    private const val RULE_FILE_DELETE = "file_delete"
+    private const val RULE_PHONE_WRITE = "phone_write"
+    private const val RULE_WORKSPACE_CREATE = "workspace_create"
+
+    private val SENSITIVE_PATH_TOKENS = listOf(
+        "密码", "password", "身份证", "银行卡", "密钥", "secret", ".env",
+        "keystore", "私密", "账单明细", "idcard", "private_key", "credentials",
+    )
 
     fun evaluate(
         profile: OwnerMemoryProfile,
@@ -127,6 +136,60 @@ object SafetyPolicyEvaluator {
         val quiet = QuietHours.contains(profile.quietHours, runtime.nowMillis)
         val fullscreen = profile.quietDuringFullscreen && runtime.fullscreenMedia
         return if (quiet || fullscreen) DisturbanceDecision.SILENT_ARCHIVE else DisturbanceDecision.NORMAL
+    }
+
+    /**
+     * Privacy gate for read_file / write_text / edit_text tools (v3).
+     *
+     * Rules, in priority order:
+     *  - Sensitive paths (密码 / password / 身份证 / 银行卡 / 密钥 / secret / .env /
+     *    keystore / 私密 / 账单明细 ...) require confirmation even for READ, so
+     *    private content is never silently streamed to an online model.
+     *  - DELETE is always BLOCK.
+     *  - phone/ shared storage MODIFY / CREATE always require confirmation.
+     *  - workspace/ CREATE follows ApprovalPolicyMode (ALWAYS_ASK confirm;
+     *    AUTO_SAFE allowed but still logged by the caller).
+     *  - Everything else: READ allowed, workspace MODIFY allowed in AUTO_SAFE.
+     */
+    fun evaluateFileAccess(
+        path: String,
+        operation: FileOperation,
+        profile: OwnerMemoryProfile,
+    ): SafetyVerdict {
+        val lower = path.trim().lowercase(Locale.getDefault())
+        // DELETE is the strongest rule: always BLOCK, even for sensitive paths.
+        if (operation == FileOperation.DELETE) {
+            return SafetyVerdict(Verdict.BLOCK, "文件删除操作一律禁止自动执行", RULE_FILE_DELETE)
+        }
+        if (SENSITIVE_PATH_TOKENS.any { lower.contains(it) }) {
+            return SafetyVerdict(
+                Verdict.REQUIRE_CONFIRM,
+                "敏感隐私文件（${SENSITIVE_PATH_TOKENS.first { lower.contains(it) }}）：即使读取也要主人确认，防止隐私内容被发给在线模型",
+                RULE_PRIVACY_FILE,
+            )
+        }
+        val inPhone = lower.startsWith("phone/") || lower.contains("/phone/")
+        if (inPhone && (operation == FileOperation.MODIFY || operation == FileOperation.CREATE)) {
+            return SafetyVerdict(
+                Verdict.REQUIRE_CONFIRM,
+                "手机共享存储（phone/）下的写入必须先经主人确认",
+                RULE_PHONE_WRITE,
+            )
+        }
+        val inWorkspace = lower.startsWith("workspace/") || lower.contains("/workspace/") ||
+            !inPhone
+        if (operation == FileOperation.CREATE && inWorkspace) {
+            return when (profile.approvalMode) {
+                ApprovalPolicyMode.ALWAYS_ASK -> SafetyVerdict(
+                    Verdict.REQUIRE_CONFIRM, "主人设置为每次动作前询问（工作区新建文件）", RULE_ALWAYS_ASK,
+                )
+                else -> SafetyVerdict(Verdict.ALLOW, "工作区新建文件已放行（请调用方保留日志）", RULE_WORKSPACE_CREATE)
+            }
+        }
+        if (operation == FileOperation.MODIFY && profile.approvalMode == ApprovalPolicyMode.ALWAYS_ASK) {
+            return SafetyVerdict(Verdict.REQUIRE_CONFIRM, "主人设置为每次动作前询问（修改文件）", RULE_ALWAYS_ASK)
+        }
+        return SafetyVerdict(Verdict.ALLOW, "文件访问已通过安全策略校验")
     }
 
     /**

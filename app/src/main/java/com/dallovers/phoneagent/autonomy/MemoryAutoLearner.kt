@@ -20,6 +20,7 @@ data class MemoryCandidate(
     val confidence: Float = 0.7f,
     val actionText: String = "", // only used for HABIT_RULE
     val appRulePolicy: AppRulePolicy = AppRulePolicy.ASK_BEFORE_ACTION, // only for APP_RULE
+    val isUpdate: Boolean = false, // true = explicitly replace an existing value (e.g. change nickname)
 )
 
 /**
@@ -122,7 +123,7 @@ fun applyCandidate(store: OwnerMemoryStore, candidate: MemoryCandidate): Boolean
     val profile = store.profile.value
     return when (candidate.field) {
         MemoryField.IDENTITY_NOTE -> {
-            if (profile.identityNote.isNotBlank()) return false
+            if (profile.identityNote.isNotBlank() && !candidate.isUpdate) return false
             store.updateBasicProfile(
                 identityNote = candidate.proposedValue,
                 coursesCsv = profile.courses.joinToString(","),

@@ -3,10 +3,15 @@ package com.dallovers.phoneagent
 import android.app.Application
 import com.dallovers.phoneagent.autonomy.AmbientBriefingSynthesizer
 import com.dallovers.phoneagent.autonomy.AttachmentMatcher
+import com.dallovers.phoneagent.autonomy.CrossSourcePlanner
+import com.dallovers.phoneagent.autonomy.LlmMemoryLearner
 import com.dallovers.phoneagent.autonomy.LlmSignalInterpreter
 import com.dallovers.phoneagent.autonomy.MemoryPromptBridge
+import com.dallovers.phoneagent.autonomy.PassiveMemoryObserver
+import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
 import com.dallovers.phoneagent.autonomy.ProposalPriority
 import com.dallovers.phoneagent.autonomy.RuntimeContext
+import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import com.dallovers.phoneagent.autonomy.SignalToProposalEngine
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
@@ -52,12 +57,33 @@ class AgentApplication : Application() {
         private set
     lateinit var briefingSynthesizer: AmbientBriefingSynthesizer
         private set
+    lateinit var shortTermMemoryStore: ShortTermMemoryStore
+        private set
+    lateinit var llmMemoryLearner: LlmMemoryLearner
+        private set
+    lateinit var passiveMemoryObserver: PassiveMemoryObserver
+        private set
+    lateinit var crossSourcePlanner: CrossSourcePlanner
+        private set
+    lateinit var feedbackTracker: ProposalFeedbackTracker
+        private set
 
     override fun onCreate() {
         super.onCreate()
         proactiveStore = ProactiveStore(File(filesDir, "vela_proactive.json"))
         ownerMemoryStore = OwnerMemoryStore(File(filesDir, "vela_owner_memory.json"))
+        shortTermMemoryStore = ShortTermMemoryStore(File(filesDir, "vela_short_term_memory.json"))
         MemoryPromptBridge.install { ownerMemoryStore.profile.value }
+        MemoryPromptBridge.installShortTerm { shortTermMemoryStore.promptLines() }
+
+        val settingsStore = SettingsStore(this)
+        val llmClient = ChatClientLlmTextAdapter(
+            settingsProvider = { settingsStore.load() },
+        )
+        llmMemoryLearner = LlmMemoryLearner(client = llmClient)
+        passiveMemoryObserver = PassiveMemoryObserver()
+        crossSourcePlanner = CrossSourcePlanner(textClient = llmClient)
+        feedbackTracker = ProposalFeedbackTracker(storageFile = File(filesDir, "vela_feedback_tracker.json"))
 
         secondaryEngine = SecondaryDisplayEngine(this)
         controller = AgentController(
@@ -66,6 +92,8 @@ class AgentApplication : Application() {
             secondaryEngine = secondaryEngine,
             ownerMemoryProvider = { ownerMemoryStore.profile.value },
             ownerMemoryStore = ownerMemoryStore,
+            llmMemoryLearner = llmMemoryLearner,
+            shortTermMemoryStore = shortTermMemoryStore,
         )
         secondaryEngine.bindControllerHooks(
             onDisplayLost = { reason -> controller.interruptPhoneOperation(reason) },
@@ -79,9 +107,6 @@ class AgentApplication : Application() {
         proactiveNarrator = ProactiveNarrator()
         proactiveNotifications = ProactiveNotifications(this)
 
-        val llmClient = ChatClientLlmTextAdapter(
-            settingsProvider = { controller.loadSettings() },
-        )
         autonomyEngine = SignalToProposalEngine(
             interpreter = LlmSignalInterpreter(client = llmClient),
             attachmentMatcher = AttachmentMatcher(WorkspaceAttachmentIndex(this)),

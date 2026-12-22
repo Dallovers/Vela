@@ -132,5 +132,15 @@ class ConversationFileToolsTest {
         assertTrue(created.getBoolean("ok"))
         assertEquals("# 本周总结\n- 高数作业已完成", File(workspace, "summary.md").readText())
         assertFalse(prompts.last().isPhoneStorage)
+
+        // Sensitive file READ is gated by Member C's SafetyPolicyEvaluator.evaluateFileAccess.
+        File(phone, "Download/密码.txt").writeText("top-secret-password")
+        approveNext = false
+        val blockedRead = kotlinx.coroutines.runBlocking {
+            files.executeAsync("read_text", JSONObject().put("path", "phone/primary/Download/密码.txt"))
+        }
+        assertFalse(blockedRead.getBoolean("ok"))
+        assertFalse(blockedRead.has("text"))
+        assertEquals("读取敏感文件", prompts.last().operation)
     }
 }

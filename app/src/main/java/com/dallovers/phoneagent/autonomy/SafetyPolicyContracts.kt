@@ -61,3 +61,8 @@ enum class DisturbanceDecision {
     NORMAL,
     SILENT_ARCHIVE,
 }
+
+/** File operations gated by evaluateFileAccess. */
+enum class FileOperation {
+    READ, CREATE, MODIFY, DELETE,
+}

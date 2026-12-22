@@ -1,5 +1,9 @@
 package com.dallovers.phoneagent
 
+import com.dallovers.phoneagent.autonomy.FileOperation
+import com.dallovers.phoneagent.autonomy.SafetyPolicyEvaluator
+import com.dallovers.phoneagent.autonomy.Verdict
+import com.dallovers.phoneagent.memory.OwnerMemoryProfile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -32,6 +36,7 @@ internal class WorkspaceFileTools(
     private val isPhoneStorage: Boolean = false,
     private val confirmWrite: (suspend (PendingFileWrite) -> Boolean)? = null,
     private val onWritten: ((String) -> Unit)? = null,
+    private val profileProvider: () -> OwnerMemoryProfile = { OwnerMemoryProfile() },
 ) : FileTools {
     override val description = "可查看、新建或修改当前目录及子目录中的文本文件（写入前会弹出确认卡片经用户批准），路径相对该目录。" + DOCUMENT_GUIDE
 
@@ -70,12 +75,26 @@ internal class WorkspaceFileTools(
     }
 
     override suspend fun executeAsync(name: String, args: JSONObject): JSONObject {
+        val rawPath = args.optString("path").trim()
+        val displayPath = if (displayPrefix.isNotEmpty() && rawPath.isNotEmpty()) "$displayPrefix/$rawPath" else rawPath
+        if (name == "read_text" || name == "read_file") {
+            val verdict = SafetyPolicyEvaluator.evaluateFileAccess(displayPath, FileOperation.READ, profileProvider())
+            if (verdict.verdict == Verdict.BLOCK) {
+                return JSONObject().put("error", verdict.reason).put("path", displayPath)
+            }
+            if (verdict.mustAsk && !requestApproval(displayPath, "读取敏感文件", verdict.reason, 0)) {
+                return JSONObject()
+                    .put("ok", false)
+                    .put("approved", false)
+                    .put("path", displayPath)
+                    .put("message", "用户拒绝读取敏感文件，未向模型暴露内容")
+            }
+            return execute(name, args)
+        }
         if (name != "write_text" && name != "edit_text") return execute(name, args)
-        val path = args.getString("path").trim()
-        require(path.isNotEmpty()) { "请提供要写入的相对文件路径" }
-        validateRelativePath(path)
-        val full = listOf(directory, path).filter(String::isNotEmpty).joinToString("/")
-        val displayPath = if (displayPrefix.isNotEmpty()) "$displayPrefix/$path" else path
+        require(rawPath.isNotEmpty()) { "请提供要写入的相对文件路径" }
+        validateRelativePath(rawPath)
+        val full = listOf(directory, rawPath).filter(String::isNotEmpty).joinToString("/")
 
         return when (name) {
             "write_text" -> handleWriteText(full, displayPath, args)
@@ -93,6 +112,14 @@ internal class WorkspaceFileTools(
         val bytes = content.toByteArray(Charsets.UTF_8).size
         require(bytes <= WorkspaceFiles.MAX_BYTES) { "写入内容超过 1 MB 上限" }
 
+        val safety = SafetyPolicyEvaluator.evaluateFileAccess(
+            displayPath,
+            if (existed) FileOperation.MODIFY else FileOperation.CREATE,
+            profileProvider(),
+        )
+        if (safety.verdict == Verdict.BLOCK) {
+            return JSONObject().put("ok", false).put("approved", false).put("path", displayPath).put("message", safety.reason)
+        }
         val op = if (existed) "覆盖文件" else "新建文件"
         val preview = buildString {
             if (existed && existingText != null) {

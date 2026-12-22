@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import android.view.Display
+import com.dallovers.phoneagent.autonomy.LlmMemoryLearner
 import com.dallovers.phoneagent.autonomy.MemoryCandidate
+import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import com.dallovers.phoneagent.autonomy.applyCandidate
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
@@ -59,6 +61,8 @@ class AgentController(
     private val secondaryEngine: SecondaryDisplayEngine? = null,
     private val ownerMemoryProvider: () -> OwnerMemoryProfile = { OwnerMemoryProfile() },
     private val ownerMemoryStore: OwnerMemoryStore? = null,
+    private val llmMemoryLearner: LlmMemoryLearner? = null,
+    private val shortTermMemoryStore: ShortTermMemoryStore? = null,
 ) {
     private val appContext = context.applicationContext
     private val settingsStore = SettingsStore(context)
@@ -204,6 +208,7 @@ class AgentController(
                 isPhoneStorage = false,
                 confirmWrite = confirmWrite,
                 onWritten = onWorkspaceWritten,
+                profileProvider = ownerMemoryProvider,
             )
         } else {
             val storage = PhoneStorage(appContext)
@@ -220,6 +225,7 @@ class AgentController(
                         displayPrefix = "phone/${volume.id}",
                         isPhoneStorage = true,
                         confirmWrite = confirmWrite,
+                        profileProvider = ownerMemoryProvider,
                     )
                 }
             } else emptyMap()
@@ -233,6 +239,7 @@ class AgentController(
                         isPhoneStorage = false,
                         confirmWrite = confirmWrite,
                         onWritten = onWorkspaceWritten,
+                        profileProvider = ownerMemoryProvider,
                     )
                 },
                 shared = shared,
@@ -393,14 +400,38 @@ class AgentController(
         if (runCatching { TextAttachment.validateBatch(attachments, workspaceId) }.isFailure) return false
         if (attachments.isNotEmpty() && selected?.question != null) return false
         if (selected?.question != null) return answerQuestion(selected.id, selected.question.id, text)
-        runCatching {
-            val updatedCandidates = ChatMemorySuggestions.extractNew(
-                userMessage = text,
-                profile = ownerMemoryProvider(),
-                existingPending = state.value.pendingMemoryCandidates,
-            )
-            if (updatedCandidates != state.value.pendingMemoryCandidates) {
-                mutableState.update { it.copy(pendingMemoryCandidates = updatedCandidates) }
+        val learner = llmMemoryLearner
+        if (learner != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val profile = ownerMemoryProvider()
+                    val extraction = learner.extract(text, profile)
+                    extraction.shortTermMemories.forEach { item ->
+                        shortTermMemoryStore?.add(item)
+                    }
+                    if (extraction.candidates.isNotEmpty()) {
+                        mutableState.update { current ->
+                            current.copy(
+                                pendingMemoryCandidates = ChatMemorySuggestions.mergeCandidates(
+                                    extracted = extraction.candidates,
+                                    profile = ownerMemoryProvider(),
+                                    existingPending = current.pendingMemoryCandidates,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            runCatching {
+                val updatedCandidates = ChatMemorySuggestions.extractNew(
+                    userMessage = text,
+                    profile = ownerMemoryProvider(),
+                    existingPending = state.value.pendingMemoryCandidates,
+                )
+                if (updatedCandidates != state.value.pendingMemoryCandidates) {
+                    mutableState.update { it.copy(pendingMemoryCandidates = updatedCandidates) }
+                }
             }
         }
         if (replaceCurrent && selected != null && selected.status in setOf(SessionStatus.RUNNING, SessionStatus.PAUSED, SessionStatus.FAILED)) {

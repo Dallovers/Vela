@@ -2,11 +2,19 @@ package com.dallovers.phoneagent.proactive
 
 import android.content.Context
 import com.dallovers.phoneagent.AgentApplication
+import com.dallovers.phoneagent.UserUploadedFilesRegistry
+import com.dallovers.phoneagent.WorkspacePaths
+import com.dallovers.phoneagent.autonomy.CalendarSlot
+import com.dallovers.phoneagent.autonomy.CrossSourceContext
+import com.dallovers.phoneagent.autonomy.MemoryCandidate
+import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
+import com.dallovers.phoneagent.autonomy.applyCandidate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -36,6 +44,9 @@ object ProactiveRuntime {
     @Volatile
     private var lastCalendarCheckAt = 0L
 
+    @Volatile
+    private var lastAutonomyPassAt = 0L
+
     fun start(context: Context) {
         val app = context.applicationContext as? AgentApplication ?: return
         runCatching { ScreenshotWatcher.register(app) }
@@ -49,6 +60,7 @@ object ProactiveRuntime {
                     runCatching { ProactiveScheduler.sync(app, snapshot) }
                     runCatching { ScreenshotWatcher.register(app) }
                     runCatching { maybeCheckCalendarSoon(app, snapshot) }
+                    runCatching { maybeRunAutonomyPass(app, snapshot) }
                 }
             }
             scope.launch {
@@ -137,6 +149,68 @@ object ProactiveRuntime {
         return updated
     }
 
+    private fun maybeRunAutonomyPass(app: AgentApplication, snapshot: ProactiveSnapshot) {
+        val now = System.currentTimeMillis()
+        if (now - lastAutonomyPassAt < AUTONOMY_PASS_INTERVAL_MS) return
+        lastAutonomyPassAt = now
+        scope.launch {
+            runCatching {
+                val uploadedNames = UserUploadedFilesRegistry(File(app.filesDir, "vela_user_uploads.json"))
+                    .list(WorkspacePaths.DEFAULT)
+                    .toList()
+                val upcomingEvents = CalendarTool.upcoming(app, now, 48L * 60L * 60L * 1000L)
+                val profile = app.ownerMemoryStore.profile.value
+
+                // 1. Passive memory observation: silently learn low-risk courses from uploaded files/signals/calendar.
+                val passiveCandidates = app.passiveMemoryObserver.observe(
+                    uploadedFileNames = uploadedNames,
+                    recentSignals = snapshot.signals.take(30),
+                    calendarTitles = upcomingEvents.map { it.title },
+                    currentProfile = profile,
+                )
+                passiveCandidates.filter { it.autoApplySafe }.forEach { item ->
+                    applyCandidate(
+                        app.ownerMemoryStore,
+                        MemoryCandidate(
+                            field = item.field,
+                            proposedValue = item.proposedValue,
+                            reason = item.reason,
+                            confidence = item.confidence,
+                            actionText = item.actionText,
+                            appRulePolicy = item.appRulePolicy,
+                        ),
+                    )
+                }
+
+                // 2. Cross-source reasoning: surface schedule conflicts & hidden todos without noise.
+                if (snapshot.signals.isEmpty() && upcomingEvents.isEmpty()) return@launch
+                val context = CrossSourceContext(
+                    signals = snapshot.signals.take(15),
+                    calendarEvents = upcomingEvents.map {
+                        CalendarSlot(it.title, it.beginAt, it.endAt, it.location)
+                    },
+                    attachments = WorkspaceAttachmentIndex(app).list(),
+                    profile = app.ownerMemoryStore.profile.value,
+                    shortTermMemories = app.shortTermMemoryStore.all(now),
+                    nowMillis = now,
+                )
+                val nudges = app.crossSourcePlanner.plan(context)
+                nudges.forEach { nudge ->
+                    val stableId = "cross-${nudge.kind.name.lowercase(Locale.ROOT)}-${nudge.proposal.title.hashCode() and 0x7fffffff}"
+                    if (app.proactiveStore.hasProposal(stableId)) return@forEach
+                    val proposal = nudge.proposal.copy(
+                        id = stableId,
+                        situation = nudge.proposal.title,
+                        assistantPitch = nudge.proposal.summary,
+                    )
+                    app.proactiveStore.upsertProposal(proposal)
+                    runCatching { app.proactiveNotifications.notifyProposal(proposal) }
+                }
+            }
+        }
+    }
+
     private const val CALENDAR_APP = "calendar"
     private const val CALENDAR_CHECK_INTERVAL_MS = 60_000L
+    private const val AUTONOMY_PASS_INTERVAL_MS = 120_000L
 }

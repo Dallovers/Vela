@@ -18,8 +18,20 @@ object ChatMemorySuggestions {
         profile: OwnerMemoryProfile,
         existingPending: List<MemoryCandidate> = emptyList(),
         maxPending: Int = 3,
+    ): List<MemoryCandidate> = mergeCandidates(
+        extracted = learner.extract(userMessage),
+        profile = profile,
+        existingPending = existingPending,
+        maxPending = maxPending,
+    )
+
+    fun mergeCandidates(
+        extracted: List<MemoryCandidate>,
+        profile: OwnerMemoryProfile,
+        existingPending: List<MemoryCandidate> = emptyList(),
+        maxPending: Int = 3,
     ): List<MemoryCandidate> {
-        val fresh = learner.extract(userMessage).filter { candidate ->
+        val fresh = extracted.filter { candidate ->
             !isAlreadyKnown(candidate, profile) &&
                 existingPending.none { sameCandidate(it, candidate) }
         }
@@ -27,7 +39,9 @@ object ChatMemorySuggestions {
     }
 
     fun isAlreadyKnown(candidate: MemoryCandidate, profile: OwnerMemoryProfile): Boolean = when (candidate.field) {
-        MemoryField.IDENTITY_NOTE -> profile.identityNote.isNotBlank()
+        MemoryField.IDENTITY_NOTE ->
+            if (candidate.isUpdate) profile.identityNote.equals(candidate.proposedValue.trim(), ignoreCase = true)
+            else profile.identityNote.isNotBlank()
         MemoryField.COURSE -> profile.courses.any { it.equals(candidate.proposedValue.trim(), ignoreCase = true) }
         MemoryField.QUIET_HOURS -> profile.quietHours.trim() == candidate.proposedValue.trim()
         MemoryField.HABIT_RULE -> profile.habitRules.any {
