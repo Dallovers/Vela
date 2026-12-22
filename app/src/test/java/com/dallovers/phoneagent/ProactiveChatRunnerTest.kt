@@ -61,7 +61,7 @@ class ProactiveChatRunnerTest {
         assertEquals(1, bodies.size)
         assertTrue(bodies[0].getBoolean("stream"))
         assertEquals("deepseek-chat", bodies[0].getString("model"))
-        assertEquals(4096, bodies[0].getInt("max_tokens"))
+        assertEquals(8192, bodies[0].getInt("max_tokens"))
         assertEquals("auto", bodies[0].getString("tool_choice"))
         assertEquals(5, bodies[0].getJSONArray("tools").length())
     }
@@ -423,5 +423,53 @@ class ProactiveChatRunnerTest {
         val unknown = describeProactiveToolStep("delete_file", JSONObject(), JSONObject().put("ok", true))
         assertEquals("delete_file", unknown.label)
         assertTrue(unknown.ok && unknown.done)
+    }
+
+    @Test
+    fun accumulatorCapturesReasoningWithoutShowingInVisibleTextAndRunnerEchoesItOnToolTurn() = kotlinx.coroutines.runBlocking {
+        val acc = ProactiveStreamAccumulator()
+        assertFalse(acc.accept("""{"choices":[{"delta":{"reasoning_content":"先查目录"}}]}"""))
+        assertEquals("", acc.text)
+        assertEquals("先查目录", acc.reasoningContent)
+
+        val requests = mutableListOf<JSONObject>()
+        var round = 0
+        val transport = ProactiveChatTransport { _, body, _ ->
+            requests += JSONObject(body.toString())
+            if (round++ == 0) {
+                ProactiveStreamOutcome(
+                    text = "",
+                    toolCalls = listOf(ProactiveStreamToolCall("call_r1", "list_directory", """{"path":"workspace"}""")),
+                    finishReason = "tool_calls",
+                    reasoningContent = "先列出工作区文件",
+                )
+            } else {
+                ProactiveStreamOutcome(text = "目录已查看。", toolCalls = emptyList(), finishReason = "stop")
+            }
+        }
+        val fakeTools = object : FileTools {
+            override val description: String = "可用目录：workspace/ 与 phone/内部存储/"
+            override fun execute(name: String, arguments: JSONObject): JSONObject =
+                JSONObject().put("ok", true).put("entries", JSONArray())
+        }
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", "你是 Vela"))
+            .put(JSONObject().put("role", "user").put("content", "看看工作区"))
+        val answer = ProactiveChatRunner(transport).run(
+            messages = messages,
+            settings = ModelSettings("https://api.deepseek.com", "deepseek-chat", "sk-test", thinking = true),
+            tools = fakeTools,
+            onDelta = {},
+            onStep = {},
+        )
+        assertEquals("目录已查看。", answer)
+        assertEquals(2, requests.size)
+        assertEquals(8192, requests[0].getInt("max_tokens"))
+        val sysContent = requests[0].getJSONArray("messages").getJSONObject(0).getString("content")
+        assertTrue(sysContent.contains("phone/内部存储/"))
+        val round2Messages = requests[1].getJSONArray("messages")
+        val assistantMsg = round2Messages.getJSONObject(2)
+        assertEquals("assistant", assistantMsg.getString("role"))
+        assertEquals("先列出工作区文件", assistantMsg.getString("reasoning_content"))
     }
 }

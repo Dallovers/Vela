@@ -236,12 +236,23 @@ private fun AgentScreen(
     val drawerFocus = LocalFocusManager.current
     val uiScope = rememberCoroutineScope()
     val settings = ModelSettings(endpoint.trim(), model.trim(), key, thinking)
-    val proactiveResponder = remember(controller, proactiveStore, notificationHistory, memoryStore) {
+    val proactiveResponder = remember(controller, proactiveStore, notificationHistory, memoryStore, shortTermMemoryStore) {
         ProactiveChatResponder(
             controller = controller,
             store = proactiveStore,
             notificationHistory = notificationHistory,
-            ownerSummary = { memoryStore.profile.value.toPromptSummary() },
+            ownerSummary = {
+                buildString {
+                    val longTerm = memoryStore.profile.value.toPromptSummary()
+                    if (longTerm.isNotBlank()) append(longTerm)
+                    val shortLines = runCatching { shortTermMemoryStore.promptLines() }.getOrDefault(emptyList())
+                    if (shortLines.isNotEmpty()) {
+                        if (isNotEmpty()) append("\n")
+                        append("【主人近期在忙】\n")
+                        append(shortLines.joinToString("\n"))
+                    }
+                }
+            },
         )
     }
     val sendProactivePrompt: (String, ConversationMode) -> Unit = { raw, targetMode ->

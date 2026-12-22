@@ -39,6 +39,7 @@ data class ProactiveStreamOutcome(
     val text: String,
     val toolCalls: List<ProactiveStreamToolCall>,
     val finishReason: String,
+    val reasoningContent: String = "",
 )
 
 /**
@@ -64,12 +65,14 @@ internal class ProactiveStreamAccumulator {
     }
 
     private val content = StringBuilder()
+    private val reasoning = StringBuilder()
     private val partialCalls = LinkedHashMap<Int, PartialCall>()
 
     var finishReason: String = ""
         private set
 
     val text: String get() = content.toString()
+    val reasoningContent: String get() = reasoning.toString()
 
     /** Feeds one SSE `data:` payload; returns true when the visible text changed. */
     fun accept(data: String): Boolean {
@@ -79,6 +82,10 @@ internal class ProactiveStreamAccumulator {
         if (!choice.isNull("finish_reason")) finishReason = choice.optString("finish_reason")
         val delta = choice.optJSONObject("delta") ?: return false
         var changed = false
+        val thought = delta.opt("reasoning_content") as? String
+        if (!thought.isNullOrEmpty() && reasoning.length + thought.length <= MAX_TEXT_CHARS) {
+            reasoning.append(thought)
+        }
         val piece = delta.opt("content") as? String
         if (!piece.isNullOrEmpty()) {
             require(content.length + piece.length <= MAX_TEXT_CHARS) { "回复过长" }
@@ -110,6 +117,10 @@ internal class ProactiveStreamAccumulator {
     /** Accepts a plain non-streaming `choices[0].message` payload (some proxies ignore stream=true). */
     fun acceptMessage(message: JSONObject, finish: String) {
         finishReason = finish
+        val thought = message.opt("reasoning_content") as? String
+        if (!thought.isNullOrEmpty() && reasoning.length + thought.length <= MAX_TEXT_CHARS) {
+            reasoning.append(thought)
+        }
         val body = message.opt("content") as? String
         if (!body.isNullOrEmpty()) {
             require(content.length + body.length <= MAX_TEXT_CHARS) { "回复过长" }
@@ -224,6 +235,7 @@ internal class ProactiveStreamingTransport(
                                         text = accumulator.text,
                                         toolCalls = accumulator.toolCalls(),
                                         finishReason = accumulator.finishReason.ifBlank { "stop" },
+                                        reasoningContent = accumulator.reasoningContent,
                                     ),
                                 )
                             }
@@ -272,13 +284,22 @@ internal class ProactiveChatRunner(
         onStep: (ProactiveToolStep) -> Unit,
     ): String {
         val conversation = JSONArray(messages.toString())
+        if (tools != null && tools.description.isNotBlank() && conversation.length() > 0) {
+            val first = conversation.optJSONObject(0)
+            if (first?.optString("role") == "system") {
+                val base = first.optString("content")
+                if (!base.contains(tools.description)) {
+                    first.put("content", "$base\n${tools.description}")
+                }
+            }
+        }
         var callsLeft = MAX_TOOL_CALLS
         while (true) {
             val body = ModelProtocol.options(
                 JSONObject()
                     .put("model", settings.model.trim())
                     .put("stream", true)
-                    .put("max_tokens", 4096)
+                    .put("max_tokens", if (settings.thinking) 8192 else 4096)
                     .put("messages", conversation),
                 official = settings.endpoint.trim().contains("api.deepseek.com"),
                 thinking = settings.thinking,
@@ -306,24 +327,26 @@ internal class ProactiveChatRunner(
                 if (text.isNotEmpty()) return text
                 error("本轮文件操作次数已用完")
             }
-            conversation.put(
-                JSONObject()
-                    .put("role", "assistant")
-                    .put("content", if (outcome.text.isBlank()) JSONObject.NULL else outcome.text)
-                    .put("tool_calls", JSONArray().apply {
-                        calls.forEach { call ->
-                            put(
-                                JSONObject()
-                                    .put("id", call.id)
-                                    .put("type", "function")
-                                    .put(
-                                        "function",
-                                        JSONObject().put("name", call.name).put("arguments", call.arguments),
-                                    ),
-                            )
-                        }
-                    }),
-            )
+            val assistantMsg = JSONObject()
+                .put("role", "assistant")
+                .put("content", if (outcome.text.isBlank()) JSONObject.NULL else outcome.text)
+                .put("tool_calls", JSONArray().apply {
+                    calls.forEach { call ->
+                        put(
+                            JSONObject()
+                                .put("id", call.id)
+                                .put("type", "function")
+                                .put(
+                                    "function",
+                                    JSONObject().put("name", call.name).put("arguments", call.arguments),
+                                ),
+                        )
+                    }
+                })
+            if (outcome.reasoningContent.isNotEmpty()) {
+                assistantMsg.put("reasoning_content", outcome.reasoningContent)
+            }
+            conversation.put(assistantMsg)
             calls.forEach { call ->
                 callsLeft--
                 val args = runCatching { JSONObject(call.arguments.trim().ifEmpty { "{}" }) }.getOrNull()
