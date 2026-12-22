@@ -126,6 +126,17 @@ data class ProactiveActionLog(
     val timestamp: Long = System.currentTimeMillis(),
 )
 
+/** One message bubble in the conversational Proactive Chat stream (Vela proactive messages + user replies). */
+data class ProactiveChatMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val role: String,
+    val text: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val sourceLabel: String = "",
+    val proposalId: String = "",
+    val attachmentHint: String = "",
+)
+
 /** One app the owner allows Vela to observe (notification history + keyword triggers). */
 data class WhitelistApp(
     val packageName: String,
@@ -143,6 +154,8 @@ data class ProactiveSnapshot(
     val signals: List<ProactiveSignal> = emptyList(),
     /** Owner-editable notification listener whitelist (defaults to the built-in apps). */
     val whitelist: List<WhitelistApp> = defaultWhitelist(),
+    /** Conversational message stream (oldest -> newest) for the chat-style Proactive screen. */
+    val chatMessages: List<ProactiveChatMessage> = emptyList(),
 ) {
     val pendingProposals: List<ProactiveProposal>
         get() = proposals.filter { it.status == ProposalStatus.PENDING }
@@ -211,8 +224,27 @@ class ProactiveStore(private val storageFile: File) {
     fun addProposal(proposal: ProactiveProposal) {
         update { current ->
             val next = (listOf(proposal) + current.proposals).take(80)
-            current.copy(proposals = next)
+            current.copy(
+                proposals = next,
+                chatMessages = appendProposalChatMessage(current.chatMessages, proposal),
+            )
         }
+    }
+
+    @Synchronized
+    fun appendChatMessage(message: ProactiveChatMessage) {
+        val cleanText = message.text.trim()
+        if (cleanText.isEmpty()) return
+        update { current ->
+            current.copy(
+                chatMessages = (current.chatMessages + message.copy(text = cleanText.take(2000))).takeLast(MAX_CHAT_MESSAGES),
+            )
+        }
+    }
+
+    @Synchronized
+    fun clearChatMessages() {
+        update { current -> current.copy(chatMessages = emptyList()) }
     }
 
     @Synchronized
@@ -249,7 +281,10 @@ class ProactiveStore(private val storageFile: File) {
             } else {
                 current.proposals
             }
-            current.copy(proposals = (listOf(proposal) + remaining).take(80))
+            current.copy(
+                proposals = (listOf(proposal) + remaining).take(80),
+                chatMessages = appendProposalChatMessage(current.chatMessages, proposal),
+            )
         }
     }
 
@@ -271,9 +306,21 @@ class ProactiveStore(private val storageFile: File) {
     fun updateProposal(proposalId: String, transform: (ProactiveProposal) -> ProactiveProposal) {
         update { current ->
             if (current.proposals.none { it.id == proposalId }) return@update current
-            current.copy(
-                proposals = current.proposals.map { if (it.id == proposalId) transform(it) else it },
-            )
+            var updatedTarget: ProactiveProposal? = null
+            val nextProposals = current.proposals.map {
+                if (it.id == proposalId) {
+                    transform(it).also { next -> updatedTarget = next }
+                } else it
+            }
+            val nextChats = updatedTarget?.let { target ->
+                val refreshedText = formatProposalChatText(target)
+                current.chatMessages.map { msg ->
+                    if (msg.proposalId == proposalId && msg.role == "assistant") {
+                        msg.copy(text = refreshedText, attachmentHint = target.relatedAttachmentHint)
+                    } else msg
+                }
+            } ?: current.chatMessages
+            current.copy(proposals = nextProposals, chatMessages = nextChats)
         }
     }
 
@@ -295,6 +342,7 @@ class ProactiveStore(private val storageFile: File) {
                 signals = signals,
                 proposals = proposals,
                 actionLogs = (listOf(log) + current.actionLogs).take(120),
+                chatMessages = if (proposal != null) appendProposalChatMessage(current.chatMessages, proposal) else current.chatMessages,
             )
         }
     }
@@ -450,12 +498,23 @@ class ProactiveStore(private val storageFile: File) {
             val logs = root.optJSONArray("actionLogs").toLogList()
             val signals = root.optJSONArray("signals").toSignalList()
             val whitelist = root.optJSONArray("whitelist")?.toWhitelistList() ?: ProactiveSnapshot.defaultWhitelist()
+            val savedChats = root.optJSONArray("chatMessages").toChatMessageList()
+            val chatMessages = if (savedChats.isNotEmpty()) {
+                savedChats
+            } else {
+                proposals
+                    .filter { it.status == ProposalStatus.PENDING && it.level != AutonomyLevel.L1_SILENT }
+                    .take(6)
+                    .asReversed()
+                    .map { toChatMessage(it) }
+            }
             ProactiveSnapshot(
                 proposals = proposals,
                 rules = rules,
                 actionLogs = logs,
                 signals = signals,
                 whitelist = whitelist,
+                chatMessages = chatMessages,
             )
         }.getOrElse { ProactiveSnapshot() }
     }
@@ -540,6 +599,19 @@ class ProactiveStore(private val storageFile: File) {
                         put(JSONObject().apply {
                             put("packageName", app.packageName)
                             put("label", app.label)
+                        })
+                    }
+                })
+                put("chatMessages", JSONArray().apply {
+                    snapshot.chatMessages.forEach { msg ->
+                        put(JSONObject().apply {
+                            put("id", msg.id)
+                            put("role", msg.role)
+                            put("text", msg.text)
+                            put("timestamp", msg.timestamp)
+                            put("sourceLabel", msg.sourceLabel)
+                            put("proposalId", msg.proposalId)
+                            put("attachmentHint", msg.attachmentHint)
                         })
                     }
                 })
@@ -674,8 +746,62 @@ class ProactiveStore(private val storageFile: File) {
         return result.take(ProactiveSignalPolicy.MAX_WHITELIST_APPS)
     }
 
+    private fun appendProposalChatMessage(
+        existing: List<ProactiveChatMessage>,
+        proposal: ProactiveProposal,
+    ): List<ProactiveChatMessage> {
+        if (proposal.level == AutonomyLevel.L1_SILENT) return existing
+        if (existing.any { it.proposalId == proposal.id }) return existing
+        return (existing + toChatMessage(proposal)).takeLast(MAX_CHAT_MESSAGES)
+    }
+
+    private fun toChatMessage(proposal: ProactiveProposal): ProactiveChatMessage = ProactiveChatMessage(
+        role = "assistant",
+        text = formatProposalChatText(proposal),
+        timestamp = proposal.createdAt,
+        sourceLabel = proposal.sourceLabel.ifBlank { proposal.source.label },
+        proposalId = proposal.id,
+        attachmentHint = proposal.relatedAttachmentHint,
+    )
+
+    private fun formatProposalChatText(proposal: ProactiveProposal): String {
+        val pitch = proposal.assistantPitch.trim()
+        val situation = proposal.situation.trim()
+        val summary = proposal.summary.trim()
+        val title = proposal.title.trim()
+        return when {
+            pitch.isNotBlank() -> pitch
+            situation.isNotBlank() -> situation
+            summary.isNotBlank() -> summary
+            else -> title.ifBlank { "我有条新消息想跟你说。" }
+        }.take(600)
+    }
+
+    private fun JSONArray?.toChatMessageList(): List<ProactiveChatMessage> {
+        if (this == null) return emptyList()
+        return buildList {
+            for (i in 0 until length()) {
+                val obj = optJSONObject(i) ?: continue
+                val text = obj.optString("text").trim()
+                if (text.isEmpty()) continue
+                add(
+                    ProactiveChatMessage(
+                        id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        role = if (obj.optString("role") == "user") "user" else "assistant",
+                        text = text.take(2000),
+                        timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
+                        sourceLabel = obj.optString("sourceLabel"),
+                        proposalId = obj.optString("proposalId"),
+                        attachmentHint = obj.optString("attachmentHint"),
+                    ),
+                )
+            }
+        }.takeLast(MAX_CHAT_MESSAGES)
+    }
+
     companion object {
         const val DEFAULT_BRIEF_TTL_MS = 24L * 60L * 60L * 1000L
+        private const val MAX_CHAT_MESSAGES = 120
     }
 }
 

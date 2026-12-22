@@ -14,6 +14,7 @@ import com.dallovers.phoneagent.proactive.NotificationHistoryStore
 import com.dallovers.phoneagent.proactive.ProactiveActions
 import com.dallovers.phoneagent.proactive.ProactiveFeedbackLedger
 import com.dallovers.phoneagent.proactive.ProactiveNarrator
+import com.dallovers.phoneagent.proactive.ProactiveNotifications
 import com.dallovers.phoneagent.proactive.ProactiveRuntime
 import com.dallovers.phoneagent.proactive.ProactiveSignalHub
 import com.dallovers.phoneagent.proactive.ProactiveSignalPolicy
@@ -45,6 +46,8 @@ class AgentApplication : Application() {
         private set
     lateinit var proactiveNarrator: ProactiveNarrator
         private set
+    lateinit var proactiveNotifications: ProactiveNotifications
+        private set
     lateinit var autonomyEngine: SignalToProposalEngine
         private set
     lateinit var briefingSynthesizer: AmbientBriefingSynthesizer
@@ -74,6 +77,7 @@ class AgentApplication : Application() {
         notificationHistory = NotificationHistoryStore(File(filesDir, "vela_notification_history.json"))
         feedbackLedger = ProactiveFeedbackLedger(File(filesDir, "vela_proactive_feedback.json"))
         proactiveNarrator = ProactiveNarrator()
+        proactiveNotifications = ProactiveNotifications(this)
 
         val llmClient = ChatClientLlmTextAdapter(
             settingsProvider = { controller.loadSettings() },
@@ -133,7 +137,7 @@ class AgentApplication : Application() {
                         }
                     }
                 }
-                description.proposal.copy(
+                val finalProposal = description.proposal.copy(
                     sourceLabel = friendlySource,
                     situation = description.proposal.title,
                     assistantPitch = description.assistantPitch,
@@ -143,6 +147,8 @@ class AgentApplication : Application() {
                     sourceApp = signal.sourceApp,
                     conversationKey = "${signal.sourceApp}|${signal.title.take(40)}",
                 )
+                runCatching { proactiveNotifications.notifyProposal(finalProposal) }
+                finalProposal
             },
         )
         runCatching { ProactiveRuntime.start(this) }

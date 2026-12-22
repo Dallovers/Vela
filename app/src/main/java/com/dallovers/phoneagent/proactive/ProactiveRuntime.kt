@@ -94,7 +94,10 @@ object ProactiveRuntime {
             if (snapshot.proposals.any { it.id == proposal.id }) return@forEach
             app.proactiveStore.upsertProposal(proposal)
             if (narrationAttempted.add(proposal.id)) {
-                scope.launch { runCatching { narrateProposal(app, proposal) } }
+                scope.launch {
+                    val narrated = runCatching { narrateProposal(app, proposal) }.getOrNull()
+                    runCatching { app.proactiveNotifications.notifyProposal(narrated ?: proposal) }
+                }
             }
         }
     }
@@ -124,12 +127,14 @@ object ProactiveRuntime {
         }
     }
 
-    private suspend fun narrateProposal(app: AgentApplication, proposal: ProactiveProposal) {
-        val settings = runCatching { app.controller.loadSettings() }.getOrNull() ?: return
-        val narrated = app.proactiveNarrator.narrate(settings, proposal) ?: return
+    private suspend fun narrateProposal(app: AgentApplication, proposal: ProactiveProposal): ProactiveProposal? {
+        val settings = runCatching { app.controller.loadSettings() }.getOrNull() ?: return null
+        val narrated = app.proactiveNarrator.narrate(settings, proposal) ?: return null
+        val updated = ProactiveNarration.applyTo(proposal, narrated)
         app.proactiveStore.updateProposal(proposal.id) { current ->
             ProactiveNarration.applyTo(current, narrated)
         }
+        return updated
     }
 
     private const val CALENDAR_APP = "calendar"

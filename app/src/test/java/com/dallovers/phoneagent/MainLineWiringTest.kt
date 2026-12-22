@@ -14,7 +14,13 @@ import com.dallovers.phoneagent.autonomy.applyCandidate
 import com.dallovers.phoneagent.memory.ApprovalPolicyMode
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
+import com.dallovers.phoneagent.proactive.AutonomyLevel
+import com.dallovers.phoneagent.proactive.ProactiveChatMessage
+import com.dallovers.phoneagent.proactive.ProactiveNarration
+import com.dallovers.phoneagent.proactive.ProactiveNotifications
+import com.dallovers.phoneagent.proactive.ProactiveProposal
 import com.dallovers.phoneagent.proactive.ProactiveSignal
+import com.dallovers.phoneagent.proactive.ProactiveStore
 import com.dallovers.phoneagent.proactive.SignalSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -216,5 +222,43 @@ class MainLineWiringTest {
         } finally {
             MemoryPromptBridge.install { null }
         }
+    }
+
+    @Test
+    fun proactiveChatStreamSyncsProposalsPersistsRepliesAndFormatsNotifications() {
+        val file = File(temp.root, "proactive_chat.json")
+        val store = ProactiveStore(file)
+        val proposal = ProactiveProposal(
+            source = SignalSource.NOTIFICATION,
+            sourceLabel = "QQ · 通知",
+            title = "微积分作业提醒",
+            summary = "周五截止",
+            recommendedPrompt = "整理作业",
+            assistantPitch = "我看到金老师在 QQ 群发了微积分作业，周五截止，要我帮你先理一下要点吗？",
+            relatedAttachmentHint = "已关联课件：微积分-第3章.txt",
+            level = AutonomyLevel.L2_PROPOSE,
+        )
+        store.addProposal(proposal)
+        assertEquals(1, store.state.value.chatMessages.size)
+        assertEquals("assistant", store.state.value.chatMessages.first().role)
+        assertTrue(store.state.value.chatMessages.first().text.contains("微积分作业"))
+        assertEquals("已关联课件：微积分-第3章.txt", store.state.value.chatMessages.first().attachmentHint)
+
+        store.appendChatMessage(ProactiveChatMessage(role = "user", text = "好呀，帮我列一下重点"))
+        val reloaded = ProactiveStore(file)
+        assertEquals(2, reloaded.state.value.chatMessages.size)
+        assertEquals("user", reloaded.state.value.chatMessages.last().role)
+
+        val msgs = ProactiveNarration.chatMessages(
+            history = reloaded.state.value.chatMessages,
+            userMessage = "明晚前能做完吗",
+            ownerSummary = "主人信息：小陈",
+            recentProposals = reloaded.state.value.proposals,
+        )
+        assertTrue(msgs.length() >= 4)
+        assertTrue(msgs.getJSONObject(0).getString("content").contains("小陈"))
+
+        assertEquals("Vela · QQ · 通知", ProactiveNotifications.buildNotificationTitle(proposal))
+        assertTrue(ProactiveNotifications.buildNotificationBody(proposal).contains("微积分作业"))
     }
 }

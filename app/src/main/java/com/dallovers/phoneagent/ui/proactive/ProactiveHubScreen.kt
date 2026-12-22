@@ -11,9 +11,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,9 +25,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,13 +49,12 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Muse / Ambient-AI style proactive page (Member B, phase 2).
+ * Chat-first Proactive Assistant screen.
  *
- * Layout, top to bottom:
- * 1. one calm natural-language briefing sentence + "规则" / "通知历史" entries;
- * 2. "此刻焦点": at most 1-2 focus cards — light source + time, one bold sentence,
- *    ≤2 lines of AI suggestion, scene action chips, "跟 Vela 聊聊这件事…", "暂不需要";
- * 3. folded "静默动态": low-priority notifications, folded proposals and archived history.
+ * Vela proactively sends conversational messages into this feed (and posts Android system
+ * notifications) whenever important notifications, screenshots, calendar events, or patrols
+ * arrive. The owner can reply naturally right here in multi-turn chat, use quick-reply chips,
+ * or hand off any topic to phone/secondary-display execution.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,271 +67,297 @@ fun ProactiveHubScreen(
     feedback: ProactiveFeedbackLedger? = null,
     onOpenChat: ((ProactiveProposal, String) -> Unit)? = null,
     summarizer: (suspend (List<NotificationRecord>) -> String?)? = null,
+    onReplyInChat: (suspend (List<ProactiveChatMessage>, String) -> String)? = null,
+    onTestNotification: (() -> String)? = null,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val emptyRecords = remember { MutableStateFlow(emptyList<NotificationRecord>()) }
-    val emptyEvents = remember { MutableStateFlow(emptyList<FeedbackEvent>()) }
     val records by (history?.records ?: emptyRecords).collectAsStateWithLifecycle()
-    val feedbackEvents by (feedback?.events ?: emptyEvents).collectAsStateWithLifecycle()
 
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
-    val synthesizer = remember { LocalBriefingSynthesizer() }
-    val briefing = remember(records, snapshot.proposals, feedbackEvents) {
-        synthesizer.synthesize(records, snapshot.pendingProposals, feedback)
-    }
+    val focus = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+
     var showRules by rememberSaveable { mutableStateOf(false) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
     var showLedger by rememberSaveable { mutableStateOf(false) }
-    var digestExpanded by rememberSaveable { mutableStateOf(false) }
-    val enabledRules = snapshot.rules.count { it.enabled }
+    var draft by rememberSaveable { mutableStateOf("") }
+    var replying by remember { mutableStateOf(false) }
 
-    val accept: (ProactiveProposal, String) -> Unit = { proposal, note ->
-        feedback?.recordAcceptance(proposal.sourceApp, proposal.conversationKey)
-        if (store.hasProposal(proposal.id)) {
-            store.markProposalStatus(proposal.id, ProposalStatus.APPROVED, note)
+    val enabledRules = snapshot.rules.count { it.enabled }
+    val proposalsById = remember(snapshot.proposals) { snapshot.proposals.associateBy { it.id } }
+    val messages = snapshot.chatMessages
+
+    LaunchedEffect(messages.size, replying) {
+        val total = messages.size + if (replying) 1 else 0
+        if (total > 0) {
+            runCatching { listState.animateScrollToItem(total - 1) }
         }
     }
-    val dispatchChat: (ProactiveProposal, String) -> Unit = { proposal, message ->
-        val open = onOpenChat
-        if (open != null) open(proposal, message) else onExecuteProposal(proposal.copy(recommendedPrompt = message))
+
+    val sendUserReply: (String) -> Unit = { rawText ->
+        val clean = rawText.trim()
+        if (clean.isNotEmpty() && !replying) {
+            val historySnapshot = snapshot.chatMessages
+            store.appendChatMessage(ProactiveChatMessage(role = "user", text = clean))
+            draft = ""
+            focus.clearFocus()
+            replying = true
+            scope.launch {
+                val reply = runCatching {
+                    onReplyInChat?.invoke(historySnapshot, clean)
+                        ?: ProactiveNarration.localChatReply(clean, records, snapshot.proposals)
+                }.getOrElse {
+                    ProactiveNarration.localChatReply(clean, records, snapshot.proposals)
+                }
+                store.appendChatMessage(ProactiveChatMessage(role = "assistant", text = reply))
+                replying = false
+            }
+        }
     }
-    val handleDismiss: (ProactiveProposal) -> Unit = { proposal ->
+
+    val handleCalendarQuickAction: (ProactiveProposal) -> Unit = { proposal ->
+        when (val result = ProactiveActions.writeProposalToCalendar(context, proposal)) {
+            ProposalCalendarResult.NoDeadline ->
+                Toast.makeText(context, "这条消息里没有识别到明确的截止时间", Toast.LENGTH_SHORT).show()
+            is ProposalCalendarResult.Ready -> when (val write = result.write) {
+                is CalendarWriteOutcome.Inserted -> {
+                    feedback?.recordAcceptance(proposal.sourceApp, proposal.conversationKey)
+                    if (store.hasProposal(proposal.id)) {
+                        store.markProposalStatus(proposal.id, ProposalStatus.COMPLETED, "已写入系统日历")
+                    }
+                    store.appendChatMessage(
+                        ProactiveChatMessage(
+                            role = "assistant",
+                            text = "好嘞，已经帮你把「${result.draft.title}」记进系统日历啦 ✓",
+                            sourceLabel = "系统日历",
+                        ),
+                    )
+                }
+                is CalendarWriteOutcome.NeedPermission ->
+                    launchCalendarEditor(context, write.fallbackIntent, "打开系统日历确认时间")
+                is CalendarWriteOutcome.NoCalendar ->
+                    launchCalendarEditor(context, write.fallbackIntent, "没有可写入的日历账户，已打开日历编辑器")
+                is CalendarWriteOutcome.Failed ->
+                    launchCalendarEditor(context, write.fallbackIntent, write.message)
+            }
+        }
+    }
+
+    val handleDismissProposal: (ProactiveProposal) -> Unit = { proposal ->
         feedback?.recordDismissal(proposal.sourceApp, proposal.conversationKey)
         if (store.hasProposal(proposal.id)) {
             store.markProposalStatus(proposal.id, ProposalStatus.DISMISSED, "主人点了暂不需要")
         }
     }
-    val handleAction: (ProactiveProposal, ProposalActionOption) -> Unit = { proposal, option ->
-        if (option.kind == ProposalActionOption.KIND_CALENDAR) {
-            when (val result = ProactiveActions.writeProposalToCalendar(context, proposal)) {
-                ProposalCalendarResult.NoDeadline ->
-                    Toast.makeText(context, "这条建议里没有识别到明确的截止时间", Toast.LENGTH_SHORT).show()
-                is ProposalCalendarResult.Ready -> when (val write = result.write) {
-                    is CalendarWriteOutcome.Inserted -> {
-                        feedback?.recordAcceptance(proposal.sourceApp, proposal.conversationKey)
-                        if (store.hasProposal(proposal.id)) {
-                            store.markProposalStatus(proposal.id, ProposalStatus.COMPLETED, "已写入系统日历")
-                        }
-                        Toast.makeText(context, "已写入日历：${result.draft.title}", Toast.LENGTH_SHORT).show()
-                    }
-                    is CalendarWriteOutcome.NeedPermission ->
-                        launchCalendarEditor(context, write.fallbackIntent, "打开系统日历确认时间")
-                    is CalendarWriteOutcome.NoCalendar ->
-                        launchCalendarEditor(context, write.fallbackIntent, "没有可写入的日历账户，已打开日历编辑器")
-                    is CalendarWriteOutcome.Failed ->
-                        launchCalendarEditor(context, write.fallbackIntent, write.message)
-                }
-            }
-        } else {
-            accept(proposal, "主人选择：${option.label}")
-            if (option.label.contains("副屏")) {
-                onExecuteProposal(proposal.copy(recommendedPrompt = option.prompt))
-            } else {
-                dispatchChat(proposal, option.prompt)
-            }
+
+    val handleExecutePhone: (ProactiveProposal) -> Unit = { proposal ->
+        feedback?.recordAcceptance(proposal.sourceApp, proposal.conversationKey)
+        if (store.hasProposal(proposal.id)) {
+            store.markProposalStatus(proposal.id, ProposalStatus.APPROVED, "主人交给 Vela 执行")
         }
-    }
-    val handleChat: (ProactiveProposal, String) -> Unit = { proposal, message ->
-        accept(proposal, "主人想聊一聊这件事")
-        dispatchChat(proposal, message)
+        onExecuteProposal(proposal)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = VelaSpacing.lg, vertical = VelaSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(VelaSpacing.lg),
-    ) {
-        // 1. Calm briefing header
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
-            color = Color.Transparent,
-            border = BorderStroke(1.dp, if (colors.isDark) colors.outlineSubtle else Color.Transparent),
+    Column(modifier = modifier.fillMaxSize()) {
+        // Compact calm status bar at top of the proactive chat
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = VelaSpacing.lg, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
+            Box(Modifier.size(8.dp).clip(CircleShape).background(colors.mintPulse))
+            Text(
+                text = buildString {
+                    append(if (enabledRules > 0) "主动留意中" else "未开启监听规则")
+                    if (records.isNotEmpty()) append(" · 已记 ${records.size} 条通知")
+                    if (secondaryStatus.available) append(" · 副屏就绪")
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            CompactHeaderPill(
+                text = if (records.isNotEmpty()) "通知历史 ${records.size}" else "通知历史",
+                onClick = { showHistory = true },
+            )
+            CompactHeaderPill(
+                text = if (enabledRules > 0) "规则 $enabledRules" else "规则",
+                onClick = { showRules = true },
+            )
+        }
+        HorizontalDivider(color = colors.outlineSubtle.copy(alpha = 0.6f))
+
+        // Chat stream (oldest -> newest)
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (messages.isEmpty()) {
+                item(key = "welcome") {
+                    VelaChatGreeting(
+                        onSummarizeToday = { sendUserReply("帮我总结一下今天收到的通知，有要紧事吗？") },
+                        onSimulateMessage = {
+                            store.addPracticeProposal()
+                            onTestNotification?.invoke()
+                        },
+                        onOpenRules = { showRules = true },
+                    )
+                }
+            } else {
+                items(messages, key = { it.id }) { msg ->
+                    if (msg.role == "user") {
+                        UserProactiveBubble(message = msg)
+                    } else {
+                        val linked = msg.proposalId.takeIf { it.isNotBlank() }?.let { proposalsById[it] }
+                        VelaProactiveBubble(
+                            message = msg,
+                            proposal = linked,
+                            secondaryAvailable = secondaryStatus.available,
+                            onCalendar = { linked?.let(handleCalendarQuickAction) },
+                            onExecutePhone = { linked?.let(handleExecutePhone) },
+                            onQuickReply = { replyText ->
+                                if (linked != null && linked.status == ProposalStatus.PENDING) {
+                                    feedback?.recordAcceptance(linked.sourceApp, linked.conversationKey)
+                                    store.markProposalStatus(linked.id, ProposalStatus.APPROVED, "主人选择继续聊")
+                                }
+                                sendUserReply(replyText)
+                            },
+                            onDismiss = { linked?.let(handleDismissProposal) },
+                        )
+                    }
+                }
+            }
+
+            if (replying) {
+                item(key = "typing") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp, 18.dp, 18.dp, 18.dp),
+                            color = colors.surfaceCard,
+                            border = BorderStroke(1.dp, colors.outlineSubtle),
+                        ) {
+                            Text(
+                                text = "Vela 正在回复…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sticky bottom chat composer
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Brush.linearGradient(listOf(colors.heroStart, colors.heroEnd)))
-                    .padding(VelaSpacing.xl),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                QuickPromptChip("总结今天通知") {
+                    sendUserReply("帮我总结一下今天收到的通知，哪些最值得注意？")
+                }
+                QuickPromptChip("发一条测试通知") {
+                    val outcome = onTestNotification?.invoke() ?: "no_handler"
+                    val tip = when (outcome) {
+                        "posted" -> "已发送系统通知，下拉状态栏可以看到"
+                        "permission_denied" -> "请先在「规则」里开启通知推送权限"
+                        else -> "系统通知未启用，请检查应用通知权限"
+                    }
+                    Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
+                }
+                val latestTopic = snapshot.proposals.firstOrNull { it.status != ProposalStatus.DISMISSED }
+                if (latestTopic != null) {
+                    QuickPromptChip(if (secondaryStatus.available) "让 Vela 副屏处理" else "让 Vela 操作手机") {
+                        handleExecutePhone(latestTopic)
+                    }
+                }
+                QuickPromptChip("行动账本") { showLedger = true }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = colors.surfaceCard,
+                border = BorderStroke(1.dp, colors.outlineSubtle),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(colors.mintPulse))
-                    Text(
-                        text = "今日轻量简报",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White.copy(alpha = 0.86f),
-                        modifier = Modifier.weight(1f),
-                    )
-                    HeroPill(
-                        text = if (enabledRules > 0) "规则 $enabledRules" else "规则",
-                        onClick = { showRules = true },
-                    )
-                    HeroPill(
-                        text = if (records.isNotEmpty()) "通知历史 ${records.size}" else "通知历史",
-                        onClick = { showHistory = true },
-                    )
-                }
-                Text(
-                    text = briefing.headline,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
-                )
-                Text(
-                    text = if (secondaryStatus.available) {
-                        "副屏通道就绪（${secondaryStatus.transport}）· 已启用 $enabledRules 条主动规则"
-                    } else {
-                        "已启用 $enabledRules 条主动规则 · 副屏未连接时批准后将直接转入 Vela 对话处理"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.72f),
-                )
-            }
-        }
-
-        // 2. Focus cards (at most 2)
-        VelaSectionHeader(
-            title = "此刻焦点",
-            count = briefing.focus.size,
-            trailing = {
-                if (briefing.focus.isEmpty()) {
-                    TextButton(onClick = { store.addPracticeProposal() }) {
-                        Text("+ 本地演练", color = colors.mintPulse)
-                    }
-                }
-            },
-        )
-        if (briefing.focus.isEmpty()) {
-            VelaCard {
-                Text(
-                    text = "现在没有需要你立刻处理的事",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.textPrimary,
-                )
-                Text(
-                    text = "Vela 正在安静地帮你留意通知和截屏。开启「规则」里的学习通通知、截屏识别或定时巡检后，" +
-                        "真正值得你看一眼的变化会出现在这里，其余都会收进下方静默动态。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { showRules = true },
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.mintPulse,
-                            contentColor = colors.onMintPulse,
-                        ),
-                    ) { Text("去开启规则") }
-                    OutlinedButton(
-                        onClick = { store.addPracticeProposal() },
-                        shape = RoundedCornerShape(999.dp),
-                    ) { Text("生成演练卡片") }
-                }
-            }
-        } else {
-            briefing.focus.forEach { proposal ->
-                FocusCard(
-                    proposal = proposal,
-                    onAction = handleAction,
-                    onChat = handleChat,
-                    onDismiss = handleDismiss,
-                )
-            }
-        }
-
-        // 3. Folded quiet digest
-        VelaSectionHeader(
-            title = "静默动态",
-            count = briefing.digestGroups.size,
-            trailing = { TextButton(onClick = { showLedger = true }) { Text("账本 ▸") } },
-        )
-        VelaCard(onClick = { digestExpanded = !digestExpanded }) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = if (briefing.digestGroups.isEmpty()) "暂时没有静默动态" else "已静默收好 ${briefing.digestGroups.size} 组动态",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.textPrimary,
-                    )
-                    Text(
-                        text = if (briefing.digestGroups.isEmpty()) {
-                            "低优先级通知、定时巡检汇总和已归档记录会折叠在这里。"
-                        } else {
-                            "低优先级通知、巡检汇总和其余提案 · 过去 3 小时共留意 ${briefing.reviewedCount} 条"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = if (digestExpanded) "收起 ▾" else "展开 ▸",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.mintPulse,
-                )
-            }
-        }
-        if (digestExpanded && briefing.digestGroups.isNotEmpty()) {
-            VelaCard {
-                briefing.digestGroups.forEachIndexed { index, group ->
-                    if (index > 0) HorizontalDivider(color = colors.outlineSubtle)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            VelaStatusPill(
-                                text = group.appLabel.ifBlank { group.packageName.ifBlank { "系统" } },
-                                dotColor = if (group.kind == DigestGroup.KIND_SILENT) colors.textSecondary else colors.skyInfo,
-                                containerColor = colors.surfaceElevated,
-                                contentColor = colors.textPrimary,
-                            )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (draft.isEmpty()) {
                             Text(
-                                text = group.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = "${group.count} 条 · ${relativeTime(group.latestAt)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
+                                text = "回复 Vela，或问问今天有什么事…",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.textSecondary.copy(alpha = 0.7f),
                             )
                         }
-                        if (group.preview.isNotBlank()) {
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = { draft = it.take(600) },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.textPrimary),
+                            cursorBrush = SolidColor(colors.brandPrimary),
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    val canSend = draft.isNotBlank() && !replying
+                    Surface(
+                        onClick = { if (canSend) sendUserReply(draft) },
+                        shape = CircleShape,
+                        color = if (canSend) colors.userBubble else colors.surfaceElevated,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = group.preview,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "↑",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (canSend) colors.onUserBubble else colors.textSecondary,
                             )
                         }
                     }
                 }
             }
         }
-
-        Spacer(Modifier.height(16.dp))
     }
 
     if (showRules) {
-        ProactiveRulesSheet(store = store, onDismiss = { showRules = false })
+        ProactiveRulesSheet(
+            store = store,
+            onTestNotification = onTestNotification,
+            onDismiss = { showRules = false },
+        )
     }
     if (showHistory && history != null) {
         NotificationHistorySheet(
@@ -342,165 +372,256 @@ fun ProactiveHubScreen(
 }
 
 @Composable
-private fun HeroPill(text: String, onClick: () -> Unit) {
+private fun CompactHeaderPill(text: String, onClick: () -> Unit) {
+    val colors = VelaThemeTokens.colors
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
-        color = Color.White.copy(alpha = 0.14f),
+        color = colors.surfaceCard,
+        border = BorderStroke(1.dp, colors.outlineSubtle),
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelMedium,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            color = colors.textPrimary,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
         )
     }
 }
 
 @Composable
-private fun FocusCard(
-    proposal: ProactiveProposal,
-    onAction: (ProactiveProposal, ProposalActionOption) -> Unit,
-    onChat: (ProactiveProposal, String) -> Unit,
-    onDismiss: (ProactiveProposal) -> Unit,
+private fun QuickPromptChip(text: String, onClick: () -> Unit) {
+    val colors = VelaThemeTokens.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = colors.surfaceElevated,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.textPrimary,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun VelaChatGreeting(
+    onSummarizeToday: () -> Unit,
+    onSimulateMessage: () -> Unit,
+    onOpenRules: () -> Unit,
 ) {
     val colors = VelaThemeTokens.colors
-    var chatting by rememberSaveable(proposal.id) { mutableStateOf(false) }
-    var idea by rememberSaveable(proposal.id) { mutableStateOf("") }
-    val headline = proposal.situation.ifBlank { proposal.title }
-    VelaCard {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(colors.mintPulse))
+            Text("Vela", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+            Text("· 随时待命", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+        }
+        Surface(
+            shape = RoundedCornerShape(6.dp, 20.dp, 20.dp, 20.dp),
+            color = colors.surfaceCard,
+            border = BorderStroke(1.dp, colors.outlineSubtle),
+            modifier = Modifier.widthIn(max = 320.dp),
+        ) {
+            Text(
+                text = "嗨，我会安静地帮你留意学习通、QQ、微信通知和截屏里的要紧事。发现值得注意的变化时，我会直接在这里给你发消息，也会弹通知提醒你。随时可以直接回复我～",
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.textPrimary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        }
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            VelaStatusPill(
-                text = proposal.sourceLabel.ifBlank { proposal.source.label },
-                dotColor = colors.mintPulse,
-                containerColor = colors.mintContainer,
-                contentColor = colors.onMintContainer,
-            )
+            QuickPromptChip("总结今天通知", onSummarizeToday)
+            QuickPromptChip("模拟一条主动消息", onSimulateMessage)
+            QuickPromptChip("去配置规则", onOpenRules)
+        }
+    }
+}
+
+@Composable
+private fun UserProactiveBubble(message: ProactiveChatMessage) {
+    val colors = VelaThemeTokens.colors
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp, 6.dp, 20.dp, 20.dp),
+            color = colors.userBubble,
+            modifier = Modifier.widthIn(max = 300.dp),
+        ) {
             Text(
-                text = relativeTime(proposal.createdAt),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary,
-                modifier = Modifier.weight(1f),
+                text = message.text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.onUserBubble,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
             )
         }
         Text(
-            text = headline,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.textPrimary,
+            text = relativeTime(message.timestamp),
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
         )
-        val pitch = proposal.assistantPitch.ifBlank { proposal.summary }
-        if (pitch.isNotBlank() && pitch != headline) {
-            Text(
-                text = pitch,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        val matchedCourseware = proposal.relatedAttachmentHint.trim()
-        if (matchedCourseware.isNotBlank() &&
-            !matchedCourseware.startsWith("可一键") &&
-            !matchedCourseware.startsWith("可归档") &&
-            !matchedCourseware.startsWith("包含可打开") &&
-            !matchedCourseware.startsWith("静默巡检") &&
-            !matchedCourseware.startsWith("L1 ")
+    }
+}
+
+@Composable
+private fun VelaProactiveBubble(
+    message: ProactiveChatMessage,
+    proposal: ProactiveProposal?,
+    secondaryAvailable: Boolean,
+    onCalendar: () -> Unit,
+    onExecutePhone: () -> Unit,
+    onQuickReply: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = VelaThemeTokens.colors
+    val hasDeadline = remember(proposal?.id, proposal?.summary, proposal?.title) {
+        proposal != null && ProactiveActions.calendarDraftFor(proposal) != null
+    }
+    val matchedCourseware = message.attachmentHint.ifBlank { proposal?.relatedAttachmentHint.orEmpty() }.trim()
+    val showCourseware = matchedCourseware.isNotBlank() &&
+        !matchedCourseware.startsWith("可一键") &&
+        !matchedCourseware.startsWith("可归档") &&
+        !matchedCourseware.startsWith("包含可打开") &&
+        !matchedCourseware.startsWith("静默巡检") &&
+        !matchedCourseware.startsWith("L1 ")
+    val isPending = proposal != null && proposal.status == ProposalStatus.PENDING
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = colors.surfaceElevated,
-            ) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(colors.mintPulse))
+            Text(
+                text = "Vela",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+            )
+            if (message.sourceLabel.isNotBlank()) {
                 Text(
-                    text = if (matchedCourseware.startsWith("已关联")) matchedCourseware else "已匹配课件：$matchedCourseware",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.brandPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    text = "· ${message.sourceLabel}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
                 )
             }
+            Text(
+                text = "· ${relativeTime(message.timestamp)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary,
+            )
         }
-        if (proposal.suggestedActions.isNotEmpty()) {
+
+        Surface(
+            shape = RoundedCornerShape(6.dp, 20.dp, 20.dp, 20.dp),
+            color = colors.surfaceCard,
+            border = BorderStroke(1.dp, colors.outlineSubtle),
+            modifier = Modifier.widthIn(max = 320.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val title = proposal?.title?.trim().orEmpty()
+                if (title.isNotBlank() && !message.text.contains(title.take(6))) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                    )
+                }
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.textPrimary,
+                )
+                if (showCourseware) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.surfaceElevated,
+                    ) {
+                        Text(
+                            text = if (matchedCourseware.startsWith("已关联")) matchedCourseware else "已匹配课件：$matchedCourseware",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.brandPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isPending && proposal != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                proposal.suggestedActions.forEach { option ->
-                    val accent = option.kind == ProposalActionOption.KIND_CALENDAR
+                if (hasDeadline) {
                     Surface(
-                        onClick = { onAction(proposal, option) },
+                        onClick = onCalendar,
                         shape = RoundedCornerShape(999.dp),
-                        color = if (accent) colors.mintPulse else colors.surfaceElevated,
-                        border = BorderStroke(
-                            1.dp,
-                            if (accent) colors.mintPulse else colors.outlineSubtle,
-                        ),
+                        color = colors.mintPulse,
                     ) {
                         Text(
-                            text = option.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Medium,
-                            color = if (accent) colors.onMintPulse else colors.textPrimary,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            maxLines = 1,
+                            text = "加进日历",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onMintPulse,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         )
                     }
                 }
-            }
-        }
-        HorizontalDivider(color = colors.outlineSubtle)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            TextButton(onClick = { chatting = !chatting }) {
-                Text(
-                    text = if (chatting) "先不聊了" else "跟 Vela 聊聊这件事…",
-                    color = colors.mintPulse,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { onDismiss(proposal) }) {
-                Text("暂不需要", color = colors.textSecondary)
-            }
-        }
-        if (chatting) {
-            OutlinedTextField(
-                value = idea,
-                onValueChange = { idea = it.take(300) },
-                placeholder = { Text("跟 Vela 聊聊这件事…（可以先说说你的想法，也可以直接开始）") },
-                modifier = Modifier.fillMaxWidth(),
-                maxLines = 3,
-                shape = RoundedCornerShape(14.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
-                    onClick = {
-                        val message = proactiveChatMessage(proposal, idea)
-                        chatting = false
-                        idea = ""
-                        onChat(proposal, message)
-                    },
+                Surface(
+                    onClick = { onQuickReply("帮我理一下「${proposal.title}」的要点和下一步安排") },
                     shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.mintPulse,
-                        contentColor = colors.onMintPulse,
-                    ),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.outlineSubtle),
                 ) {
-                    Text(if (idea.isBlank()) "直接开始聊" else "带着这个想法去聊")
+                    Text(
+                        text = "帮我理要点",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                }
+                Surface(
+                    onClick = onExecutePhone,
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.outlineSubtle),
+                ) {
+                    Text(
+                        text = if (secondaryAvailable) "去副屏处理" else "帮我操作手机",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text("不用管", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
                 }
             }
         }
@@ -689,7 +810,11 @@ private fun HistoryRow(record: NotificationRecord) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProactiveRulesSheet(store: ProactiveStore, onDismiss: () -> Unit) {
+private fun ProactiveRulesSheet(
+    store: ProactiveStore,
+    onTestNotification: (() -> String)? = null,
+    onDismiss: () -> Unit,
+) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
@@ -704,6 +829,7 @@ private fun ProactiveRulesSheet(store: ProactiveStore, onDismiss: () -> Unit) {
         Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
             .orEmpty().contains(context.packageName)
     }
+    val postNotifyReady = remember { ProactiveNotifications.hasPostPermission(context) }
     val mediaReady = remember { ScreenshotWatcher.hasPermission(context) }
     val calendarReady = remember { CalendarTool.hasPermission(context) }
 
@@ -744,6 +870,25 @@ private fun ProactiveRulesSheet(store: ProactiveStore, onDismiss: () -> Unit) {
                             .onFailure {
                                 Toast.makeText(context, "无法自动打开，请在系统设置中搜索“通知使用权”", Toast.LENGTH_SHORT).show()
                             }
+                    },
+                )
+                HorizontalDivider(color = colors.outlineSubtle)
+                VelaPermissionRow(
+                    title = "主动消息推送通知",
+                    subtitle = "Vela 主动给你发消息时，同步弹出手机系统通知提醒",
+                    ready = postNotifyReady,
+                    statusLabel = if (postNotifyReady) "发测试通知" else "去开启",
+                    onClick = {
+                        if (postNotifyReady) {
+                            val outcome = onTestNotification?.invoke() ?: "no_handler"
+                            Toast.makeText(
+                                context,
+                                if (outcome == "posted") "已发送测试通知" else "请在系统设置开启 Vela 通知开关",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        } else if (Build.VERSION.SDK_INT >= 33) {
+                            requestRuntimePermissions(context, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFY_PERMISSION)
+                        }
                     },
                 )
                 HorizontalDivider(color = colors.outlineSubtle)
@@ -971,6 +1116,7 @@ private fun launchCalendarEditor(context: Context, intent: Intent, message: Stri
 
 private const val REQUEST_MEDIA_PERMISSION = 43
 private const val REQUEST_CALENDAR_PERMISSION = 44
+private const val REQUEST_NOTIFY_PERMISSION = 45
 
 private fun screenshotPermission(): String =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

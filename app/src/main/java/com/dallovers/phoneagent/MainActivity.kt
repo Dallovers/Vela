@@ -43,7 +43,9 @@ import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.proactive.NotificationHistoryStore
 import com.dallovers.phoneagent.proactive.ProactiveFeedbackLedger
 import com.dallovers.phoneagent.proactive.ProactiveNarrator
+import com.dallovers.phoneagent.proactive.ProactiveNotifications
 import com.dallovers.phoneagent.proactive.ProactiveStore
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.dallovers.phoneagent.secondary.ExecutionChannel
 import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
 import com.dallovers.phoneagent.secondary.SecondaryPeekBottomSheet
@@ -64,6 +66,8 @@ import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val pendingRoute = MutableStateFlow<String?>(null)
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         openSession(intent, (application as AgentApplication).controller)
@@ -91,11 +95,18 @@ class MainActivity : ComponentActivity() {
                 notificationHistory = app.notificationHistory,
                 feedbackLedger = app.feedbackLedger,
                 narrator = app.proactiveNarrator,
+                proactiveNotifications = app.proactiveNotifications,
+                pendingRoute = pendingRoute,
             )
         }
     }
 
     private fun openSession(intent: Intent, controller: AgentController) {
+        val targetRoute = intent.getStringExtra(ProactiveNotifications.EXTRA_OPEN_ROUTE)
+        if (targetRoute == ProactiveNotifications.ROUTE_PROACTIVE) {
+            pendingRoute.value = VelaRoute.PROACTIVE.id
+            return
+        }
         intent.getStringExtra("questionSessionId")?.let(controller::openQuestionSession)
             ?: intent.getStringExtra("sessionId")?.let(controller::selectSession)
     }
@@ -149,6 +160,8 @@ private fun AgentScreen(
     notificationHistory: NotificationHistoryStore,
     feedbackLedger: ProactiveFeedbackLedger,
     narrator: ProactiveNarrator,
+    proactiveNotifications: ProactiveNotifications,
+    pendingRoute: MutableStateFlow<String?>,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val proactiveSnapshot by proactiveStore.state.collectAsStateWithLifecycle()
@@ -250,6 +263,14 @@ private fun AgentScreen(
     }
     LaunchedEffect(drawer.currentValue) { if (drawer.currentValue == DrawerValue.Closed) drawerFocus.clearFocus() }
     LaunchedEffect(state.selectedSessionId, state.questionNavigation) { routeId = VelaRoute.CHAT.id; detail = -1 }
+    val requestedRoute by pendingRoute.collectAsStateWithLifecycle()
+    LaunchedEffect(requestedRoute) {
+        if (requestedRoute != null) {
+            routeId = requestedRoute!!
+            detail = -1
+            pendingRoute.value = null
+        }
+    }
 
     val useDark = appearance == "dark" || appearance == "system" && isSystemInDarkTheme()
     SideEffect {
@@ -481,6 +502,17 @@ private fun AgentScreen(
                             feedback = feedbackLedger,
                             onOpenChat = { _, message -> sendProactivePrompt(message, ConversationMode.CHAT) },
                             summarizer = { records -> narrator.summarize(controller.loadSettings(), records) },
+                            onReplyInChat = { chatHistory, userMessage ->
+                                narrator.replyInProactiveChat(
+                                    settings = controller.loadSettings(),
+                                    history = chatHistory,
+                                    userMessage = userMessage,
+                                    ownerSummary = ownerProfile.toPromptSummary(),
+                                    recentNotifications = notificationHistory.records.value,
+                                    recentProposals = proactiveStore.state.value.proposals,
+                                )
+                            },
+                            onTestNotification = { proactiveNotifications.notifyTestMessage() },
                         )
 
                         VelaRoute.CONTROL -> PhoneControlScreen(
