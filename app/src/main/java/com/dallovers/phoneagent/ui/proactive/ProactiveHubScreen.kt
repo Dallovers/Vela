@@ -17,10 +17,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.proactive.*
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
+import com.dallovers.phoneagent.ui.components.VelaBreathingDot
 import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaSectionHeader
 import com.dallovers.phoneagent.ui.components.VelaStatusPill
@@ -36,6 +38,7 @@ fun ProactiveHubScreen(
     store: ProactiveStore,
     secondaryStatus: SecondaryDisplayStatus,
     onExecuteProposal: (ProactiveProposal) -> Unit,
+    onOpenDemoStudio: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
@@ -70,11 +73,16 @@ fun ProactiveHubScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(colors.mintPulse))
+                    VelaBreathingDot(
+                        color = colors.mintPulse,
+                        active = snapshot.pendingProposals.isNotEmpty() || enabledRules > 0,
+                    )
                     Text(
                         text = "今日主动简报",
                         style = MaterialTheme.typography.titleMedium,
                         color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     Surface(
@@ -86,6 +94,7 @@ fun ProactiveHubScreen(
                             text = "规则 ($enabledRules)",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White,
+                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
@@ -98,6 +107,7 @@ fun ProactiveHubScreen(
                             text = "账本",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White,
+                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
@@ -128,8 +138,19 @@ fun ProactiveHubScreen(
             title = "待你确认",
             count = snapshot.pendingProposals.size,
             trailing = {
-                TextButton(onClick = { store.addPracticeProposal() }) {
-                    Text("+ 本地演练建议")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (onOpenDemoStudio != null) {
+                        TextButton(
+                            onClick = onOpenDemoStudio,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("比赛演示台", maxLines = 1)
+                        }
+                    } else {
+                        TextButton(onClick = { store.addPracticeProposal() }) {
+                            Text("+ 本地演练建议", maxLines = 1)
+                        }
+                    }
                 }
             },
         )
@@ -227,6 +248,7 @@ fun ProactiveHubScreen(
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.mintPulse,
                                 contentColor = colors.onMintPulse,
@@ -235,18 +257,22 @@ fun ProactiveHubScreen(
                             Text(
                                 text = if (proposal.preferSecondaryDisplay && secondaryStatus.available) "副屏查看并整理" else "交由 Vela 处理",
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         OutlinedButton(
                             onClick = { store.markProposalStatus(proposal.id, ProposalStatus.COMPLETED, "主人手动标记已完成") },
                             shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         ) {
-                            Text("已完成")
+                            Text("已完成", maxLines = 1)
                         }
                         TextButton(
                             onClick = { store.markProposalStatus(proposal.id, ProposalStatus.DISMISSED, "主人忽略此建议") },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         ) {
-                            Text("忽略", color = colors.textSecondary)
+                            Text("忽略", color = colors.textSecondary, maxLines = 1)
                         }
                     }
                 }

@@ -30,7 +30,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -38,6 +40,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.proactive.ProactiveStore
@@ -48,6 +53,8 @@ import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaNavDestination
 import com.dallovers.phoneagent.ui.components.VelaSecondaryBanner
 import com.dallovers.phoneagent.ui.control.PhoneControlScreen
+import com.dallovers.phoneagent.ui.demo.VelaDemoPlaybook
+import com.dallovers.phoneagent.ui.demo.VelaDemoStudioSheet
 import com.dallovers.phoneagent.ui.drawer.VelaNavigationDrawerSheet
 import com.dallovers.phoneagent.ui.files.FilesAndMemoryScreen
 import com.dallovers.phoneagent.ui.proactive.ProactiveHubScreen
@@ -60,6 +67,16 @@ import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        (application as AgentApplication).controller.setForeground(true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        (application as AgentApplication).controller.setForeground(false)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         openSession(intent, (application as AgentApplication).controller)
@@ -175,6 +192,7 @@ private fun AgentScreen(
     var profileName by rememberSaveable { mutableStateOf("") }
     var workspacePicker by remember { mutableStateOf(false) }
     var modelPicker by remember { mutableStateOf(false) }
+    var showDemoStudio by rememberSaveable { mutableStateOf(false) }
     var profileDelete by remember { mutableStateOf<ModelProfile?>(null) }
     var filesDirty by remember { mutableStateOf(false) }
     var filesBack by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -184,9 +202,24 @@ private fun AgentScreen(
     var deleteIds by remember { mutableStateOf(emptySet<String>()) }
 
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var envTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) envTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val secondaryStatus = remember(envTick, state.connected, state.secondaryPracticeStatus) {
         SecondaryDisplayDetector.inspect(context)
+    }
+    val serviceAvailability = remember(envTick, state.connected) {
+        if (state.connected) ServiceAvailability.READY
+        else ServiceAvailabilityRules.of(false, context.enabledAccessibilityPackages(), context.packageName)
+    }
+    val setupChecklist = remember(endpoint, model, key, serviceAvailability, ownerProfile) {
+        VelaDemoPlaybook.evaluateSetup(endpoint, model, key, serviceAvailability, ownerProfile)
     }
 
     val useProfile: (ModelProfile) -> Unit = { profile ->
@@ -243,6 +276,19 @@ private fun AgentScreen(
             dismissButton = { TextButton(onClick = { deleteIds = emptySet() }) { Text("取消") } },
         )
         if (workspacePicker) WorkspacePickerSheet(controller, state, onDismiss = { workspacePicker = false })
+        if (showDemoStudio) {
+            VelaDemoStudioSheet(
+                controller = controller,
+                state = state,
+                proactiveStore = proactiveStore,
+                memoryStore = memoryStore,
+                secondaryStatus = secondaryStatus,
+                onDismiss = { showDemoStudio = false },
+                onNavigateToProactive = { navigateTo(VelaRoute.PROACTIVE) },
+                onNavigateToChat = { routeId = VelaRoute.CHAT.id },
+                onNavigateToControl = { navigateTo(VelaRoute.CONTROL); envTick++ },
+            )
+        }
         if (modelPicker) ModalBottomSheet(onDismissRequest = { modelPicker = false }, containerColor = colors.surfaceCard) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("选择模型", style = MaterialTheme.typography.titleLarge)
@@ -304,6 +350,7 @@ private fun AgentScreen(
                     onOpenControl = { navigateTo(VelaRoute.CONTROL); envTick++; uiScope.launch { drawer.close() } },
                     onOpenAllFeatures = { navigateTo(VelaRoute.ALL_FEATURES); uiScope.launch { drawer.close() } },
                     onOpenSettings = { navigateTo(VelaRoute.SETTINGS); envTick++; uiScope.launch { drawer.close() } },
+                    serviceAvailability = serviceAvailability,
                 )
             },
         ) {
@@ -338,24 +385,42 @@ private fun AgentScreen(
                         }
                     }
 
+                    val serviceShortcut = route == VelaRoute.CHAT &&
+                        state.selectedSessionId == null &&
+                        serviceAvailability == ServiceAvailability.DISABLED
+                    val titleText = when (route) {
+                        VelaRoute.CHAT -> state.sessions.firstOrNull { it.id == state.selectedSessionId }?.title ?: "新对话"
+                        else -> route.title
+                    }
+                    val subtitleText = when {
+                        state.running -> "正在处理中…"
+                        secondaryStatus.available && ownerProfile.preferredChannel == ExecutionChannel.SECONDARY_DISPLAY ->
+                            "副屏已就绪 · ${secondaryStatus.transport}"
+                        serviceAvailability == ServiceAvailability.READY -> "本机操作服务已连接"
+                        serviceAvailability == ServiceAvailability.STARTING -> "操作服务已开启，正在连接…"
+                        serviceShortcut -> "操作服务已关闭 · 点此开启"
+                        else -> "操作服务已关闭"
+                    }
                     Surface(
-                        onClick = { if (route == VelaRoute.CHAT && state.selectedSessionId != null) detail = 0 },
+                        onClick = {
+                            if (serviceShortcut) {
+                                navigateTo(VelaRoute.CONTROL)
+                                envTick++
+                            } else if (route == VelaRoute.CHAT && state.selectedSessionId != null) {
+                                detail = 0
+                            }
+                        },
                         shape = RoundedCornerShape(16.dp),
                         color = colors.surfaceCard,
                         border = BorderStroke(1.dp, colors.outlineSubtle),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics(mergeDescendants = true) {
+                                liveRegion = LiveRegionMode.Polite
+                                contentDescription = "$titleText，$subtitleText"
+                            },
                     ) {
                         Column(Modifier.padding(horizontal = 14.dp, vertical = 7.dp)) {
-                            val titleText = when (route) {
-                                VelaRoute.CHAT -> state.sessions.firstOrNull { it.id == state.selectedSessionId }?.title ?: "新对话"
-                                else -> route.title
-                            }
-                            val subtitleText = when {
-                                state.running -> "正在处理中…"
-                                secondaryStatus.available && ownerProfile.preferredChannel == ExecutionChannel.SECONDARY_DISPLAY -> "副屏已就绪 · ${secondaryStatus.transport}"
-                                state.connected -> "本机操作服务已连接"
-                                else -> "操作服务未连接"
-                            }
                             Text(
                                 text = titleText,
                                 maxLines = 1,
@@ -368,7 +433,11 @@ private fun AgentScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (secondaryStatus.available) colors.mintPulse else colors.textSecondary,
+                                color = when {
+                                    secondaryStatus.available -> colors.mintPulse
+                                    serviceShortcut -> colors.warning
+                                    else -> colors.textSecondary
+                                },
                             )
                         }
                     }
@@ -383,8 +452,11 @@ private fun AgentScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) { AgentGlyph("new", color = colors.textPrimary) }
                         }
-                        TextButton(onClick = { profiles = controller.modelProfiles(); modelPicker = true }) {
-                            Text(if (model.isBlank()) "选模型" else "模型 ▾", color = colors.brandPrimary)
+                        TextButton(
+                            onClick = { profiles = controller.modelProfiles(); modelPicker = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(if (model.isBlank()) "选模型" else "模型 ▾", color = colors.brandPrimary, maxLines = 1)
                         }
                     }
                 }
@@ -396,6 +468,7 @@ private fun AgentScreen(
                             text = if (state.running && state.secondaryPracticeStatus.isNotBlank()) state.secondaryPracticeStatus
                             else "副屏通道就绪 · ${secondaryStatus.transport}",
                             actionLabel = if (state.running) "暂停" else "管理",
+                            pulsing = state.running,
                             onAction = {
                                 if (state.running) controller.stop("已暂停")
                                 else routeId = VelaRoute.CONTROL.id
@@ -426,12 +499,16 @@ private fun AgentScreen(
                                     } else ExecutionChannel.SECONDARY_DISPLAY
                                     memoryStore.setPreferredChannel(next)
                                 },
+                                setupChecklist = setupChecklist,
+                                onOpenMemory = { filesSegment = 1; navigateTo(VelaRoute.FILES) },
+                                onOpenDemoStudio = { showDemoStudio = true },
                             )
                         }
 
                         VelaRoute.PROACTIVE -> ProactiveHubScreen(
                             store = proactiveStore,
                             secondaryStatus = secondaryStatus,
+                            onOpenDemoStudio = { showDemoStudio = true },
                             onExecuteProposal = { proposal ->
                                 controller.selectSession(null)
                                 routeId = VelaRoute.CHAT.id
@@ -485,6 +562,7 @@ private fun AgentScreen(
                             onOpenAppearance = { navigateTo(VelaRoute.APPEARANCE) },
                             onOpenLogs = { navigateTo(VelaRoute.LOGS) },
                             onOpenSettings = { navigateTo(VelaRoute.SETTINGS); envTick++ },
+                            onOpenDemoStudio = { showDemoStudio = true },
                         )
 
                         VelaRoute.SETTINGS -> VelaSettingsScreen(
@@ -504,6 +582,8 @@ private fun AgentScreen(
                             onOpenMemory = { filesSegment = 1; navigateTo(VelaRoute.FILES) },
                             onOpenAppearance = { navigateTo(VelaRoute.APPEARANCE) },
                             onOpenLogs = { navigateTo(VelaRoute.LOGS) },
+                            serviceAvailability = serviceAvailability,
+                            onOpenDemoStudio = { showDemoStudio = true },
                         )
 
                         VelaRoute.MODELS -> ModelSettingsContent(

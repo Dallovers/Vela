@@ -173,6 +173,30 @@ internal fun AgentGlyph(
                 line(6.5f, 9.5f, 12f, 15f)
                 line(12f, 15f, 17.5f, 9.5f)
             }
+            "chevron_up" -> {
+                line(6.5f, 14.5f, 12f, 9f)
+                line(12f, 9f, 17.5f, 14.5f)
+            }
+            "copy" -> {
+                drawRoundRect(color, Offset(8f * unit, 8f * unit), Size(12f * unit, 12f * unit), CornerRadius(2.2f * unit), style = stroke)
+                line(5f, 15f, 5f, 5f)
+                line(5f, 5f, 15f, 5f)
+            }
+            "play" -> {
+                val play = Path().apply {
+                    moveTo(7f * unit, 5f * unit)
+                    lineTo(19f * unit, 12f * unit)
+                    lineTo(7f * unit, 19f * unit)
+                    close()
+                }
+                drawPath(play, color, style = stroke)
+            }
+            "code" -> {
+                line(8.5f, 7f, 3.5f, 12f)
+                line(3.5f, 12f, 8.5f, 17f)
+                line(15.5f, 7f, 20.5f, 12f)
+                line(20.5f, 12f, 15.5f, 17f)
+            }
             "pin" -> {
                 line(8f, 4.5f, 16f, 4.5f)
                 line(9.5f, 4.5f, 8.5f, 12f)

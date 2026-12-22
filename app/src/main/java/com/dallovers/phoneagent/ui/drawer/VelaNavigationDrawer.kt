@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.AgentState
+import com.dallovers.phoneagent.ServiceAvailability
 import com.dallovers.phoneagent.SessionStatus
 import com.dallovers.phoneagent.TaskSession
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
@@ -55,6 +56,7 @@ internal fun VelaNavigationDrawerSheet(
     onOpenControl: () -> Unit,
     onOpenAllFeatures: () -> Unit,
     onOpenSettings: () -> Unit,
+    serviceAvailability: ServiceAvailability = if (state.connected) ServiceAvailability.READY else ServiceAvailability.DISABLED,
 ) {
     val colors = VelaThemeTokens.colors
     var folderMenu by remember { mutableStateOf(false) }
@@ -379,8 +381,9 @@ internal fun VelaNavigationDrawerSheet(
                                 text = when {
                                     secondaryStatus.available -> "副屏就绪"
                                     state.running -> "运行中"
-                                    state.connected -> "已连接"
-                                    else -> "未连接"
+                                    serviceAvailability == ServiceAvailability.READY -> "已连接"
+                                    serviceAvailability == ServiceAvailability.STARTING -> "正在连接"
+                                    else -> "已关闭"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary,

@@ -56,6 +56,11 @@ fun PhoneControlScreen(
     var newAppPkg by remember { mutableStateOf("") }
 
     val allFilesReady = Environment.isExternalStorageManager()
+    val serviceAvailability = remember(state.connected, secondaryStatus) {
+        if (state.connected) ServiceAvailability.READY
+        else ServiceAvailabilityRules.of(false, context.enabledAccessibilityPackages(), context.packageName)
+    }
+    var notificationsOn by remember { mutableStateOf(controller.notificationsEnabled()) }
     val notificationListenerReady = remember(state.connected, secondaryStatus) {
         val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
         enabled.contains(context.packageName)
@@ -63,7 +68,13 @@ fun PhoneControlScreen(
     val postNotificationReady = if (Build.VERSION.SDK_INT >= 33) {
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     } else true
-    val readyCount = listOf(state.connected, allFilesReady, notificationListenerReady, postNotificationReady, secondaryStatus.available).count { it }
+    val readyCount = listOf(
+        serviceAvailability == ServiceAvailability.READY,
+        allFilesReady,
+        notificationListenerReady,
+        postNotificationReady && notificationsOn,
+        secondaryStatus.available,
+    ).count { it }
 
     Column(
         modifier = modifier
@@ -98,14 +109,57 @@ fun PhoneControlScreen(
             )
         }
 
+        // Brand-neutral Accessibility Service Status Guidance (READY vs STARTING vs DISABLED)
+        if (serviceAvailability != ServiceAvailability.READY) {
+            VelaCard(
+                containerColor = colors.warningContainer.copy(alpha = if (colors.isDark) 0.55f else 0.75f),
+                borderColor = colors.warning.copy(alpha = 0.45f),
+            ) {
+                Text(
+                    text = if (serviceAvailability == ServiceAvailability.DISABLED) "操作服务已被系统关闭" else "操作服务已开启，正在连接…",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = if (serviceAvailability == ServiceAvailability.DISABLED) {
+                        "强制停止、重启或系统省电清理后，Android 会将服务移出启用列表。进入系统无障碍页面 →「已安装的服务 / 已下载的应用」→ 重新开启「Vela 操作服务」即可立即恢复，无需重装。"
+                    } else {
+                        "系统无障碍列表已包含 Vela，通常几秒内自动连上。若长时间未恢复，可点下方按钮进系统设置关一次再开一次。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+                Button(
+                    onClick = {
+                        accessibilityHelp = runCatching {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            null
+                        }.getOrElse { "无法自动打开，请在系统设置中搜索“无障碍”，启用“Vela 操作服务”。" }
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary, contentColor = colors.onBrandPrimary),
+                ) {
+                    Text(if (serviceAvailability == ServiceAvailability.DISABLED) "去系统无障碍重新开启" else "打开系统无障碍核对")
+                }
+            }
+        }
+
         // Permission Health Check
         VelaSectionHeader(title = "权限体检（$readyCount/5 已就绪）")
         VelaCard {
             VelaPermissionRow(
                 title = "无障碍操作服务",
-                subtitle = "用于读屏、点击、滑动与跨应用悬浮窗",
-                ready = state.connected,
-                statusLabel = if (state.connected) "已连接" else "去开启",
+                subtitle = when (serviceAvailability) {
+                    ServiceAvailability.READY -> "用于读屏、点击、滑动与跨应用悬浮窗"
+                    ServiceAvailability.STARTING -> "服务已在系统开启，正在连接回绑"
+                    ServiceAvailability.DISABLED -> "当前被系统关闭，需在无障碍设置重新开启"
+                },
+                ready = serviceAvailability == ServiceAvailability.READY,
+                statusLabel = when (serviceAvailability) {
+                    ServiceAvailability.READY -> "已连接"
+                    ServiceAvailability.STARTING -> "正在连接"
+                    ServiceAvailability.DISABLED -> "已关闭·去开启"
+                },
                 onClick = {
                     accessibilityHelp = runCatching {
                         context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -139,17 +193,41 @@ fun PhoneControlScreen(
                 },
             )
             HorizontalDivider(color = colors.outlineSubtle)
-            VelaPermissionRow(
-                title = "任务提醒通知",
-                subtitle = "遇到歧义或需要确认时发出提醒",
-                ready = postNotificationReady,
-                statusLabel = if (postNotificationReady) "已允许" else "去允许",
-                onClick = {
-                    if (Build.VERSION.SDK_INT >= 33) {
-                        (context as? ComponentActivity)?.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 41)
-                    }
-                },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("应用内结果与待答提醒", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                    Text(
+                        text = if (notificationsOn) "后台跑完、异常停下或等你回答时发一条通知" else "已关闭应用内提醒（系统通知权限本身保持不变）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+                Switch(
+                    checked = notificationsOn,
+                    onCheckedChange = {
+                        controller.setNotificationsEnabled(it)
+                        notificationsOn = it
+                    },
+                )
+            }
+            if (notificationsOn) {
+                HorizontalDivider(color = colors.outlineSubtle)
+                VelaPermissionRow(
+                    title = "系统通知权限",
+                    subtitle = "允许任务完成、异常中断或待答时在通知栏提醒",
+                    ready = postNotificationReady,
+                    statusLabel = if (postNotificationReady) "已允许" else "去允许",
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            (context as? ComponentActivity)?.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 41)
+                        }
+                    },
+                )
+            }
             HorizontalDivider(color = colors.outlineSubtle)
             VelaPermissionRow(
                 title = "副屏后台通道",

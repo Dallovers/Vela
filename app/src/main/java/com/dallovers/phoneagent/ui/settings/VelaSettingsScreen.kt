@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.AgentState
+import com.dallovers.phoneagent.ServiceAvailability
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
 import com.dallovers.phoneagent.proactive.ProactiveSnapshot
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
@@ -55,6 +56,8 @@ fun VelaSettingsScreen(
     onOpenMemory: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenLogs: () -> Unit,
+    serviceAvailability: ServiceAvailability = if (state.connected) ServiceAvailability.READY else ServiceAvailability.DISABLED,
+    onOpenDemoStudio: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = VelaThemeTokens.colors
@@ -131,12 +134,17 @@ fun VelaSettingsScreen(
                     }
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = if (state.connected) colors.mintPulse.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.14f),
+                        color = if (serviceAvailability == ServiceAvailability.READY) colors.mintPulse.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.14f),
                     ) {
                         Text(
-                            text = if (state.connected) "服务已连接" else "待开启服务",
+                            text = when (serviceAvailability) {
+                                ServiceAvailability.READY -> "服务已连接"
+                                ServiceAvailability.STARTING -> "正在连接…"
+                                ServiceAvailability.DISABLED -> "待开启服务"
+                            },
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (state.connected) colors.mintPulse else Color.White.copy(alpha = 0.9f),
+                            color = if (serviceAvailability == ServiceAvailability.READY) colors.mintPulse else Color.White.copy(alpha = 0.9f),
+                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
@@ -256,6 +264,18 @@ fun VelaSettingsScreen(
                 valueHighlight = false,
                 onClick = onOpenLogs,
             )
+            if (onOpenDemoStudio != null) {
+                HorizontalDivider(color = colors.outlineSubtle)
+                SettingsTileRow(
+                    glyph = "play",
+                    iconTint = colors.mintPulse,
+                    title = "比赛 3 分钟核心闭环演示台",
+                    subtitle = "一键预置样例课件、双主动建议卡、跨应用悬浮窗与排版样板",
+                    value = "演练",
+                    valueHighlight = true,
+                    onClick = onOpenDemoStudio,
+                )
+            }
         }
 
         Spacer(Modifier.height(16.dp))

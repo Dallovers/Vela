@@ -29,8 +29,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.BorderStroke
+import com.dallovers.phoneagent.ui.chat.ExecutionTraceCard
+import com.dallovers.phoneagent.ui.chat.ExecutionTraceSummary
+import com.dallovers.phoneagent.ui.demo.SetupChecklistStatus
+import com.dallovers.phoneagent.ui.demo.VelaQuickSetupCard
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import java.time.LocalTime
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,6 +54,9 @@ internal fun ColumnScope.SessionWorkspace(
     preferredSecondary: Boolean = false,
     secondaryAvailable: Boolean = false,
     onToggleSecondary: () -> Unit = {},
+    setupChecklist: SetupChecklistStatus? = null,
+    onOpenMemory: () -> Unit = {},
+    onOpenDemoStudio: () -> Unit = {},
 ) {
     val session = state.sessions.firstOrNull { it.id == state.selectedSessionId }
     val question = session?.question
@@ -131,6 +141,29 @@ internal fun ColumnScope.SessionWorkspace(
         }
         exportText = ""
     }
+    val scope = rememberCoroutineScope()
+    var exportingEvidence by remember(session?.id) { mutableStateOf(false) }
+    val exportEvidence = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val sessionId = session?.id
+        if (uri != null && sessionId != null) scope.launch {
+            exportingEvidence = true
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val bundle = controller.evidenceBundle(sessionId)
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bundle.bytes) } ?: error("无法写入")
+                    bundle
+                }
+            }.onSuccess { bundle ->
+                val size = bundle.bytes.size
+                val amount = if (size < 1024) "$size B" else "${size / 1024} KB"
+                val more = if (bundle.omitted > 0) "，已省略 ${bundle.omitted} 项，详见包内 README" else ""
+                Toast.makeText(context, "证据包已导出（$amount$more）", Toast.LENGTH_LONG).show()
+            }.onFailure {
+                Toast.makeText(context, "证据包导出失败：${it.message ?: "请换个保存位置"}", Toast.LENGTH_LONG).show()
+            }
+            exportingEvidence = false
+        }
+    }
     if (attachmentPicker) AttachmentPickerSheet(controller, workspaceId, settings.model, attachments, onDismiss = { attachmentPicker = false }, onDone = {
         attachments = it; controller.saveAttachmentDraft(session?.id, workspaceId, it); attachmentPicker = false
     })
@@ -143,12 +176,21 @@ internal fun ColumnScope.SessionWorkspace(
     }
     if (session == null) {
         Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), contentAlignment = Alignment.CenterStart) {
-            Column(Modifier.fillMaxWidth().widthIn(max = 640.dp).padding(28.dp), horizontalAlignment = Alignment.Start,
-                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.fillMaxWidth().widthIn(max = 640.dp).padding(horizontal = 24.dp, vertical = 20.dp), horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 val greeting = when (LocalTime.now().hour) { in 5..10 -> "早上好"; in 11..13 -> "中午好"; in 14..17 -> "下午好"; else -> "晚上好" }
                 Text(greeting, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("想做什么，直接说。", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(16.dp))
+                if (setupChecklist != null && !setupChecklist.allReady) {
+                    VelaQuickSetupCard(
+                        checklist = setupChecklist,
+                        onOpenModels = onModel,
+                        onOpenControl = onPhone,
+                        onOpenMemory = onOpenMemory,
+                        onOpenDemoStudio = onOpenDemoStudio,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
                 if (mode == ConversationMode.CHAT) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Suggestion("帮我写写", "把想法整理成文字", "帮我写一段文字，先问我写给谁、想表达什么。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
@@ -161,24 +203,31 @@ internal fun ColumnScope.SessionWorkspace(
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Suggestion("看看屏幕", "说说当前页面", "观察当前页面，用中文告诉我上面有什么，先不要点击。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
-                        Suggestion("试一下", "在本地练习中体验", "phone", Modifier.weight(1f)) { onPhone() }
+                        Suggestion("操控与副屏", "权限体检与副屏练习", "phone", Modifier.weight(1f)) { onPhone() }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Suggestion("帮我找找", "查找页面里的内容", "看看当前页面有什么可以搜索的内容，先问我想找什么。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
-                        Suggestion("分几步做", "复杂的事一步步来", "先观察当前页面，问问我想完成什么，确认后再操作。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
+                        Suggestion("比赛演示台", "3 分钟核心闭环演练", "demo", Modifier.weight(1f)) { onOpenDemoStudio() }
                     }
                 }
-                Text("进度会自动保存。拿不准时，助手会在当前页面问你。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("进度会自动保存。拿不准时，助手会在当前页面通过悬浮窗问你。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     } else {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        val activeRunningTask = remember(session.tasks, messages) {
+            session.tasks.firstOrNull { t ->
+                t.status == TaskStatus.RUNNING &&
+                    ExecutionTraceSummary.shouldShow(t) &&
+                    messages.none { m -> m.role == "assistant" && m.taskId == t.id }
+            }
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)) {
             items(messages, key = { it.id }) { message ->
                 val user = message.role == "user"
                 val task = session.tasks.firstOrNull { it.id == message.taskId }
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (user) Surface(
                         shape = RoundedCornerShape(20.dp, 6.dp, 20.dp, 20.dp),
                         color = VelaThemeTokens.colors.userBubble,
@@ -192,6 +241,14 @@ internal fun ColumnScope.SessionWorkspace(
                         )
                     }
                     else {
+                        if (task != null && ExecutionTraceSummary.shouldShow(task)) {
+                            ExecutionTraceCard(
+                                task = task,
+                                preferSecondary = preferredSecondary || "副屏" in session.title || "副屏" in task.title,
+                                secondaryActive = secondaryAvailable,
+                                onPreviewAttachment = { previewFile = it },
+                            )
+                        }
                         MessageBody(message.text)
                         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = {
@@ -228,9 +285,22 @@ internal fun ColumnScope.SessionWorkspace(
                         Text("排队中", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            if (activeRunningTask != null) item(key = "running-trace-${activeRunningTask.id}") {
+                ExecutionTraceCard(
+                    task = activeRunningTask,
+                    preferSecondary = preferredSecondary,
+                    secondaryActive = secondaryAvailable,
+                    onPreviewAttachment = { previewFile = it },
+                    initiallyExpanded = true,
+                )
+            }
             if (state.streamingSessionId == session.id) item(key = "stream") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(state.streamingText.ifBlank { "正在思考…" }, style = MaterialTheme.typography.bodyLarge)
+                    if (state.streamingText.isNotBlank()) {
+                        MessageBody(state.streamingText)
+                    } else {
+                        Text("正在思考…", style = MaterialTheme.typography.bodyLarge, color = VelaThemeTokens.colors.textSecondary)
+                    }
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
@@ -357,6 +427,16 @@ internal fun ColumnScope.SessionWorkspace(
                                 DropdownMenuItem(text = { Text("记住的信息") }, onClick = { extras = false; focus.clearFocus(); onDetail(1) })
                                 DropdownMenuItem(text = { Text("命名与整理") }, onClick = { extras = false; organizing = true })
                                 DropdownMenuItem(text = { Text("导出对话") }, onClick = { extras = false; exportText = session.exportMarkdown(); export.launch("对话-${session.id.take(8)}.md") })
+                                DropdownMenuItem(
+                                    text = { Text(if (exportingEvidence) "正在打包证据包…" else "导出证据包") },
+                                    enabled = !exportingEvidence,
+                                    onClick = {
+                                        extras = false
+                                        runCatching { controller.evidenceFileName(session.id) }
+                                            .onSuccess { exportEvidence.launch(it) }
+                                            .onFailure { Toast.makeText(context, it.message ?: "无法打包", Toast.LENGTH_LONG).show() }
+                                    },
+                                )
                                 DropdownMenuItem(text = { Text(if (session.archived) "移出归档" else "归档对话") }, enabled = session.status != SessionStatus.RUNNING && question == null,
                                     onClick = { extras = false; controller.archiveSession(session.id, !session.archived) })
                                 DropdownMenuItem(text = { Text("删除对话", color = MaterialTheme.colorScheme.error) }, enabled = session.status != SessionStatus.RUNNING, onClick = { extras = false; deleting = true })
@@ -423,6 +503,16 @@ internal fun ColumnScope.SessionWorkspace(
                     OutlinedButton(onClick = { onDetail(-1); onFiles(workspaceId) }, modifier = Modifier.fillMaxWidth()) { Text(file.name) }
                 }
                 TextButton(onClick = { onDetail(-1); onFiles(workspaceId) }) { Text("打开工作区文件") }
+                HorizontalDivider()
+                OutlinedButton(
+                    onClick = {
+                        runCatching { controller.evidenceFileName(session.id) }
+                            .onSuccess { exportEvidence.launch(it) }
+                            .onFailure { Toast.makeText(context, it.message ?: "无法打包", Toast.LENGTH_LONG).show() }
+                    },
+                    enabled = !exportingEvidence,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (exportingEvidence) "正在打包证据包…" else "导出完整任务证据包 (.zip)") }
             }
             0 -> {
                 Text(if (mode == ConversationMode.CHAT) "对话中的请求" else "接下来要做的事", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

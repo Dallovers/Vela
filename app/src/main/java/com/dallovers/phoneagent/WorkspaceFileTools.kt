@@ -93,6 +93,7 @@ internal class ConversationFileTools(private val workspace: () -> WorkspaceFileT
 
 internal suspend fun answerWithFiles(messages: JSONArray, files: FileTools,
                                      imageUrl: (String) -> String = { error("图片读取器未连接") },
+                                     onToolCall: ((String, String, Boolean) -> Unit)? = null,
                                      request: suspend (JSONArray, Boolean) -> JSONObject): String {
     val system = messages.getJSONObject(0)
     system.put("content", system.getString("content") + "\n" + files.description + "请仅查阅回答问题需要的文件，优先用相对路径注明依据，遇到二进制或权限错误就说明。")
@@ -113,11 +114,15 @@ internal suspend fun answerWithFiles(messages: JSONArray, files: FileTools,
         for (index in 0 until calls.length()) {
             val call = calls.getJSONObject(index)
             val function = call.getJSONObject("function")
+            val toolName = function.getString("name")
+            val toolArgs = runCatching { JSONObject(function.getString("arguments")) }.getOrNull()
+            val toolPath = toolArgs?.optString("path").orEmpty()
             val result = if (callsLeft <= 0) JSONObject().put("error", "本轮读取次数已用完，请根据已有资料作答") else {
                 callsLeft--
-                try { files.execute(function.getString("name"), JSONObject(function.getString("arguments"))) }
+                try { files.execute(toolName, toolArgs ?: error("参数格式无效")) }
                 catch (_: Exception) { JSONObject().put("error", "读取失败，请检查文件路径、权限、页码、条目名或加密状态；文件上限50 MB") }
             }
+            onToolCall?.invoke(toolName, toolPath, !result.has("error"))
             FileVisuals.append(visuals, result, imageUrl)
             messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.getString("id")).put("content", result.toString()))
         }

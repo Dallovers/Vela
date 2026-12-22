@@ -47,6 +47,7 @@ fun VelaAllFeaturesScreen(
     onOpenAppearance: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenDemoStudio: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = VelaThemeTokens.colors
@@ -195,6 +196,13 @@ fun VelaAllFeaturesScreen(
                     subtitle = "温润陶瓷浅色 / 深海静夜",
                     accent = colors.mintPulse,
                     onClick = onOpenAppearance,
+                ),
+                FeatureTile(
+                    glyph = "play",
+                    title = "比赛 3 分钟演示台",
+                    subtitle = "一键演练课件、主动卡与悬浮窗",
+                    accent = colors.mintPulse,
+                    onClick = onOpenDemoStudio,
                 ),
             ),
         )

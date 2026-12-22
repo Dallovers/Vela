@@ -3,6 +3,7 @@ package com.dallovers.phoneagent
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,7 +49,7 @@ class AgentController(context: Context) {
     private val drafts = context.getSharedPreferences("conversation_drafts", Context.MODE_PRIVATE)
     private val sessionRepository = SessionRepository(context)
     private val workspaceStore = WorkspaceStore(context)
-    private val questionNotifications = QuestionNotifications(context)
+    private val notifications = AgentNotifications(context)
     private val journal = RunJournal(java.io.File(context.filesDir, "run_logs"))
     internal val media = DeviceAttachments(appContext)
     private val modelClient = ModelClient(media::dataUrl)
@@ -79,12 +80,38 @@ class AgentController(context: Context) {
     private var notificationUrgent: Boolean? = null
     private var questionWindowEvent: String? = null
     private var reminderJob: Job? = null
+    /** 界面是否在前台。只有前台且正看着这条会话时才不打扰。 */
+    private var foreground = false
+    /** 应用内通知开关，默认开。关掉后两类通知都不发，系统权限本身不动。 */
+    private var notificationsOn = settingsStore.notificationsEnabled()
 
     init {
         journal.record("process_started", count = restoredSessions.count { it.status == SessionStatus.PAUSED })
         trackPendingQuestion()
     }
+    /** 由 Activity 的 onResume / onPause 同步；回到前台顺手收掉上次留下的完成通知。 */
+    fun setForeground(visible: Boolean) {
+        foreground = visible
+        if (visible) notifications.clearCompleted()
+    }
+    fun notificationsEnabled(): Boolean = notificationsOn
+    /** 关掉时把已经挂着的通知一起收掉，不留一条点不动的旧提醒。 */
+    fun setNotificationsEnabled(enabled: Boolean) {
+        notificationsOn = enabled
+        runCatching { settingsStore.setNotificationsEnabled(enabled) }.onFailure { status(it.message ?: "通知设置保存失败") }
+        if (!enabled) notifications.clearAll()
+        journal.record("notification_setting", phase = if (enabled) "enabled" else "disabled")
+    }
     fun exportRunLogs(): String = journal.export()
+    fun evidenceFileName(sessionId: String): String {
+        val session = state.value.sessions.firstOrNull { it.id == sessionId } ?: error("没有找到这个对话")
+        return EvidenceBundle.fileName(session.title, session.id, System.currentTimeMillis())
+    }
+    /** 在 IO 线程调用：打包不碰截图、不碰密钥，只读已落盘的会话与运行日志。 */
+    internal fun evidenceBundle(sessionId: String): BundleExport {
+        val session = state.value.sessions.firstOrNull { it.id == sessionId } ?: error("没有找到这个对话")
+        return EvidenceBundle.export(session, journal.export(), settingsStore.modelName(), System.currentTimeMillis())
+    }
     fun recentRunLogs(): List<String> = journal.export().lineSequence().filter(String::isNotBlank).toList().takeLast(60).mapNotNull { line ->
         runCatching { org.json.JSONObject(line).let { row ->
             val time = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(row.getLong("time")))
@@ -106,7 +133,7 @@ class AgentController(context: Context) {
         notificationUrgent = null
         reminderJob?.cancel()
         if (pending == null) {
-            questionNotifications.clear()
+            notifications.clearQuestion()
             overlayStatus("没有待答问题")
             return
         }
@@ -119,8 +146,12 @@ class AgentController(context: Context) {
     }
 
     private fun postQuestionReminder(session: TaskSession, urgent: Boolean, force: Boolean = false) {
+        if (!notificationsOn) {
+            journal.record("question_notification", session.id, session.question?.taskId.orEmpty(), phase = "disabled")
+            return
+        }
         if (!force && (notificationUrgent == urgent || notificationUrgent == true)) return
-        val result = questionNotifications.show(session.id, urgent)
+        val result = notifications.showQuestion(session.id, urgent)
         notificationUrgent = urgent
         journal.record("question_notification", session.id, session.question?.taskId.orEmpty(),
             action = if (urgent) "fallback" else "normal", phase = result)
@@ -186,6 +217,17 @@ class AgentController(context: Context) {
     fun createWorkspace(name: String): Result<Unit> = runCatching {
         val info = workspaceStore.create(name)
         mutableState.update { it.copy(workspaces = workspaceStore.list(), activeWorkspaceId = info.id) }
+    }
+    fun renameWorkspace(id: String, name: String): Result<Unit> = runCatching {
+        workspaceStore.rename(id, name)
+        mutableState.update { it.copy(workspaces = workspaceStore.list()) }
+    }
+    fun deleteWorkspace(id: String): Result<File?> = runCatching {
+        val bound = state.value.sessions.count { it.workspaceId == id }
+        require(bound == 0) { "还有 $bound 个对话在这个工作区里，先删除这些对话再移除" }
+        val kept = workspaceStore.remove(id)
+        mutableState.update { it.copy(workspaces = workspaceStore.list(), activeWorkspaceId = workspaceStore.current()) }
+        kept
     }
     suspend fun readAttachments(workspaceId: String, names: List<String>): List<TextAttachment> = withContext(Dispatchers.IO) {
         require(names.size <= TextAttachment.MAX_FILES) { "最多选择 4 个附件" }
@@ -392,6 +434,103 @@ class AgentController(context: Context) {
         persistSessions(state.value.sessions + session); selectSession(session.id)
     }
 
+    /** Hackathon cross-app overlay rehearsal using the same side-effect-free practice constraint. */
+    fun createHackathonOverlayDemo() {
+        if (state.value.running || state.value.sessions.any { it.question != null }) return
+        val now = System.currentTimeMillis()
+        val task = SessionTask(
+            title = "副屏查看学习通《数据结构》实验三并匹配本地讲义（演示）",
+            status = TaskStatus.NEEDS_USER,
+            startedAt = now - 3800L,
+            stepsTaken = 3,
+            progress = listOf(
+                TaskStep(1, "open_app", "在副屏启动学习通", "submitted", "com.chaoxing.mobile", "s1", now - 3600L),
+                TaskStep(2, "tap_element", "打开《数据结构》实验三详情页", "submitted", "com.chaoxing.mobile", "s2", now - 2100L),
+                TaskStep(3, "tool:read_file", "匹配并读取《第4章-树与图重点讲义.md》", "submitted", "workspace", "files", now - 800L),
+            ),
+        )
+        val question = UserQuestion(
+            taskId = task.id,
+            prompt = "检测到《数据结构》实验三要求，已匹配手机内第 4 章讲义，是否现在整理要点并写入学习目录？",
+            reason = "比赛演示演练：写入学习目录属于需主人确认的操作，点选任一胶囊后浮层自动收起且不打断当前前台应用。",
+            options = listOf("整理并写入", "仅设明晚提醒"),
+        )
+        val session = TaskSession(
+            title = "学习通副屏作业整理（演示）",
+            goal = task.title,
+            constraints = "overlay-answer-practice-v1",
+            tasks = listOf(task),
+            status = SessionStatus.NEEDS_USER,
+            question = question,
+            messages = listOf(
+                ConversationMessage(role = "user", text = task.title, taskId = task.id),
+                ConversationMessage(role = "assistant", text = question.prompt, taskId = task.id),
+            ),
+        )
+        persistSessions(state.value.sessions + session)
+        selectSession(session.id)
+    }
+
+    /** Creates a local sample session demonstrating collapsible trace cards, GFM tables, and code blocks. */
+    fun createHackathonShowcaseSession(): Boolean {
+        if (state.value.running || sessionRepository.loadError != null) return false
+        val workspaceId = state.value.activeWorkspaceId
+        val docName = com.dallovers.phoneagent.ui.demo.VelaDemoPlaybook.DEMO_COURSEWARE_FILE
+        val docContent = com.dallovers.phoneagent.ui.demo.VelaDemoPlaybook.sampleCoursewareMarkdown()
+        runCatching { workspaceFiles(workspaceId).save(docName, docContent, create = true) }
+        val attachment = TextAttachment.snapshot(workspaceId, docName, docContent)
+        val now = System.currentTimeMillis()
+        val replyText = com.dallovers.phoneagent.ui.demo.VelaDemoPlaybook.sampleRichMarkdownShowcaseReply()
+        val task = SessionTask(
+            title = "结合第4章讲义，去副屏学习通看看《数据结构》实验三要求并整理成要点表格",
+            completion = "整理《数据结构》实验三要点",
+            status = TaskStatus.COMPLETED,
+            result = replyText,
+            attachments = listOf(attachment),
+            stepsTaken = 4,
+            startedAt = now - 4200L,
+            progress = listOf(
+                TaskStep(1, "tool:read_file", docName, "submitted", "workspace", "files", now - 3600L),
+                TaskStep(2, "open_app", "在虚拟副屏打开学习通", "submitted", "com.chaoxing.mobile", "sc-1", now - 2600L),
+                TaskStep(3, "tap_element", "进入《数据结构》课程 → 实验三作业页", "submitted", "com.chaoxing.mobile", "sc-2", now - 1400L),
+                TaskStep(4, "finish", "核对截止时间与章节考点并生成对比表", "submitted", "com.chaoxing.mobile", "sc-3", now),
+            ),
+        )
+        val session = TaskSession(
+            title = "数据结构作业整理（演示样板）",
+            goal = task.title,
+            constraints = "vela-demo-showcase",
+            tasks = listOf(task),
+            status = TaskStatus.COMPLETED.let { SessionStatus.COMPLETED },
+            mode = ConversationMode.PHONE,
+            workspaceId = workspaceId,
+            messages = listOf(
+                ConversationMessage(role = "user", text = task.title, taskId = task.id),
+                ConversationMessage(role = "assistant", text = replyText, taskId = task.id),
+            ),
+        )
+        persistSessions(state.value.sessions + session)
+        selectSession(session.id)
+        return true
+    }
+
+    fun clearHackathonDemoSessions() {
+        if (state.value.running) return
+        val demoIds = state.value.sessions
+            .filter {
+                it.status != SessionStatus.RUNNING &&
+                    (it.constraints in setOf("vela-demo-showcase", "overlay-answer-practice-v1") && "演示" in it.title)
+            }
+            .map { it.id }
+            .toSet()
+        if (demoIds.isNotEmpty()) {
+            state.value.pendingPhoneQuestion()?.takeIf { it.id in demoIds }?.let { pending ->
+                pending.question?.let { q -> dismissQuestion(pending.id, q.id, "暂停") }
+            }
+            deleteSessions(demoIds)
+        }
+    }
+
     /** Uses the same interruption path as a real blocked action; no model or external action. */
     fun createRecoveryPractice() {
         if (state.value.running || state.value.sessions.any { it.question != null }) return
@@ -465,11 +604,21 @@ class AgentController(context: Context) {
                 val task = session.tasks.firstOrNull { it.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED) }
                     ?: run { updateSession(sessionId) { it.copy(status = SessionStatus.COMPLETED) }; status("回复已完成"); return@launchOperation }
                 updateSession(sessionId) { it.copy(status = SessionStatus.RUNNING, notice = "",
-                    tasks = it.tasks.map { t -> if (t.id == task.id) t.copy(status = TaskStatus.RUNNING) else t }) }
+                    tasks = it.tasks.map { t -> if (t.id == task.id) t.copy(status = TaskStatus.RUNNING, startedAt = t.startedAt.takeIf { s -> s > 0 } ?: System.currentTimeMillis()) else t }) }
                 val token = generation
                 mutableState.update { it.copy(streamingText = "", streamingSessionId = sessionId) }
                 val fileTools = withContext(Dispatchers.IO) { fileTools(session, task) }
-                val answer = ChatClient(media::dataUrl).reply(settings, session, task, fileTools) { text ->
+                val answer = ChatClient(media::dataUrl).reply(
+                    settings = settings,
+                    session = session,
+                    task = task,
+                    files = fileTools,
+                    onToolCall = { tool, path, ok ->
+                        scope.launch {
+                            recordToolStep(sessionId, task.id, tool, path, ok)
+                        }
+                    },
+                ) { text ->
                     scope.launch { if (generation == token) mutableState.update { it.copy(streamingText = text) } }
                 }
                 ensureActive()
@@ -566,6 +715,7 @@ class AgentController(context: Context) {
                         modelClient.nextDecision(settings, live.executionContext(live.tasks.first { it.id == task.id }) + "\n应用操作参考：" + AppPlaybooks.forScreen(observed?.packageName.orEmpty(), task.title) + "\n可直接打开的应用（open_app 仅接受此列表中的 package_name）：" +
                             org.json.JSONArray(activeService.launchableApps().map { (label, pkg) -> org.json.JSONObject().put("label", label).put("package_name", pkg) }), frame, history, task.attachments, availableFiles) { tool, success ->
                             journal.record("file_read", sessionId, task.id, action = tool, phase = if (success) "completed" else "failed")
+                            recordToolStep(sessionId, task.id, tool, "", success)
                             status(if (success) "已读取文件资料，正在整理" else "文件读取失败，正在核对路径")
                         }
                     } catch (rejected: ModelActionRejectedException) {
@@ -682,9 +832,40 @@ class AgentController(context: Context) {
         trackPendingQuestion()
     }
 
+    private fun recordToolStep(sessionId: String, taskId: String, tool: String, path: String, ok: Boolean) {
+        updateSession(sessionId) { s ->
+            s.copy(tasks = s.tasks.map { t ->
+                if (t.id == taskId) {
+                    val seq = t.stepsTaken + 1
+                    val step = TaskStep(
+                        sequence = seq,
+                        action = "tool:$tool",
+                        intent = path.ifBlank { "读取本机课件与工作区资料" }.take(240),
+                        phase = if (ok) "submitted" else "rejected",
+                        packageName = "workspace",
+                        screenId = "files",
+                    )
+                    t.copy(stepsTaken = seq, progress = (t.progress + step).takeLast(120))
+                } else t
+            })
+        }
+    }
+
     private fun updateSession(id: String, transform: (TaskSession) -> TaskSession) {
+        val before = mutableState.value.sessions.firstOrNull { it.id == id }
         val next = mutableState.value.sessions.map { session -> if (session.id == id) transform(session).copy(updatedAt = System.currentTimeMillis()) else session }
         persistSessions(next)
+        val after = next.firstOrNull { it.id == id }
+        if (before != null && after != null && TaskNoticeRules.justFinished(before.status, after.status)) noticeCompleted(after)
+    }
+
+    private fun noticeCompleted(session: TaskSession) {
+        if (!TaskNoticeRules.shouldPost(notificationsOn, foreground, state.value.selectedSessionId, session.id)) {
+            journal.record("completion_notification", session.id, phase = if (notificationsOn) "skipped_foreground" else "disabled")
+            return
+        }
+        val result = notifications.showCompleted(session.id, session.title, session.mode)
+        journal.record("completion_notification", session.id, phase = result)
     }
 
     fun saveSettings(settings: ModelSettings): Boolean = try {
@@ -791,10 +972,20 @@ class AgentController(context: Context) {
     private fun pauseSessions(failure: String? = null) {
         val sessions = mutableState.value.sessions
         if (sessions.none { it.status == SessionStatus.RUNNING }) return
+        val stopped = sessions.filter { it.status == SessionStatus.RUNNING }
         persistSessions(sessions.map { session -> if (session.status == SessionStatus.RUNNING)
             session.copy(status = if (failure == null) SessionStatus.PAUSED else SessionStatus.FAILED, notice = failure ?: "已暂停，点“继续”接着做。",
                 tasks = session.tasks.map { task -> if (task.status == TaskStatus.RUNNING)
                     task.copy(status = TaskStatus.PAUSED, result = failure.orEmpty()) else task }) else session })
+        if (failure != null) stopped.forEach { noticeInterrupted(it, failure) }
+    }
+
+    private fun noticeInterrupted(session: TaskSession, reason: String) {
+        if (!TaskNoticeRules.shouldPost(notificationsOn, foreground, state.value.selectedSessionId, session.id)) {
+            journal.record("interruption_notification", session.id, phase = if (notificationsOn) "skipped_foreground" else "disabled")
+            return
+        }
+        journal.record("interruption_notification", session.id, phase = notifications.showInterrupted(session.id, session.title, reason))
     }
 
     fun clearLogs() { mutableState.update { it.copy(logs = emptyList()) } }
