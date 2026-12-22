@@ -45,6 +45,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.PendingFileWrite
 import com.dallovers.phoneagent.ProactiveChatDelegate
+import com.dallovers.phoneagent.ProactivePhoneOutcome
+import com.dallovers.phoneagent.ProactivePhoneRunner
 import com.dallovers.phoneagent.ProactiveToolStep
 import com.dallovers.phoneagent.proactive.*
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
@@ -94,7 +96,7 @@ fun ProactiveHubScreen(
     onTestNotification: (() -> String)? = null,
     pendingFileWrite: PendingFileWrite? = null,
     onResolveFileWrite: (String, Boolean) -> Unit = { _, _ -> },
-    onRunPhoneTask: (suspend (String, (Int, String) -> Unit) -> Result<String>)? = null,
+    phoneRunner: ProactivePhoneRunner? = null,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val emptyRecords = remember { MutableStateFlow(emptyList<NotificationRecord>()) }
@@ -223,31 +225,37 @@ fun ProactiveHubScreen(
             proposal?.let { linked ->
                 feedback?.recordAcceptance(linked.sourceApp, linked.conversationKey)
                 if (store.hasProposal(linked.id)) {
-                    store.markProposalStatus(linked.id, ProposalStatus.APPROVED, "主人交给 Vela 在副屏执行")
+                    store.markProposalStatus(linked.id, ProposalStatus.APPROVED, "主人交给 Vela 去操作手机")
                 }
             }
-            val runner = onRunPhoneTask
+            val runner = phoneRunner
             if (runner == null) {
                 // No in-place runner wired (preview / older host): hand off to the classic chat flow.
                 proposal?.let(onExecuteProposal)
-            } else if (!secondaryStatus.available) {
-                appendVela(
-                    "副屏还没就绪（${secondaryStatus.transport}），我现在没法在副屏里直接操作。可以到「手机操控」里连好副屏再点一次，或者点气泡上的「转到对话」用主屏处理。",
-                    "Vela",
-                )
             } else {
+                val context = formatPhoneContext(snapshot.chatMessages)
                 executing = true
                 executionTitle = cleanGoal.take(48)
                 executionSteps = emptyList()
                 executionJob = scope.launch {
                     var thrown: Throwable? = null
-                    val outcome: Result<String>? = try {
-                        runner(cleanGoal) { step, summary ->
-                            scope.launch {
-                                val line = "步骤 $step · ${summary.trim().take(60)}"
-                                executionSteps = (executionSteps + line).takeLast(4)
-                            }
-                        }
+                    val outcome: ProactivePhoneOutcome? = try {
+                        runner.run(
+                            cleanGoal,
+                            context,
+                            { question ->
+                                appendVela(
+                                    "这一步需要你确认：\n\n${question.trim().take(500)}\n\n屏幕上方会弹出确认浮层，点「确认执行这一步 / 允许本次执行」我就接着做，点取消我就停下。",
+                                    "手机操作",
+                                )
+                            },
+                            { step, summary ->
+                                scope.launch {
+                                    val line = "步骤 $step · ${summary.trim().take(60)}"
+                                    executionSteps = (executionSteps + line).takeLast(4)
+                                }
+                            },
+                        )
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Throwable) {
@@ -258,15 +266,15 @@ fun ProactiveHubScreen(
                     executionTitle = ""
                     executionSteps = emptyList()
                     executionJob = null
-                    val message = when {
-                        outcome == null -> "没办成：${thrown?.message?.take(120) ?: "副屏处理被打断"}。"
-                        outcome.isSuccess -> {
-                            val detail = outcome.getOrNull().orEmpty().trim().take(200)
-                            "✅ 副屏已经帮你处理好了" + if (detail.isNotBlank()) "：$detail" else "。"
+                    val message = when (outcome) {
+                        null -> "没办成：${thrown?.message?.take(120) ?: "操作被打断"}。"
+                        is ProactivePhoneOutcome.Done -> {
+                            val detail = outcome.summary.trim().take(200)
+                            "✅ 已经帮你操作好了" + if (detail.isNotBlank()) "：$detail" else "。"
                         }
-                        else -> "没办成：${outcome.exceptionOrNull()?.message?.take(120) ?: "副屏处理失败"}。可以连好副屏再试一次。"
+                        is ProactivePhoneOutcome.Failed -> "没办成：${outcome.message.take(160)}"
                     }
-                    appendVela(message, "副屏执行")
+                    appendVela(message, "手机操作")
                 }
             }
         }
@@ -274,21 +282,12 @@ fun ProactiveHubScreen(
 
     val sendUserReply: (String) -> Unit = { rawText ->
         val clean = rawText.trim()
-        if (clean.isNotEmpty() && !replying) {
+        if (clean.isNotEmpty() && !replying && !executing) {
             val historySnapshot = snapshot.chatMessages
             store.appendChatMessage(ProactiveChatMessage(role = "user", text = clean))
             draft = ""
             focus.clearFocus()
             when {
-                ProactiveChatIntents.wantsUpcomingCalendar(clean) -> {
-                    val answer = if (!CalendarTool.hasPermission(context)) {
-                        "我还没有读取日历的权限～ 点右上角「＋ → 规则与权限」里的「日历读写」授权后，我就能帮你看临近日程啦。"
-                    } else {
-                        val events = CalendarTool.upcoming(context, System.currentTimeMillis(), UPCOMING_WINDOW_MS)
-                        formatUpcomingCalendar(events, System.currentTimeMillis())
-                    }
-                    appendVela(answer, "系统日历")
-                }
                 ProactiveChatIntents.wantsCalendarReminder(clean) -> {
                     val candidate = snapshot.proposals.firstOrNull {
                         it.status == ProposalStatus.PENDING && ProactiveActions.calendarDraftFor(it) != null
@@ -301,6 +300,18 @@ fun ProactiveHubScreen(
                             "系统日历",
                         )
                     }
+                }
+                // "你帮我发" / "帮我发微信给张敬哲…" / "帮我打开学习通签到": run the phone agent
+                // in place, exactly like a phone task in the main chat, instead of refusing.
+                ProactiveChatIntents.wantsPhoneOperation(clean) -> runPhoneTask(null, clean)
+                ProactiveChatIntents.wantsUpcomingCalendar(clean) -> {
+                    val answer = if (!CalendarTool.hasPermission(context)) {
+                        "我还没有读取日历的权限～ 点右上角「＋ → 规则与权限」里的「日历读写」授权后，我就能帮你看临近日程啦。"
+                    } else {
+                        val events = CalendarTool.upcoming(context, System.currentTimeMillis(), UPCOMING_WINDOW_MS)
+                        formatUpcomingCalendar(events, System.currentTimeMillis())
+                    }
+                    appendVela(answer, "系统日历")
                 }
                 else -> {
                     replying = true
@@ -497,7 +508,7 @@ fun ProactiveHubScreen(
                                 val hasDeadline = remember(linked.id, linked.title, linked.summary) {
                                     ProactiveActions.calendarDraftFor(linked) != null
                                 }
-                                quickChipsFor(linked, hasDeadline, secondaryStatus.available)
+                                quickChipsFor(linked, hasDeadline)
                             } else emptyList()
                             VelaProactiveBubble(
                                 message = message,
@@ -734,7 +745,6 @@ private data class QuickChip(val label: String, val kind: QuickChipKind, val pro
 private fun quickChipsFor(
     proposal: ProactiveProposal,
     hasDeadline: Boolean,
-    secondaryAvailable: Boolean,
 ): List<QuickChip> {
     val chips = ArrayList<QuickChip>()
     if (hasDeadline) chips += QuickChip("加进日历", QuickChipKind.CALENDAR, "")
@@ -754,11 +764,7 @@ private fun quickChipsFor(
         chips += QuickChip("帮我理要点", QuickChipKind.CHAT, "帮我理一下「${proposal.title.take(40)}」的要点和下一步安排")
     }
     if (chips.size < 3) {
-        chips += if (secondaryAvailable) {
-            QuickChip("去副屏处理", QuickChipKind.PHONE, proposal.recommendedPrompt)
-        } else {
-            QuickChip("让 Vela 去操作手机", QuickChipKind.PHONE, proposal.recommendedPrompt)
-        }
+        chips += QuickChip("让 Vela 去操作手机", QuickChipKind.PHONE, proposal.recommendedPrompt)
     }
     return chips.distinctBy { it.label }.take(3)
 }
@@ -1523,7 +1529,7 @@ private fun TypingOrProgressCard(streamingText: String, steps: List<ProactiveToo
     }
 }
 
-/** Progress card for in-place secondary-display execution (`controller.executeSecondaryTask`). */
+/** Progress card for an in-place phone task (`controller.executeProactivePhoneTask`). */
 @Composable
 private fun ExecutionProgressCard(title: String, steps: List<String>) {
     val colors = VelaThemeTokens.colors
@@ -1546,7 +1552,7 @@ private fun ExecutionProgressCard(title: String, steps: List<String>) {
                     color = colors.mintPulse,
                 )
                 Text(
-                    text = "Vela 正在副屏处理：${title.take(40)}",
+                    text = "Vela 正在操作手机：${title.take(40)}",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.textPrimary,
                     maxLines = 1,

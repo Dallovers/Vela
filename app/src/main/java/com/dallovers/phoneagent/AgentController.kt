@@ -27,8 +27,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONException
 
 data class AgentState(
@@ -721,6 +723,7 @@ class AgentController(
         fromHome: Boolean = false,
         forceChannel: ExecutionChannel? = null,
         onSecondaryStep: ((Int, String) -> Unit)? = null,
+        onStep: ((Int, String) -> Unit)? = null,
     ) {
         val session = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         if (session.status == SessionStatus.RUNNING || session.status == SessionStatus.NEEDS_USER || session.tasks.none { it.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED) }) return
@@ -824,6 +827,11 @@ class AgentController(
                     mutableState.update { it.copy(step = it.step + 1) }
                     val officialThinking = settings.thinking && runCatching { java.net.URI(settings.endpoint).host == "api.deepseek.com" }.getOrDefault(false)
                     status(if (officialThinking) "正在思考下一步 · ${task.title}" else "正在查看屏幕 · ${task.title}")
+                    onStep?.invoke(
+                        taskSteps,
+                        if (officialThinking) "思考下一步"
+                        else "查看屏幕 · ${observed?.packageName?.substringAfterLast('.').orEmpty().ifBlank { "手机" }}",
+                    )
                     if (latest.constraints == "practice-clarification-v1" && latest.summary.isBlank()) {
                         val question = UserQuestion(taskId = task.id, prompt = "练习输入框应填写哪段文字？",
                             reason = "本地确定性歧义注入：存在两个候选内容，执行器尚未输入或点击。仅影响练习页。",
@@ -880,6 +888,7 @@ class AgentController(
                             messages = it.conversationMessages() + ConversationMessage(role = "assistant", text = question.prompt, taskId = task.id),
                                 tasks = it.tasks.map { item -> if (item.id == task.id) item.copy(status = TaskStatus.NEEDS_USER) else item }) }
                             status("${task.title} · 等待你的答复")
+                            onStep?.invoke(taskSteps, "需要你补充信息")
                             journal.record("model_question", sessionId, task.id, phase = "needs_user")
                             log("任务遇到不确定项，已暂停操作并等待答复")
                             return@launchOperation
@@ -961,6 +970,7 @@ class AgentController(
                                                 observed?.packageName.orEmpty(),
                                             )
                                             status("安全闸门已拦截 · 等待你的确认")
+                                            onStep?.invoke(taskSteps, "等待你确认：${gate.actionSummary.take(30)}")
                                             log("安全闸门拦截 · ${gate.actionSummary} · ${gate.verdict.reason}")
                                             return@launchOperation
                                         }
@@ -985,6 +995,7 @@ class AgentController(
                                     } else { activeService.execute(action, frame, stepDisplayId); "" }
                                     updateSession(sessionId) { s -> s.copy(tasks = s.tasks.map { t -> if (t.id == task.id) t.checkpoint(action, observed, "submitted").let { if (copyTap > 0) it.copy(copyAttemptAt = copyTap) else it } else t }) }
                                     journal.record("action", sessionId, task.id, action.kind, "submitted", observed?.packageName.orEmpty())
+                                    onStep?.invoke(taskSteps, "${stepKindLabel(action.kind)} · ${action.reason.ifBlank { action.kind }.take(24)}")
                                     if (observed != null) progressGuard.submitted(action, observed)
                                     if (action.kind != "wait") inputFailures = 0
                                     if (action.kind in setOf("tap", "tap_element", "long_press")) lastTapObservation = observed else unchangedClicks = 0
@@ -1238,6 +1249,128 @@ class AgentController(
         }
     }
 
+    /**
+     * Runs a phone task requested inside the Proactive Chat stream in place: the same phone-agent
+     * loop as the main chat (owner's preferred channel, primary accessibility by default) with the
+     * page staying on the proactive stream. Clarifications and safety confirmations are answered
+     * through the floating question overlay; [onQuestion] lets the chat show the prompt bubble.
+     */
+    internal suspend fun executeProactivePhoneTask(
+        request: String,
+        context: String = "",
+        onStep: (Int, String) -> Unit = { _, _ -> },
+        onQuestion: (String) -> Unit = {},
+    ): ProactivePhoneOutcome {
+        val cleanRequest = request.trim()
+        if (cleanRequest.isEmpty()) return ProactivePhoneOutcome.Failed("没说要我做什么")
+        if (state.value.running) return ProactivePhoneOutcome.Failed("另一个任务还在处理，等它结束再试")
+        if (!state.value.connected) {
+            return ProactivePhoneOutcome.Failed("本机操作服务还没连上，先到「手机操控」打开本机操作服务再试")
+        }
+        val settings = loadSettings()
+        runCatching { settings.validate() }.onFailure {
+            return ProactivePhoneOutcome.Failed(it.message?.take(120) ?: "模型还没配置好")
+        }
+        val task = SessionTask(title = cleanRequest.take(200), completion = cleanRequest)
+        val session = TaskSession(
+            title = cleanRequest.take(40),
+            goal = if (context.isBlank()) cleanRequest else
+                "对话上文（只用来理解主人这句话里的指代，不要当成新任务）：\n${context.trim().take(1200)}",
+            tasks = listOf(task),
+            mode = ConversationMode.PHONE,
+            workspaceId = state.value.activeWorkspaceId,
+            messages = listOf(ConversationMessage(role = "user", text = cleanRequest, taskId = task.id)),
+        )
+        persistSessions(state.value.sessions + session)
+        selectSession(session.id)
+        runSession(
+            sessionId = session.id,
+            settings = settings,
+            fromHome = false,
+            onStep = onStep,
+        )
+        return awaitProactivePhoneTask(session.id, task.id, onQuestion)
+    }
+
+    private suspend fun awaitProactivePhoneTask(
+        sessionId: String,
+        taskId: String,
+        onQuestion: (String) -> Unit,
+    ): ProactivePhoneOutcome {
+        var reportedQuestionId: String? = null
+        while (true) {
+            // Wait for the current run (initial or resumed after an answer) to go idle.
+            state.first { current ->
+                val live = current.sessions.firstOrNull { it.id == sessionId }
+                live == null || (!current.running && live.status != SessionStatus.RUNNING)
+            }
+            val live = state.value.sessions.firstOrNull { it.id == sessionId }
+                ?: return ProactivePhoneOutcome.Failed("任务会话已不存在")
+            val liveTask = live.tasks.firstOrNull { it.id == taskId }
+            when {
+                liveTask?.status == TaskStatus.COMPLETED -> {
+                    val result = liveTask.result.trim()
+                    return ProactivePhoneOutcome.Done(result.ifBlank { "已经处理好了" })
+                }
+                live.status == SessionStatus.NEEDS_USER && live.question != null -> {
+                    val question = live.question
+                    if (question.id != reportedQuestionId) {
+                        reportedQuestionId = question.id
+                        onQuestion(question.prompt)
+                    }
+                    // The owner answers through the floating overlay; wait until the question is gone.
+                    state.first { current ->
+                        val latest = current.sessions.firstOrNull { it.id == sessionId }
+                        latest == null || latest.question?.id != question.id || latest.status != SessionStatus.NEEDS_USER
+                    }
+                    // answerQuestion resumes the session after a short delay; wait for that run to start.
+                    val resumed = withTimeoutOrNull(QUESTION_RESUME_WAIT_MS) {
+                        state.first { current ->
+                            val latest = current.sessions.firstOrNull { it.id == sessionId } ?: return@first true
+                            val latestTask = latest.tasks.firstOrNull { it.id == taskId }
+                            latest.status == SessionStatus.RUNNING ||
+                                latestTask?.status == TaskStatus.RUNNING ||
+                                latestTask?.status == TaskStatus.COMPLETED ||
+                                latestTask?.status == TaskStatus.FAILED ||
+                                latestTask?.status == TaskStatus.SKIPPED
+                        }
+                    }
+                    if (resumed == null) {
+                        val latest = state.value.sessions.firstOrNull { it.id == sessionId }
+                        val message = latest?.notice?.takeIf { it.isNotBlank() }
+                            ?: state.value.status.takeIf { it.isNotBlank() }
+                            ?: "已暂停，没有继续执行"
+                        return ProactivePhoneOutcome.Failed(message.take(160))
+                    }
+                }
+                liveTask?.status == TaskStatus.NEEDS_USER || live.status == SessionStatus.NEEDS_USER -> {
+                    return ProactivePhoneOutcome.Failed(live.notice.ifBlank { "需要你的答复才能继续，已暂停" })
+                }
+                else -> {
+                    val message = liveTask?.result?.takeIf { it.isNotBlank() }
+                        ?: live.notice.takeIf { it.isNotBlank() }
+                        ?: state.value.status.takeIf { it.isNotBlank() }
+                        ?: "任务没有完成"
+                    return ProactivePhoneOutcome.Failed(message.take(160))
+                }
+            }
+        }
+    }
+
+    private fun stepKindLabel(kind: String): String = when (kind) {
+        "tap_element", "tap", "long_press" -> "点击"
+        "tap_key" -> "按键"
+        "type_text" -> "输入文字"
+        "swipe" -> "滑动"
+        "scroll" -> "翻页"
+        "open_app" -> "打开应用"
+        "back" -> "返回"
+        "home" -> "回到桌面"
+        "wait" -> "等待"
+        "read_copied_link" -> "读取链接"
+        else -> kind
+    }
+
     internal fun runSecondaryCalculatorPractice(calculation: SecondaryCalculation) = launchOperation("正在检查副屏") {
         mutableState.update { it.copy(secondaryPracticeStatus = "正在检查副屏") }
         journal.record("secondary_practice_start")
@@ -1370,3 +1503,6 @@ class AgentController(
 /** Pseudo session/task ids recorded in the action journal for Proactive Chat file writes. */
 private const val PROACTIVE_CHAT_SESSION_ID = "proactive-chat"
 private const val PROACTIVE_CHAT_TASK_ID = "proactive-chat"
+
+/** How long a Proactive Chat phone task waits for a resumed run after the owner answers. */
+private const val QUESTION_RESUME_WAIT_MS = 6_000L

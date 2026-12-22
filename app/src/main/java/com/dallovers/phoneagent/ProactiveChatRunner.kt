@@ -55,6 +55,26 @@ interface ProactiveChatDelegate {
     ): String
 }
 
+/** Outcome of a phone task run in place from the Proactive Chat stream. */
+sealed interface ProactivePhoneOutcome {
+    data class Done(val summary: String) : ProactivePhoneOutcome
+    data class Failed(val message: String) : ProactivePhoneOutcome
+}
+
+/**
+ * Runs a phone task requested from the Proactive Chat with the same agent loop as the main
+ * chat (`AgentController.executeProactivePhoneTask`), reporting steps and clarifications back
+ * into the chat stream instead of leaving the page.
+ */
+fun interface ProactivePhoneRunner {
+    suspend fun run(
+        request: String,
+        context: String,
+        onQuestion: (String) -> Unit,
+        onStep: (Int, String) -> Unit,
+    ): ProactivePhoneOutcome
+}
+
 /** Assembles streamed `delta.content` / `delta.tool_calls` chunks into a final assistant turn. */
 internal class ProactiveStreamAccumulator {
     private class PartialCall {

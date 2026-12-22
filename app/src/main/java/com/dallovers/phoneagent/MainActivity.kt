@@ -526,7 +526,14 @@ private fun AgentScreen(
                             onTestNotification = { proactiveNotifications.notifyTestMessage() },
                             pendingFileWrite = state.pendingFileWrite,
                             onResolveFileWrite = { id, approved -> controller.resolveFileWrite(id, approved) },
-                            onRunPhoneTask = { goal, onStep -> controller.executeSecondaryTask(goal, null, onStep) },
+                            phoneRunner = ProactivePhoneRunner { request, context, onQuestion, onStep ->
+                                controller.executeProactivePhoneTask(
+                                    request = request,
+                                    context = context,
+                                    onStep = onStep,
+                                    onQuestion = onQuestion,
+                                )
+                            },
                         )
 
                         VelaRoute.CONTROL -> PhoneControlScreen(
