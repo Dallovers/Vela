@@ -144,6 +144,8 @@ internal object ExecutionTraceSummary {
         action == "tool:read_file" -> "解析文档内容"
         action == "tool:read_text" -> "读取文本资料"
         action == "tool:list_directory" -> "检索工作区目录"
+        action == "tool:write_text" -> "写入文档资料"
+        action == "tool:edit_text" -> "修改文档内容"
         action.startsWith("tool:") -> "调用工具 ${action.removePrefix("tool:")}"
         action == "open_app" -> "打开应用"
         action == "open_settings" -> "打开系统设置"

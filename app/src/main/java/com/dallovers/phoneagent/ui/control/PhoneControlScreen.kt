@@ -8,6 +8,9 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.dallovers.phoneagent.proactive.ProactiveRuntime
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -29,7 +32,9 @@ import com.dallovers.phoneagent.memory.AppRulePolicy
 import com.dallovers.phoneagent.memory.ApprovalPolicyMode
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.secondary.ExecutionChannel
+import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
+import com.dallovers.phoneagent.secondary.SecondaryEngineControlSection
 import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaPermissionRow
 import com.dallovers.phoneagent.ui.components.VelaSectionHeader
@@ -41,6 +46,7 @@ fun PhoneControlScreen(
     controller: AgentController,
     state: AgentState,
     memoryStore: OwnerMemoryStore,
+    secondaryEngine: SecondaryDisplayEngine,
     secondaryStatus: SecondaryDisplayStatus,
     onRefreshEnvironment: () -> Unit,
     onOpenLogs: () -> Unit,
@@ -55,6 +61,13 @@ fun PhoneControlScreen(
     var newAppName by remember { mutableStateOf("") }
     var newAppPkg by remember { mutableStateOf("") }
 
+    val mediaPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+    var mediaReady by remember { mutableStateOf(context.checkSelfPermission(mediaPermission) == PackageManager.PERMISSION_GRANTED) }
+    val requestMedia = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        mediaReady = granted || context.checkSelfPermission(mediaPermission) == PackageManager.PERMISSION_GRANTED
+        if (mediaReady) ProactiveRuntime.start(context)
+        onRefreshEnvironment()
+    }
     val allFilesReady = Environment.isExternalStorageManager()
     val serviceAvailability = remember(state.connected, secondaryStatus) {
         if (state.connected) ServiceAvailability.READY
@@ -72,6 +85,7 @@ fun PhoneControlScreen(
         serviceAvailability == ServiceAvailability.READY,
         allFilesReady,
         notificationListenerReady,
+        mediaReady,
         postNotificationReady && notificationsOn,
         secondaryStatus.available,
     ).count { it }
@@ -145,7 +159,7 @@ fun PhoneControlScreen(
         }
 
         // Permission Health Check
-        VelaSectionHeader(title = "权限体检（$readyCount/5 已就绪）")
+        VelaSectionHeader(title = "权限体检（$readyCount/6 已就绪）")
         VelaCard {
             VelaPermissionRow(
                 title = "无障碍操作服务",
@@ -193,6 +207,14 @@ fun PhoneControlScreen(
                 },
             )
             HorizontalDivider(color = colors.outlineSubtle)
+            VelaPermissionRow(
+                title = "相册截屏识别权限",
+                subtitle = "用于监听新截屏并自动提取截止时间与活动链接",
+                ready = mediaReady,
+                statusLabel = if (mediaReady) "已授权" else "去授权",
+                onClick = { requestMedia.launch(mediaPermission) },
+            )
+            HorizontalDivider(color = colors.outlineSubtle)
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -231,7 +253,11 @@ fun PhoneControlScreen(
             HorizontalDivider(color = colors.outlineSubtle)
             VelaPermissionRow(
                 title = "副屏后台通道",
-                subtitle = if (secondaryStatus.available) "${secondaryStatus.displayName} (ID ${secondaryStatus.displayId})" else "当前支持 USB scrcpy 建屏，后续接入 Shizuku 拔线运行",
+                subtitle = if (secondaryStatus.available) {
+                    "${secondaryStatus.displayName} (ID ${secondaryStatus.displayId}) · ${secondaryStatus.transport}"
+                } else {
+                    "支持 USB scrcpy 与 Shizuku 无线虚拟副屏"
+                },
                 ready = secondaryStatus.available,
                 statusLabel = if (secondaryStatus.available) "已连接" else "待连接",
                 onClick = onRefreshEnvironment,
@@ -240,6 +266,14 @@ fun PhoneControlScreen(
                 Text(it, style = MaterialTheme.typography.bodySmall, color = colors.danger)
             }
         }
+
+        // Member A: Secondary Display Engine & Untethered Wireless Channel
+        SecondaryEngineControlSection(
+            engine = secondaryEngine,
+            controller = controller,
+            state = state,
+            onRefreshEnvironment = onRefreshEnvironment,
+        )
 
         // DSH-aligned Approval Safety Policy
         VelaSectionHeader(title = "安全确认策略")

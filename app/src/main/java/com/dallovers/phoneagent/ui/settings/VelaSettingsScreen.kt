@@ -63,6 +63,8 @@ fun VelaSettingsScreen(
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
 
+    val mediaPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+    val mediaReady = context.checkSelfPermission(mediaPermission) == PackageManager.PERMISSION_GRANTED
     val allFilesReady = Environment.isExternalStorageManager()
     val notificationListenerReady = remember(state.connected) {
         Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
@@ -75,6 +77,7 @@ fun VelaSettingsScreen(
         state.connected,
         allFilesReady,
         notificationListenerReady,
+        mediaReady,
         postNotificationReady,
         secondaryStatus.available,
     ).count { it }
@@ -153,7 +156,7 @@ fun VelaSettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    OverviewStatPill("权限", "$readyCount/5", Modifier.weight(1f))
+                    OverviewStatPill("权限", "$readyCount/6", Modifier.weight(1f))
                     OverviewStatPill("主动规则", "$enabledRulesCount 条", Modifier.weight(1f))
                     OverviewStatPill("副屏通道", if (secondaryStatus.available) "已就绪" else "未连接", Modifier.weight(1f))
                 }
@@ -192,8 +195,8 @@ fun VelaSettingsScreen(
                 iconTint = colors.mintPulse,
                 title = "权限体检与授权管理",
                 subtitle = "无障碍、所有文件、通知监听与任务提醒",
-                value = "$readyCount/5 就绪",
-                valueHighlight = readyCount >= 4,
+                value = "$readyCount/6 就绪",
+                valueHighlight = readyCount >= 5,
                 onClick = onOpenControl,
             )
             HorizontalDivider(color = colors.outlineSubtle)
@@ -225,7 +228,7 @@ fun VelaSettingsScreen(
                 glyph = "spark",
                 iconTint = colors.mintPulse,
                 title = "主动感知与定时巡检",
-                subtitle = "学习通通知监听、截屏识别与行动账本",
+                subtitle = "通知历史、学习通等白名单应用监听、截屏识别与行动账本",
                 value = if (enabledRulesCount > 0) "已启 $enabledRulesCount 条" else "未启用",
                 valueHighlight = enabledRulesCount > 0,
                 onClick = onOpenProactive,

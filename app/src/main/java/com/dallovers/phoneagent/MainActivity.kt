@@ -45,9 +45,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
+import com.dallovers.phoneagent.proactive.NotificationHistoryStore
+import com.dallovers.phoneagent.proactive.ProactiveFeedbackLedger
+import com.dallovers.phoneagent.proactive.ProactiveNarrator
+import com.dallovers.phoneagent.proactive.ProactiveNotifications
 import com.dallovers.phoneagent.proactive.ProactiveStore
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.dallovers.phoneagent.secondary.ExecutionChannel
-import com.dallovers.phoneagent.secondary.SecondaryDisplayDetector
+import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
+import com.dallovers.phoneagent.secondary.SecondaryPeekBottomSheet
 import com.dallovers.phoneagent.ui.components.VelaBottomNavBar
 import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaNavDestination
@@ -67,6 +73,8 @@ import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val pendingRoute = MutableStateFlow<String?>(null)
+
     override fun onResume() {
         super.onResume()
         (application as AgentApplication).controller.setForeground(true)
@@ -100,11 +108,22 @@ class MainActivity : ComponentActivity() {
                 controller = app.controller,
                 proactiveStore = app.proactiveStore,
                 memoryStore = app.ownerMemoryStore,
+                secondaryEngine = app.secondaryEngine,
+                notificationHistory = app.notificationHistory,
+                feedbackLedger = app.feedbackLedger,
+                narrator = app.proactiveNarrator,
+                proactiveNotifications = app.proactiveNotifications,
+                pendingRoute = pendingRoute,
             )
         }
     }
 
     private fun openSession(intent: Intent, controller: AgentController) {
+        val targetRoute = intent.getStringExtra(ProactiveNotifications.EXTRA_OPEN_ROUTE)
+        if (targetRoute == ProactiveNotifications.ROUTE_PROACTIVE) {
+            pendingRoute.value = VelaRoute.PROACTIVE.id
+            return
+        }
         intent.getStringExtra("questionSessionId")?.let(controller::openQuestionSession)
             ?: intent.getStringExtra("sessionId")?.let(controller::selectSession)
     }
@@ -154,10 +173,17 @@ private fun AgentScreen(
     controller: AgentController,
     proactiveStore: ProactiveStore,
     memoryStore: OwnerMemoryStore,
+    secondaryEngine: SecondaryDisplayEngine,
+    notificationHistory: NotificationHistoryStore,
+    feedbackLedger: ProactiveFeedbackLedger,
+    narrator: ProactiveNarrator,
+    proactiveNotifications: ProactiveNotifications,
+    pendingRoute: MutableStateFlow<String?>,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val proactiveSnapshot by proactiveStore.state.collectAsStateWithLifecycle()
     val ownerProfile by memoryStore.profile.collectAsStateWithLifecycle()
+    val secondarySnapshot by secondaryEngine.snapshot.collectAsStateWithLifecycle()
     val initial = remember { controller.loadSettings() }
     var endpoint by rememberSaveable { mutableStateOf(initial.endpoint) }
     var model by rememberSaveable { mutableStateOf(initial.model) }
@@ -204,6 +230,7 @@ private fun AgentScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var envTick by remember { mutableIntStateOf(0) }
+    var showSecondaryPeek by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) envTick++
@@ -211,9 +238,10 @@ private fun AgentScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val secondaryStatus = remember(envTick, state.connected, state.secondaryPracticeStatus) {
-        SecondaryDisplayDetector.inspect(context)
+    LaunchedEffect(envTick, state.connected) {
+        secondaryEngine.refreshEnvironment()
     }
+    val secondaryStatus = secondarySnapshot.displayStatus
     val serviceAvailability = remember(envTick, state.connected) {
         if (state.connected) ServiceAvailability.READY
         else ServiceAvailabilityRules.of(false, context.enabledAccessibilityPackages(), context.packageName)
@@ -235,6 +263,22 @@ private fun AgentScreen(
     val drawerFocus = LocalFocusManager.current
     val uiScope = rememberCoroutineScope()
     val settings = ModelSettings(endpoint.trim(), model.trim(), key, thinking)
+    val sendProactivePrompt: (String, ConversationMode) -> Unit = { raw, targetMode ->
+        controller.selectSession(null)
+        routeId = VelaRoute.CHAT.id
+        val ownerContext = ownerProfile.toPromptSummary()
+        val prompt = buildString {
+            append(raw)
+            if (ownerContext.isNotBlank()) {
+                append("\n\n【主人记忆参考】\n")
+                append(ownerContext)
+            }
+        }
+        if (!controller.sendMessage(prompt, settings, mode = targetMode)) {
+            controller.saveDraft(null, null, raw)
+            Toast.makeText(context, "已填入建议指令，请确认模型配置后发送", Toast.LENGTH_SHORT).show()
+        }
+    }
     val exportLogs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) uiScope.launch {
             val ok = runCatching {
@@ -251,7 +295,20 @@ private fun AgentScreen(
         else navigateBack()
     }
     LaunchedEffect(drawer.currentValue) { if (drawer.currentValue == DrawerValue.Closed) drawerFocus.clearFocus() }
-    LaunchedEffect(state.selectedSessionId, state.questionNavigation) { routeId = VelaRoute.CHAT.id; detail = -1 }
+    LaunchedEffect(state.selectedSessionId, state.questionNavigation) {
+        if (pendingRoute.value == null) {
+            routeId = VelaRoute.CHAT.id
+            detail = -1
+        }
+    }
+    val requestedRoute by pendingRoute.collectAsStateWithLifecycle()
+    LaunchedEffect(requestedRoute) {
+        if (requestedRoute != null) {
+            routeId = requestedRoute!!
+            detail = -1
+            pendingRoute.value = null
+        }
+    }
 
     val useDark = appearance == "dark" || appearance == "system" && isSystemInDarkTheme()
     SideEffect {
@@ -287,6 +344,15 @@ private fun AgentScreen(
                 onNavigateToProactive = { navigateTo(VelaRoute.PROACTIVE) },
                 onNavigateToChat = { routeId = VelaRoute.CHAT.id },
                 onNavigateToControl = { navigateTo(VelaRoute.CONTROL); envTick++ },
+            )
+        }
+        if (showSecondaryPeek) {
+            SecondaryPeekBottomSheet(
+                engine = secondaryEngine,
+                controller = controller,
+                state = state,
+                onOpenControl = { navigateTo(VelaRoute.CONTROL); envTick++ },
+                onDismiss = { showSecondaryPeek = false },
             )
         }
         if (modelPicker) ModalBottomSheet(onDismissRequest = { modelPicker = false }, containerColor = colors.surfaceCard) {
@@ -462,15 +528,19 @@ private fun AgentScreen(
                 }
 
                 // Live Secondary Display Banner in Chat when active/connected
-                if (route == VelaRoute.CHAT && (secondaryStatus.available || state.secondaryPracticeStatus.contains("正在"))) {
+                if (route == VelaRoute.CHAT && (secondaryStatus.available || secondarySnapshot.runningTask || state.secondaryPracticeStatus.contains("正在"))) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp)) {
                         VelaSecondaryBanner(
-                            text = if (state.running && state.secondaryPracticeStatus.isNotBlank()) state.secondaryPracticeStatus
-                            else "副屏通道就绪 · ${secondaryStatus.transport}",
-                            actionLabel = if (state.running) "暂停" else "管理",
-                            pulsing = state.running,
+                            text = when {
+                                secondarySnapshot.runningTask && secondarySnapshot.stepSummary.isNotBlank() ->
+                                    "副屏 #${secondaryStatus.displayId} · ${secondarySnapshot.stepSummary}"
+                                state.running && state.secondaryPracticeStatus.isNotBlank() -> state.secondaryPracticeStatus
+                                else -> "副屏通道就绪 · ${secondaryStatus.transport}"
+                            },
+                            actionLabel = if (secondaryStatus.available) "偷看副屏" else "管理",
+                            pulsing = state.running || secondarySnapshot.runningTask,
                             onAction = {
-                                if (state.running) controller.stop("已暂停")
+                                if (secondaryStatus.available) showSecondaryPeek = true
                                 else routeId = VelaRoute.CONTROL.id
                             },
                         )
@@ -508,29 +578,29 @@ private fun AgentScreen(
                         VelaRoute.PROACTIVE -> ProactiveHubScreen(
                             store = proactiveStore,
                             secondaryStatus = secondaryStatus,
-                            onOpenDemoStudio = { showDemoStudio = true },
-                            onExecuteProposal = { proposal ->
-                                controller.selectSession(null)
-                                routeId = VelaRoute.CHAT.id
-                                val ownerContext = ownerProfile.toPromptSummary()
-                                val prompt = buildString {
-                                    append(proposal.recommendedPrompt)
-                                    if (ownerContext.isNotBlank()) {
-                                        append("\n\n【主人记忆参考】\n")
-                                        append(ownerContext)
-                                    }
-                                }
-                                if (!controller.sendMessage(prompt, settings, mode = ConversationMode.PHONE)) {
-                                    controller.saveDraft(null, null, proposal.recommendedPrompt)
-                                    Toast.makeText(context, "已填入建议指令，请确认模型配置后发送", Toast.LENGTH_SHORT).show()
-                                }
+                            onExecuteProposal = { proposal -> sendProactivePrompt(proposal.recommendedPrompt, ConversationMode.PHONE) },
+                            history = notificationHistory,
+                            feedback = feedbackLedger,
+                            onOpenChat = { _, message -> sendProactivePrompt(message, ConversationMode.CHAT) },
+                            summarizer = { records -> narrator.summarize(controller.loadSettings(), records) },
+                            onReplyInChat = { chatHistory, userMessage ->
+                                narrator.replyInProactiveChat(
+                                    settings = controller.loadSettings(),
+                                    history = chatHistory,
+                                    userMessage = userMessage,
+                                    ownerSummary = ownerProfile.toPromptSummary(),
+                                    recentNotifications = notificationHistory.records.value,
+                                    recentProposals = proactiveStore.state.value.proposals,
+                                )
                             },
+                            onTestNotification = { proactiveNotifications.notifyTestMessage() },
                         )
 
                         VelaRoute.CONTROL -> PhoneControlScreen(
                             controller = controller,
                             state = state,
                             memoryStore = memoryStore,
+                            secondaryEngine = secondaryEngine,
                             secondaryStatus = secondaryStatus,
                             onRefreshEnvironment = { envTick++ },
                             onOpenLogs = { routeId = VelaRoute.LOGS.id },

@@ -3,11 +3,22 @@ package com.dallovers.phoneagent
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import android.view.Display
+import com.dallovers.phoneagent.autonomy.LlmMemoryLearner
+import com.dallovers.phoneagent.autonomy.MemoryCandidate
+import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
+import com.dallovers.phoneagent.autonomy.applyCandidate
+import com.dallovers.phoneagent.memory.OwnerMemoryProfile
+import com.dallovers.phoneagent.memory.OwnerMemoryStore
+import com.dallovers.phoneagent.secondary.ExecutionChannel
+import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
+import com.dallovers.phoneagent.secondary.SecondaryPromptContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,13 +48,23 @@ data class AgentState(
     val overlayStatus: String = "没有待答问题",
     val questionNavigation: Int = 0,
     val secondaryPracticeStatus: String = "",
+    val pendingMemoryCandidates: List<MemoryCandidate> = emptyList(),
+    val pendingFileWrite: PendingFileWrite? = null,
 )
 
 internal fun AgentState.pendingPhoneQuestion(): TaskSession? = sessions.firstOrNull {
     it.mode == ConversationMode.PHONE && it.status == SessionStatus.NEEDS_USER && it.question != null
 }
 
-class AgentController(context: Context) {
+class AgentController(
+    context: Context,
+    private val preferredChannelProvider: () -> ExecutionChannel = { ExecutionChannel.MAIN_SCREEN },
+    private val secondaryEngine: SecondaryDisplayEngine? = null,
+    private val ownerMemoryProvider: () -> OwnerMemoryProfile = { OwnerMemoryProfile() },
+    private val ownerMemoryStore: OwnerMemoryStore? = null,
+    private val llmMemoryLearner: LlmMemoryLearner? = null,
+    private val shortTermMemoryStore: ShortTermMemoryStore? = null,
+) {
     private val appContext = context.applicationContext
     private val settingsStore = SettingsStore(context)
     private val drafts = context.getSharedPreferences("conversation_drafts", Context.MODE_PRIVATE)
@@ -74,6 +95,8 @@ class AgentController(context: Context) {
     private var operation: Job? = null
     private var generation = 0L
     private var answerResume: Job? = null
+    @Volatile
+    private var activeExecutionDisplayId: Int = Display.DEFAULT_DISPLAY
     private var activeSessionId: String? = null
 
     private var trackedQuestionId: String? = null
@@ -84,6 +107,18 @@ class AgentController(context: Context) {
     private var foreground = false
     /** 应用内通知开关，默认开。关掉后两类通知都不发，系统权限本身不动。 */
     private var notificationsOn = settingsStore.notificationsEnabled()
+
+    private data class PendingSafetyConfirmation(
+        val sessionId: String,
+        val taskId: String,
+        val questionId: String,
+        val fingerprint: String,
+        val hardBlock: Boolean,
+    )
+    private var pendingSafetyConfirmation: PendingSafetyConfirmation? = null
+    private val oneShotSafetyApprovals = mutableMapOf<String, MutableSet<String>>()
+    private var pendingFileWriteDeferred: CompletableDeferred<Boolean>? = null
+    private var pendingFileWriteId: String? = null
 
     init {
         journal.record("process_started", count = restoredSessions.count { it.status == SessionStatus.PAUSED })
@@ -186,24 +221,108 @@ class AgentController(context: Context) {
     private fun fileTools(session: TaskSession, task: SessionTask): FileTools {
         val reader = DocumentReader(appContext, media)
         val readDocument = reader::read
+        val confirmWrite: suspend (PendingFileWrite) -> Boolean = { pending ->
+            requestFileWriteApproval(session.id, task.id, pending)
+        }
+        val onWorkspaceWritten: (String) -> Unit = { relativePath ->
+            runCatching {
+                UserUploadedFilesRegistry(java.io.File(appContext.filesDir, "vela_user_uploads.json"))
+                    .add(session.workspaceId, relativePath)
+            }
+        }
         val base: FileTools = if (session.fileChatDirectory != null) {
-            WorkspaceFileTools(workspaceFiles(session.workspaceId), session.fileChatDirectory, readDocument)
+            WorkspaceFileTools(
+                files = workspaceFiles(session.workspaceId),
+                directory = session.fileChatDirectory,
+                readDocument = readDocument,
+                displayPrefix = session.fileChatDirectory,
+                isPhoneStorage = false,
+                confirmWrite = confirmWrite,
+                onWritten = onWorkspaceWritten,
+                profileProvider = ownerMemoryProvider,
+            )
         } else {
             val storage = PhoneStorage(appContext)
             val shared = if (android.os.Environment.isExternalStorageManager()) storage.volumes().associate { volume ->
                 volume.id to {
                     val folder = PhoneFolder(volume.id, "")
                     val root = storage.root(folder)
-                    WorkspaceFileTools(WorkspaceFiles(root, "") {
-                        check(storage.root(folder) == root) { "存储位置已变化" }
-                    }, "", readDocument)
+                    WorkspaceFileTools(
+                        files = WorkspaceFiles(root, "") {
+                            check(storage.root(folder) == root) { "存储位置已变化" }
+                        },
+                        directory = "",
+                        readDocument = readDocument,
+                        displayPrefix = "phone/${volume.id}",
+                        isPhoneStorage = true,
+                        confirmWrite = confirmWrite,
+                        profileProvider = ownerMemoryProvider,
+                    )
                 }
             } else emptyMap()
-            ConversationFileTools({ WorkspaceFileTools(workspaceFiles(session.workspaceId), "", readDocument) }, shared)
+            ConversationFileTools(
+                workspace = {
+                    WorkspaceFileTools(
+                        files = workspaceFiles(session.workspaceId),
+                        directory = "",
+                        readDocument = readDocument,
+                        displayPrefix = "workspace",
+                        isPhoneStorage = false,
+                        confirmWrite = confirmWrite,
+                        onWritten = onWorkspaceWritten,
+                        profileProvider = ownerMemoryProvider,
+                    )
+                },
+                shared = shared,
+            )
         }
         val documents = (session.tasks.filter { it.status == TaskStatus.COMPLETED } + task)
             .flatMap { it.attachments }.filter { it.document.isNotEmpty() }.associateBy { it.name }.values.toList()
         return if (documents.isEmpty()) base else AttachedDocumentTools(base, documents, media, reader)
+    }
+
+    private suspend fun requestFileWriteApproval(sessionId: String, taskId: String, pending: PendingFileWrite): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        withContext(Dispatchers.Main.immediate) {
+            pendingFileWriteDeferred?.complete(false)
+            pendingFileWriteDeferred = deferred
+            pendingFileWriteId = pending.id
+            mutableState.update { it.copy(pendingFileWrite = pending, status = "等待确认${pending.operation}：${pending.path}") }
+        }
+        journal.record("file_write_confirm", sessionId, taskId, action = pending.operation, phase = if (pending.isPhoneStorage) "phone" else "workspace")
+        return try {
+            val approved = deferred.await()
+            journal.record(
+                if (approved) "file_write_approved" else "file_write_rejected",
+                sessionId,
+                taskId,
+                action = pending.operation,
+                phase = if (pending.isPhoneStorage) "phone" else "workspace",
+            )
+            approved
+        } finally {
+            withContext(Dispatchers.Main.immediate) {
+                if (pendingFileWriteId == pending.id) {
+                    pendingFileWriteDeferred = null
+                    pendingFileWriteId = null
+                    mutableState.update { it.copy(pendingFileWrite = null) }
+                }
+            }
+        }
+    }
+
+    fun resolveFileWrite(id: String, approved: Boolean) {
+        if (pendingFileWriteId != id) return
+        val deferred = pendingFileWriteDeferred
+        pendingFileWriteDeferred = null
+        pendingFileWriteId = null
+        mutableState.update {
+            it.copy(
+                pendingFileWrite = null,
+                status = if (approved) "已批准写入文件，正在保存" else "已拒绝写入文件",
+            )
+        }
+        deferred?.complete(approved)
     }
 
     internal fun openPhoneFolder(folder: PhoneFolder) {
@@ -323,6 +442,40 @@ class AgentController(context: Context) {
         if (runCatching { TextAttachment.validateBatch(attachments, workspaceId) }.isFailure) return false
         if (attachments.isNotEmpty() && selected?.question != null) return false
         if (selected?.question != null) return answerQuestion(selected.id, selected.question.id, text)
+        val learner = llmMemoryLearner
+        if (learner != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val profile = ownerMemoryProvider()
+                    val extraction = learner.extract(text, profile)
+                    extraction.shortTermMemories.forEach { item ->
+                        shortTermMemoryStore?.add(item)
+                    }
+                    if (extraction.candidates.isNotEmpty()) {
+                        mutableState.update { current ->
+                            current.copy(
+                                pendingMemoryCandidates = ChatMemorySuggestions.mergeCandidates(
+                                    extracted = extraction.candidates,
+                                    profile = ownerMemoryProvider(),
+                                    existingPending = current.pendingMemoryCandidates,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            runCatching {
+                val updatedCandidates = ChatMemorySuggestions.extractNew(
+                    userMessage = text,
+                    profile = ownerMemoryProvider(),
+                    existingPending = state.value.pendingMemoryCandidates,
+                )
+                if (updatedCandidates != state.value.pendingMemoryCandidates) {
+                    mutableState.update { it.copy(pendingMemoryCandidates = updatedCandidates) }
+                }
+            }
+        }
         if (replaceCurrent && selected != null && selected.status in setOf(SessionStatus.RUNNING, SessionStatus.PAUSED, SessionStatus.FAILED)) {
             if (selected.status == SessionStatus.RUNNING) stop("已收到新要求，正在调整")
             val latest = state.value.sessions.first { it.id == selected.id }.replaceCurrentRequest(text, attachments)
@@ -352,6 +505,34 @@ class AgentController(context: Context) {
         persistSessions(mutableState.value.sessions + session)
         mutableState.update { it.copy(selectedSessionId = session.id) }
         return true
+    }
+
+    fun acceptMemoryCandidate(candidate: MemoryCandidate): Boolean {
+        val saved = ownerMemoryStore?.let { runCatching { applyCandidate(it, candidate) }.getOrDefault(false) } ?: false
+        mutableState.update { current ->
+            current.copy(
+                pendingMemoryCandidates = current.pendingMemoryCandidates.filterNot {
+                    ChatMemorySuggestions.sameCandidate(it, candidate)
+                },
+            )
+        }
+        if (saved) {
+            val label = ChatMemorySuggestions.formatLabel(candidate)
+            journal.record("memory_learned", action = candidate.field.name)
+            status("已记住：$label")
+            log("主人记忆已更新 · $label")
+        }
+        return saved
+    }
+
+    fun dismissMemoryCandidate(candidate: MemoryCandidate) {
+        mutableState.update { current ->
+            current.copy(
+                pendingMemoryCandidates = current.pendingMemoryCandidates.filterNot {
+                    ChatMemorySuggestions.sameCandidate(it, candidate)
+                },
+            )
+        }
     }
 
     fun selectSession(id: String?) { mutableState.update { it.copy(selectedSessionId = id) } }
@@ -559,15 +740,39 @@ class AgentController(context: Context) {
     fun answerQuestion(sessionId: String, questionId: String, answer: String): Boolean {
         if (answer.isBlank() || answer.length > 4000) return false
         val session = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: return false
+        val safetyPending = pendingSafetyConfirmation?.takeIf { it.sessionId == sessionId && it.questionId == questionId }
         val answered = session.withAnswer(questionId, answer)
         if (answered == session) return false
-        if (runCatching { updateSession(sessionId) { it.withAnswer(questionId, answer) } }.isFailure) {
+        val cancelledBySafety = safetyPending != null && ActionSafetyGate.isCancelAnswer(answer)
+        if (runCatching {
+                updateSession(sessionId) {
+                    val updated = it.withAnswer(questionId, answer)
+                    if (cancelledBySafety) updated.copy(notice = "已按你的选择取消该受控操作") else updated
+                }
+            }.isFailure
+        ) {
             status("答复没有保存成功，请重试"); return false
+        }
+        if (safetyPending != null) {
+            pendingSafetyConfirmation = null
+            if (!safetyPending.hardBlock && ActionSafetyGate.isApprovalAnswer(answer)) {
+                oneShotSafetyApprovals.getOrPut(safetyPending.taskId) { mutableSetOf() }.add(safetyPending.fingerprint)
+            }
         }
         service?.hideQuestionControl()
         saveDraft(sessionId, questionId, "")
-        journal.record("user_answer", sessionId, session.question?.taskId.orEmpty())
+        journal.record(
+            if (cancelledBySafety) "safety_gate_cancelled" else "user_answer",
+            sessionId,
+            session.question?.taskId.orEmpty(),
+        )
         mutableState.update { it.copy(selectedSessionId = sessionId) }
+        if (cancelledBySafety) {
+            answerResume?.cancel()
+            status("已取消该高风险操作，未执行任何点击或输入")
+            log("主人已取消受控操作，任务保持暂停")
+            return true
+        }
         log("已收到当前会话的补充；浮层收起后重新读取屏幕并继续")
         answerResume?.cancel()
         answerResume = scope.launch {
@@ -586,6 +791,7 @@ class AgentController(context: Context) {
     fun dismissQuestion(sessionId: String, questionId: String, outcome: String) {
         val session = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         if (session.question?.id != questionId) return
+        if (pendingSafetyConfirmation?.questionId == questionId) pendingSafetyConfirmation = null
         answerResume?.cancel()
         updateSession(sessionId) { it.copy(status = SessionStatus.PAUSED,
             question = null, tasks = it.tasks.map { task -> if (task.id == session.question?.taskId)
@@ -628,11 +834,18 @@ class AgentController(context: Context) {
         }
     }
 
-    fun runSession(sessionId: String, settings: ModelSettings, fromHome: Boolean = false) {
+    fun runSession(
+        sessionId: String,
+        settings: ModelSettings,
+        fromHome: Boolean = false,
+        forceChannel: ExecutionChannel? = null,
+        onSecondaryStep: ((Int, String) -> Unit)? = null,
+    ) {
         val session = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         if (session.status == SessionStatus.RUNNING || session.status == SessionStatus.NEEDS_USER || session.tasks.none { it.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED) }) return
         if (session.archived) return
         if (session.mode == ConversationMode.CHAT) { runChat(sessionId, settings); return }
+        val channel = forceChannel ?: preferredChannelProvider()
         val reason = when {
             state.value.running -> "另一个任务还在处理，请稍后继续。"
             state.value.sessions.any { it.question != null } -> "另一个对话正在等你回答，请先处理那个问题。"
@@ -640,15 +853,32 @@ class AgentController(context: Context) {
             else -> runCatching { settings.validate() }.exceptionOrNull()?.message
         }
         if (reason != null) { updateSession(sessionId) { it.copy(notice = reason) }; status(reason); return }
-        launchOperation("正在恢复会话") {
+        launchOperation(if (channel == ExecutionChannel.SECONDARY_DISPLAY) "正在准备副屏通道" else "正在恢复会话") {
             activeSessionId = sessionId
-            journal.record("task_resumed", sessionId)
+            journal.record("task_resumed", sessionId, phase = channel.wireName)
             settings.validate()
             val activeService = requireService()
-            activeService.showStopControl()
+            val secondaryStatus = if (channel == ExecutionChannel.SECONDARY_DISPLAY) {
+                val engine = secondaryEngine
+                    ?: error("副屏引擎尚未初始化，请重启应用或切回主屏操控。")
+                engine.ensureSecondaryDisplayReady().getOrElse { failure ->
+                    error(failure.message ?: "副屏未连接，请先连接副屏或切回主屏操控。")
+                }
+            } else null
+            val initialDisplayId = secondaryStatus?.displayId ?: Display.DEFAULT_DISPLAY
+            activeExecutionDisplayId = initialDisplayId
+            val startedOnSecondary = initialDisplayId != Display.DEFAULT_DISPLAY
+            if (startedOnSecondary) {
+                secondaryEngine?.onTaskStarted(initialDisplayId, session.title)
+                mutableState.update { it.copy(secondaryPracticeStatus = "副屏 #$initialDisplayId 正在执行 · ${session.title}") }
+                log("已进入副屏不打扰执行通道 · displayId=$initialDisplayId (${secondaryStatus?.transport.orEmpty()})")
+            } else {
+                activeService.showStopControl()
+            }
+            try {
             updateSession(sessionId) { it.copy(status = SessionStatus.RUNNING, question = null, notice = "",
                 tasks = it.tasks.map { t -> if (t.status == TaskStatus.PAUSED && t.lastIssue.isBlank()) t.copy(lastIssue = session.notice.take(500)) else t }) }
-            if (fromHome) { activeService.execute(AgentAction("home", "从桌面开始")); delay(1000) }
+            if (fromHome && !startedOnSecondary) { activeService.execute(AgentAction("home", "从桌面开始")); delay(1000) }
             var history = emptyList<String>()
             var inputFailures = 0
             var rejectedActions = 0
@@ -658,7 +888,11 @@ class AgentController(context: Context) {
                 ensureActive()
                 val latest = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: error("会话已删除")
                 val task = latest.tasks.firstOrNull { it.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED, TaskStatus.RUNNING) }
-                    ?: run { updateSession(sessionId) { it.copy(status = SessionStatus.COMPLETED) }; status("会话已完成"); return@launchOperation }
+                    ?: run {
+                        updateSession(sessionId) { it.copy(status = SessionStatus.COMPLETED) }
+                        status(if (activeExecutionDisplayId != Display.DEFAULT_DISPLAY) "副屏任务已完成" else "会话已完成")
+                        return@launchOperation
+                    }
                 updateSession(sessionId) { it.copy(status = SessionStatus.RUNNING,
                     tasks = it.tasks.map { item -> if (item.id == task.id) item.copy(status = TaskStatus.RUNNING, startedAt = item.startedAt.takeIf { stamp -> stamp > 0 } ?: System.currentTimeMillis()) else item }) }
                 val progressGuard = ProgressGuard()
@@ -673,10 +907,18 @@ class AgentController(context: Context) {
                 var taskComplete = false
                 while (!taskComplete) {
                     ensureActive()
+                    val stepDisplayId = activeExecutionDisplayId
+                    val stepIsSecondary = stepDisplayId != Display.DEFAULT_DISPLAY
                     val live = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: error("会话已删除")
                     if (++taskSteps > 60) error("这件事已尝试 60 步仍未完成，已暂停，请补充更具体的要求")
-                    val frame = capture()
+                    val frame = capture(stepDisplayId)
                     val observed = frame.observation
+                    if (stepIsSecondary) {
+                        val stepText = "第 $taskSteps 步 · ${observed?.packageName?.substringAfterLast('.').orEmpty().ifBlank { "副屏画面" }}"
+                        secondaryEngine?.updateLiveFrame(stepDisplayId, frame.bitmap, observed?.packageName.orEmpty(), taskSteps, stepText)
+                        mutableState.update { it.copy(secondaryPracticeStatus = "副屏 #$stepDisplayId $stepText") }
+                        onSecondaryStep?.invoke(taskSteps, stepText)
+                    }
                     journal.record("observation", sessionId, task.id, packageName = observed?.packageName.orEmpty(), count = observed?.targets?.size ?: 0)
                     if (latest.constraints == "overlay-answer-practice-v1") {
                         val answer = live.conversationMessages().lastOrNull { it.role == "user" && it.taskId == task.id }?.text.orEmpty()
@@ -712,7 +954,17 @@ class AgentController(context: Context) {
                         return@launchOperation
                     }
                     val decision = try {
-                        modelClient.nextDecision(settings, live.executionContext(live.tasks.first { it.id == task.id }) + "\n应用操作参考：" + AppPlaybooks.forScreen(observed?.packageName.orEmpty(), task.title) + "\n可直接打开的应用（open_app 仅接受此列表中的 package_name）：" +
+                        val secondaryHint = if (stepIsSecondary) {
+                            "\n" + SecondaryPromptContext.build(
+                                displayId = stepDisplayId,
+                                transport = secondaryStatus?.transport.orEmpty(),
+                                resolution = secondaryStatus?.resolutionSummary.orEmpty(),
+                                mainDisplayPackage = activeService.foregroundPackage(Display.DEFAULT_DISPLAY),
+                                shizukuConnected = secondaryEngine?.shizukuBridge?.snapshot?.value?.isConnected == true,
+                                inputConnectionReady = activeService.hasActiveInputConnectionFor(observed?.packageName.orEmpty()),
+                            )
+                        } else ""
+                        modelClient.nextDecision(settings, live.executionContext(live.tasks.first { it.id == task.id }) + secondaryHint + "\n应用操作参考：" + AppPlaybooks.forScreen(observed?.packageName.orEmpty(), task.title) + "\n可直接打开的应用（open_app 仅接受此列表中的 package_name）：" +
                             org.json.JSONArray(activeService.launchableApps().map { (label, pkg) -> org.json.JSONObject().put("label", label).put("package_name", pkg) }), frame, history, task.attachments, availableFiles) { tool, success ->
                             journal.record("file_read", sessionId, task.id, action = tool, phase = if (success) "completed" else "failed")
                             recordToolStep(sessionId, task.id, tool, "", success)
@@ -729,6 +981,14 @@ class AgentController(context: Context) {
                     }
                     rejectedActions = 0
                     ensureActive()
+                    if (activeExecutionDisplayId != stepDisplayId) {
+                        val handoffNote = "用户已将当前页面从副屏切到主屏继续执行，正在用主屏最新画面无缝接着推进，任务未中断。"
+                        log(handoffNote)
+                        history = (history + handoffNote).takeLast(8)
+                        modelClient.recordOutcome(handoffNote)
+                        delay(350)
+                        continue
+                    }
                     journal.record("decision", sessionId, task.id, phase = when (decision) { is AgentDecision.Act -> "act"; is AgentDecision.AskUser -> "ask_user"; is AgentDecision.Complete -> "complete"; is AgentDecision.FileRead -> "file" })
                     when (decision) {
                         is AgentDecision.FileRead -> error("文件请求应在模型工具循环内执行")
@@ -778,6 +1038,54 @@ class AgentController(context: Context) {
                                     "tap", "long_press" -> " (${(action.x * 1000).toInt()},${(action.y * 1000).toInt()})"
                                     else -> ""
                                 }
+                                val isLocalPractice = latest.constraints in setOf("practice-clarification-v1", "overlay-answer-practice-v1")
+                                if (!isLocalPractice) {
+                                    val gate = ActionSafetyGate.evaluate(
+                                        action = action,
+                                        observed = observed,
+                                        profile = ownerMemoryProvider(),
+                                        onSecondary = stepIsSecondary,
+                                        secondaryReady = secondaryEngine?.currentStatus()?.available == true,
+                                    )
+                                    if (gate.isBlockedOrNeedsConfirm) {
+                                        val approvedSet = oneShotSafetyApprovals[task.id]
+                                        val consumedApproval = !gate.isHardBlock && approvedSet?.remove(gate.fingerprint) == true
+                                        if (consumedApproval) {
+                                            log("安全闸门已按主人本次授权放行 · ${gate.actionSummary}")
+                                            journal.record("safety_gate_approved", sessionId, task.id, action.kind, gate.verdict.ruleId, observed?.packageName.orEmpty())
+                                        } else {
+                                            val question = ActionSafetyGate.buildQuestion(task.id, gate)
+                                            pendingSafetyConfirmation = PendingSafetyConfirmation(
+                                                sessionId = sessionId,
+                                                taskId = task.id,
+                                                questionId = question.id,
+                                                fingerprint = gate.fingerprint,
+                                                hardBlock = gate.isHardBlock,
+                                            )
+                                            modelClient.recordOutcome("安全闸门已拦截动作（${gate.verdict.reason}），未执行手机操作，等待主人确认。")
+                                            updateSession(sessionId) {
+                                                it.copy(
+                                                    status = SessionStatus.NEEDS_USER,
+                                                    question = question,
+                                                    notice = gate.verdict.reason,
+                                                    messages = it.conversationMessages() + ConversationMessage(role = "assistant", text = question.prompt, taskId = task.id),
+                                                    tasks = it.tasks.map { item -> if (item.id == task.id) item.copy(status = TaskStatus.NEEDS_USER) else item },
+                                                )
+                                            }
+                                            journal.record(
+                                                if (gate.isHardBlock) "safety_gate_blocked" else "safety_gate_confirm",
+                                                sessionId,
+                                                task.id,
+                                                action.kind,
+                                                gate.verdict.ruleId,
+                                                observed?.packageName.orEmpty(),
+                                            )
+                                            status("安全闸门已拦截 · 等待你的确认")
+                                            log("安全闸门拦截 · ${gate.actionSummary} · ${gate.verdict.reason}")
+                                            return@launchOperation
+                                        }
+                                    }
+                                }
                                 val description = "${action.kind}$position · ${action.reason}"
                                 log("模型动作 · ${action.kind}$position")
                                 val copyTap = if (CopiedLinks.requested(task.title) && CopiedLinks.isCopyTap(action, observed)) System.currentTimeMillis() else 0L
@@ -794,7 +1102,7 @@ class AgentController(context: Context) {
                                         verified.also { url ->
                                             updateSession(sessionId) { s -> s.copy(tasks = s.tasks.map { t -> if (t.id == task.id) t.copy(copiedLink = url) else t }) }
                                         }
-                                    } else { activeService.execute(action, frame); "" }
+                                    } else { activeService.execute(action, frame, stepDisplayId); "" }
                                     updateSession(sessionId) { s -> s.copy(tasks = s.tasks.map { t -> if (t.id == task.id) t.checkpoint(action, observed, "submitted").let { if (copyTap > 0) it.copy(copyAttemptAt = copyTap) else it } else t }) }
                                     journal.record("action", sessionId, task.id, action.kind, "submitted", observed?.packageName.orEmpty())
                                     if (observed != null) progressGuard.submitted(action, observed)
@@ -808,6 +1116,7 @@ class AgentController(context: Context) {
                                     updateSession(sessionId) { s -> s.copy(tasks = s.tasks.map { t -> if (t.id == task.id) t.checkpoint(action, observed, "rejected") else t }) }
                                     journal.record("action", sessionId, task.id, action.kind, "rejected", observed?.packageName.orEmpty())
                                     journal.record("action_rejected", sessionId, task.id, action.kind, FailureCodes.of(unavailable.message.orEmpty()), observed?.packageName.orEmpty())
+                                    log("动作未执行 · ${action.kind} · ${unavailable.message.orEmpty()}")
                                     inputFailures++
                                     if (inputFailures >= 3) {
                                         requestRecovery(sessionId, "多次无法执行这一步。最近一次未执行的原因是：${unavailable.message.orEmpty()}")
@@ -820,6 +1129,20 @@ class AgentController(context: Context) {
                                 delay(900)
                             }
                         }
+                    }
+                }
+            }
+            } finally {
+                val endedOnSecondary = activeExecutionDisplayId != Display.DEFAULT_DISPLAY
+                activeExecutionDisplayId = Display.DEFAULT_DISPLAY
+                if (endedOnSecondary) {
+                    secondaryEngine?.onTaskEnded()
+                }
+                if (startedOnSecondary) {
+                    mutableState.update {
+                        if (it.secondaryPracticeStatus.startsWith("副屏 #$initialDisplayId")) {
+                            it.copy(secondaryPracticeStatus = "")
+                        } else it
                     }
                 }
             }
@@ -916,6 +1239,156 @@ class AgentController(context: Context) {
         status("截图已更新")
     }
 
+    fun captureSecondaryPreview() = launchOperation("正在刷新副屏画面") {
+        val engine = secondaryEngine ?: error("副屏引擎尚未初始化")
+        val target = engine.ensureSecondaryDisplayReady().getOrElse { error(it.message ?: "副屏未连接") }
+        val displayId = checkNotNull(target.displayId) { "副屏编号无效" }
+        val frame = requireService().capture(displayId)
+        try {
+            val pkg = frame.observation?.packageName.orEmpty()
+            engine.updateLiveFrame(displayId, frame.bitmap, pkg, 0, "已刷新 · ${pkg.ifBlank { "副屏画面" }}")
+            status("副屏 #$displayId 画面已更新")
+            log("副屏 #$displayId 预览已刷新 · package=$pkg")
+        } finally {
+            frame.bitmap.recycle()
+        }
+    }
+
+    /** Lightweight one-shot frame grab when opening the Peek Bottom Sheet without locking task state. */
+    fun refreshSecondaryPreviewSilently() {
+        val engine = secondaryEngine ?: return
+        val activeService = service ?: return
+        val displayId = engine.currentStatus().displayId ?: return
+        scope.launch {
+            val bmp = activeService.tryCapturePreviewBitmap(displayId) ?: return@launch
+            try {
+                engine.updatePreviewFrameOnly(displayId, bmp)
+            } finally {
+                bmp.recycle()
+            }
+        }
+    }
+
+    fun launchSettingsOnSecondary() = launchOperation("正在副屏打开系统设置") {
+        val engine = secondaryEngine ?: error("副屏引擎尚未初始化")
+        val target = engine.ensureSecondaryDisplayReady().getOrElse { error(it.message ?: "副屏未连接") }
+        val displayId = checkNotNull(target.displayId) { "副屏编号无效" }
+        val activeService = requireService()
+        activeService.execute(AgentAction("open_settings", "在副屏打开系统设置"), targetDisplayId = displayId)
+        delay(800)
+        val frame = activeService.capture(displayId)
+        try {
+            engine.updateLiveFrame(displayId, frame.bitmap, frame.observation?.packageName.orEmpty(), 0, "副屏已打开设置")
+            status("已在副屏 #$displayId 打开系统设置")
+        } finally {
+            frame.bitmap.recycle()
+        }
+    }
+
+    fun sendSecondaryBack() = launchOperation("正在向副屏发送返回") {
+        val engine = secondaryEngine ?: error("副屏引擎尚未初始化")
+        val target = engine.ensureSecondaryDisplayReady().getOrElse { error(it.message ?: "副屏未连接") }
+        val displayId = checkNotNull(target.displayId) { "副屏编号无效" }
+        val activeService = requireService()
+        val before = activeService.capture(displayId)
+        try {
+            activeService.execute(AgentAction("back", "副屏独立返回"), frame = before, targetDisplayId = displayId)
+        } finally {
+            before.bitmap.recycle()
+        }
+        delay(600)
+        val after = activeService.capture(displayId)
+        try {
+            engine.updateLiveFrame(displayId, after.bitmap, after.observation?.packageName.orEmpty(), 0, "副屏已执行返回")
+            status("已向副屏 #$displayId 执行返回（主屏不受影响）")
+        } finally {
+            after.bitmap.recycle()
+        }
+    }
+
+    /**
+     * Moves the currently active page on the secondary display straight to Display #0 for direct user control.
+     * When an AI task is currently running on the secondary display, seamlessly hands off the live AI loop
+     * to Display #0 without stopping or disconnecting the task!
+     */
+    fun switchSecondaryToMainDisplay(onDone: (() -> Unit)? = null) {
+        val engine = secondaryEngine ?: return
+        val displayId = engine.currentStatus().displayId ?: run {
+            status("当前未连接虚拟副屏")
+            return
+        }
+        val handoffActiveAiTask = state.value.running && activeExecutionDisplayId == displayId
+        val fallbackPkg = service?.foregroundPackage(displayId).orEmpty()
+            .ifBlank { engine.snapshot.value.activePackage }
+        scope.launch {
+            val result = engine.moveTopAppToMainDisplay(
+                sourceDisplayId = displayId,
+                fallbackPackage = fallbackPkg,
+                keepRunningTask = handoffActiveAiTask,
+            )
+            result.onSuccess { msg ->
+                if (handoffActiveAiTask) {
+                    activeExecutionDisplayId = Display.DEFAULT_DISPLAY
+                    service?.showStopControl()
+                    mutableState.update { it.copy(secondaryPracticeStatus = "") }
+                    status("已切到主屏，AI 任务未中断并继续执行中")
+                    log("副屏 #$displayId 已无缝切到主屏，AI 任务继续在主屏执行 · $msg")
+                } else {
+                    status("已将副屏页面切到主屏，可直接操作")
+                    log("副屏 #$displayId 切到主屏成功 · $msg")
+                }
+                onDone?.invoke()
+            }.onFailure { err ->
+                val msg = err.message ?: "切换主屏失败"
+                status(msg)
+                log("副屏 #$displayId 切到主屏失败 · $msg")
+            }
+        }
+    }
+
+    internal suspend fun executeSecondaryTask(
+        goal: String,
+        targetPackage: String?,
+        onStep: (Int, String) -> Unit,
+    ): Result<String> {
+        val cleanGoal = goal.trim()
+        if (cleanGoal.isEmpty()) return Result.failure(IllegalArgumentException("副屏任务目标不能为空"))
+        if (state.value.running) return Result.failure(IllegalStateException("当前已有任务正在运行，请稍后重试"))
+        if (!state.value.connected) return Result.failure(IllegalStateException("无障碍操作服务未连接"))
+        val settings = loadSettings()
+        runCatching { settings.validate() }.onFailure { return Result.failure(it) }
+        val prompt = if (!targetPackage.isNullOrBlank()) {
+            "$cleanGoal\n（优先在副屏使用 open_app 打开 $targetPackage 执行）"
+        } else cleanGoal
+        val task = SessionTask(title = prompt, completion = cleanGoal)
+        val session = TaskSession(
+            title = cleanGoal.take(40),
+            goal = prompt,
+            tasks = listOf(task),
+            mode = ConversationMode.PHONE,
+            workspaceId = state.value.activeWorkspaceId,
+            messages = listOf(ConversationMessage(role = "user", text = cleanGoal, taskId = task.id)),
+        )
+        persistSessions(state.value.sessions + session)
+        selectSession(session.id)
+        runSession(
+            sessionId = session.id,
+            settings = settings,
+            fromHome = false,
+            forceChannel = ExecutionChannel.SECONDARY_DISPLAY,
+            onSecondaryStep = onStep,
+        )
+        operation?.join()
+        val finalSession = state.value.sessions.firstOrNull { it.id == session.id }
+            ?: return Result.failure(IllegalStateException("副屏任务会话已不存在"))
+        val finalTask = finalSession.tasks.firstOrNull { it.id == task.id }
+        return when (finalTask?.status) {
+            TaskStatus.COMPLETED -> Result.success(finalTask.result.ifBlank { "副屏任务已完成" })
+            TaskStatus.NEEDS_USER -> Result.failure(IllegalStateException(finalSession.question?.prompt ?: "副屏任务需要你进一步确认"))
+            else -> Result.failure(IllegalStateException(finalSession.notice.ifBlank { state.value.status }))
+        }
+    }
+
     internal fun runSecondaryCalculatorPractice(calculation: SecondaryCalculation) = launchOperation("正在检查副屏") {
         mutableState.update { it.copy(secondaryPracticeStatus = "正在检查副屏") }
         journal.record("secondary_practice_start")
@@ -961,11 +1434,14 @@ class AgentController(context: Context) {
         generation += 1
         answerResume?.cancel()
         answerResume = null
+        pendingFileWriteDeferred?.complete(false)
+        pendingFileWriteDeferred = null
+        pendingFileWriteId = null
         operation?.cancel()
         operation = null
         pauseSessions()
         service?.hideStopControl()
-        mutableState.update { it.copy(running = false, status = message, streamingText = "", streamingSessionId = null) }
+        mutableState.update { it.copy(running = false, status = message, streamingText = "", streamingSessionId = null, pendingFileWrite = null) }
         log(message)
     }
 
@@ -1024,8 +1500,8 @@ class AgentController(context: Context) {
 
     private fun requireService() = checkNotNull(service) { "请在系统设置中开启Vela 操作服务" }
 
-    private suspend fun capture(): ScreenFrame {
-        val frame = requireService().capture()
+    private suspend fun capture(targetDisplayId: Int = Display.DEFAULT_DISPLAY): ScreenFrame {
+        val frame = requireService().capture(targetDisplayId)
         mutableState.update { it.copy(screenshot = frame.bitmap) }
         return frame
     }

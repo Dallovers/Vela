@@ -37,6 +37,8 @@ class WorkspaceFiles(private val root: File, private val phoneBase: String? = nu
 
     internal fun existingFile(path: String): File = resolve(path).also { check(it.isFile && it.canRead()) { "文件已移动或不可读取" } }
 
+    fun exists(path: String): Boolean = runCatching { resolve(path).isFile }.getOrDefault(false)
+
     private fun bytes(path: String): ByteArray {
         val file = if (phoneBase == null) resolve(path) else existingFile(path)
         require(file.length() <= MAX_BYTES) { "仅支持 1 MB 以内的文本，可使用其他应用打开" }
@@ -119,8 +121,20 @@ class WorkspaceFiles(private val root: File, private val phoneBase: String? = nu
                 try {
                     temp.outputStream().use { it.write(data); it.fd.sync() }
                     check(read(name) == expected) { "保存期间原文件已变化" }
-                    java.nio.file.Files.move(temp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    try {
+                        java.nio.file.Files.move(
+                            temp.toPath(),
+                            target.toPath(),
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                        java.nio.file.Files.move(
+                            temp.toPath(),
+                            target.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    }
                 } finally { temp.delete() }
             }
         } else {

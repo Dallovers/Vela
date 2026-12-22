@@ -1,8 +1,35 @@
 package com.dallovers.phoneagent
 
 import android.app.Application
+import com.dallovers.phoneagent.autonomy.AmbientBriefingSynthesizer
+import com.dallovers.phoneagent.autonomy.AttachmentMatcher
+import com.dallovers.phoneagent.autonomy.CrossSourcePlanner
+import com.dallovers.phoneagent.autonomy.LlmMemoryLearner
+import com.dallovers.phoneagent.autonomy.LlmSignalInterpreter
+import com.dallovers.phoneagent.autonomy.MemoryPromptBridge
+import com.dallovers.phoneagent.autonomy.PassiveMemoryObserver
+import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
+import com.dallovers.phoneagent.autonomy.ProposalPriority
+import com.dallovers.phoneagent.autonomy.RuntimeContext
+import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
+import com.dallovers.phoneagent.autonomy.SignalToProposalEngine
+import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
+import com.dallovers.phoneagent.proactive.NotificationHistoryStore
+import com.dallovers.phoneagent.proactive.ProactiveActions
+import com.dallovers.phoneagent.proactive.ProactiveFeedbackLedger
+import com.dallovers.phoneagent.proactive.ProactiveNarrator
+import com.dallovers.phoneagent.proactive.ProactiveNotifications
+import com.dallovers.phoneagent.proactive.ProactiveRuntime
+import com.dallovers.phoneagent.proactive.ProactiveSignalHub
+import com.dallovers.phoneagent.proactive.ProactiveSignalPolicy
 import com.dallovers.phoneagent.proactive.ProactiveStore
+import com.dallovers.phoneagent.proactive.ProposalActionOption as ProactiveUiActionOption
+import com.dallovers.phoneagent.proactive.SignalDedupLedger
+import com.dallovers.phoneagent.proactive.SignalProposalEngine
+import com.dallovers.phoneagent.proactive.SignalSource
+import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
+import com.dallovers.phoneagent.secondary.SecondaryDisplayExecutor
 import java.io.File
 
 class AgentApplication : Application() {
@@ -12,11 +39,143 @@ class AgentApplication : Application() {
         private set
     lateinit var ownerMemoryStore: OwnerMemoryStore
         private set
+    lateinit var secondaryEngine: SecondaryDisplayEngine
+        private set
+    val secondaryExecutor: SecondaryDisplayExecutor
+        get() = secondaryEngine
+    lateinit var notificationHistory: NotificationHistoryStore
+        private set
+    lateinit var feedbackLedger: ProactiveFeedbackLedger
+        private set
+    lateinit var proactiveHub: ProactiveSignalHub
+        private set
+    lateinit var proactiveNarrator: ProactiveNarrator
+        private set
+    lateinit var proactiveNotifications: ProactiveNotifications
+        private set
+    lateinit var autonomyEngine: SignalToProposalEngine
+        private set
+    lateinit var briefingSynthesizer: AmbientBriefingSynthesizer
+        private set
+    lateinit var shortTermMemoryStore: ShortTermMemoryStore
+        private set
+    lateinit var llmMemoryLearner: LlmMemoryLearner
+        private set
+    lateinit var passiveMemoryObserver: PassiveMemoryObserver
+        private set
+    lateinit var crossSourcePlanner: CrossSourcePlanner
+        private set
+    lateinit var feedbackTracker: ProposalFeedbackTracker
+        private set
 
     override fun onCreate() {
         super.onCreate()
-        controller = AgentController(this)
         proactiveStore = ProactiveStore(File(filesDir, "vela_proactive.json"))
         ownerMemoryStore = OwnerMemoryStore(File(filesDir, "vela_owner_memory.json"))
+        shortTermMemoryStore = ShortTermMemoryStore(File(filesDir, "vela_short_term_memory.json"))
+        MemoryPromptBridge.install { ownerMemoryStore.profile.value }
+        MemoryPromptBridge.installShortTerm { shortTermMemoryStore.promptLines() }
+
+        val settingsStore = SettingsStore(this)
+        val llmClient = ChatClientLlmTextAdapter(
+            settingsProvider = { settingsStore.load() },
+        )
+        llmMemoryLearner = LlmMemoryLearner(client = llmClient)
+        passiveMemoryObserver = PassiveMemoryObserver()
+        crossSourcePlanner = CrossSourcePlanner(textClient = llmClient)
+        feedbackTracker = ProposalFeedbackTracker(storageFile = File(filesDir, "vela_feedback_tracker.json"))
+
+        secondaryEngine = SecondaryDisplayEngine(this)
+        controller = AgentController(
+            context = this,
+            preferredChannelProvider = { ownerMemoryStore.profile.value.preferredChannel },
+            secondaryEngine = secondaryEngine,
+            ownerMemoryProvider = { ownerMemoryStore.profile.value },
+            ownerMemoryStore = ownerMemoryStore,
+            llmMemoryLearner = llmMemoryLearner,
+            shortTermMemoryStore = shortTermMemoryStore,
+        )
+        secondaryEngine.bindControllerHooks(
+            onDisplayLost = { reason -> controller.interruptPhoneOperation(reason) },
+            runner = { goal, targetPackage, onStep ->
+                controller.executeSecondaryTask(goal, targetPackage, onStep)
+            },
+        )
+
+        notificationHistory = NotificationHistoryStore(File(filesDir, "vela_notification_history.json"))
+        feedbackLedger = ProactiveFeedbackLedger(File(filesDir, "vela_proactive_feedback.json"))
+        proactiveNarrator = ProactiveNarrator()
+        proactiveNotifications = ProactiveNotifications(this)
+
+        autonomyEngine = SignalToProposalEngine(
+            interpreter = LlmSignalInterpreter(client = llmClient),
+            attachmentMatcher = AttachmentMatcher(WorkspaceAttachmentIndex(this)),
+            store = proactiveStore,
+        )
+        briefingSynthesizer = AmbientBriefingSynthesizer(engine = autonomyEngine)
+
+        proactiveHub = ProactiveSignalHub(
+            store = proactiveStore,
+            ledger = SignalDedupLedger(File(filesDir, "vela_proactive_dedup.json")),
+            engine = SignalProposalEngine { signal, _ ->
+                val runtime = RuntimeContext(
+                    nowMillis = System.currentTimeMillis(),
+                    secondaryReady = secondaryEngine.currentStatus().available,
+                )
+                val description = autonomyEngine.describe(
+                    signal = signal,
+                    profile = ownerMemoryStore.profile.value,
+                    runtime = runtime,
+                    recentSignals = proactiveStore.state.value.signals.take(3),
+                )
+                if (description.priority == ProposalPriority.IGNORE) return@SignalProposalEngine null
+                val friendlySource = when (signal.source) {
+                    SignalSource.NOTIFICATION -> {
+                        val label = signal.sourceLabel.ifBlank { ProactiveSignalPolicy.appLabel(signal.sourceApp) }
+                        "$label · 通知"
+                    }
+                    SignalSource.SCREENSHOT -> "截屏识别"
+                    SignalSource.SCHEDULE -> "定时巡检"
+                    SignalSource.FILE_CHANGE -> "文件变动"
+                    SignalSource.CALENDAR -> "日历临近"
+                    SignalSource.MANUAL -> signal.source.label
+                }
+                val hasDeadline = ProactiveActions.calendarDraftFor(description.proposal) != null
+                val mappedActions = description.suggestedOptions.map { option ->
+                    val isCalendar = hasDeadline && (option.label.contains("日历") || option.label.contains("提醒"))
+                    ProactiveUiActionOption(
+                        label = option.label.take(12),
+                        prompt = option.followUpPrompt,
+                        kind = if (isCalendar) ProactiveUiActionOption.KIND_CALENDAR else ProactiveUiActionOption.KIND_CHAT,
+                    )
+                }.ifEmpty {
+                    buildList {
+                        add(ProactiveUiActionOption(label = "一起理一下", prompt = description.proposal.recommendedPrompt))
+                        if (hasDeadline) {
+                            add(
+                                ProactiveUiActionOption(
+                                    label = "加进日历",
+                                    prompt = description.proposal.recommendedPrompt,
+                                    kind = ProactiveUiActionOption.KIND_CALENDAR,
+                                ),
+                            )
+                        }
+                    }
+                }
+                val finalProposal = description.proposal.copy(
+                    sourceLabel = friendlySource,
+                    situation = description.proposal.title,
+                    assistantPitch = description.assistantPitch,
+                    suggestedActions = mappedActions,
+                    conversationSeed = description.conversationSeed,
+                    contextSummary = signal.content.take(1200),
+                    sourceApp = signal.sourceApp,
+                    conversationKey = "${signal.sourceApp}|${signal.title.take(40)}",
+                )
+                runCatching { proactiveNotifications.notifyProposal(finalProposal) }
+                finalProposal
+            },
+        )
+        runCatching { ProactiveRuntime.start(this) }
     }
 }

@@ -270,6 +270,12 @@ internal class AttachedDocumentTools(private val delegate: FileTools, private va
         val attachment = attachments.lastOrNull { it.name == path.removePrefix("@attachments/") } ?: error("当前任务未选择该附件")
         return reader.read(media.document(attachment.document), attachment.name, args).put("path", path)
     }
+
+    override suspend fun executeAsync(name: String, args: JSONObject): JSONObject {
+        val path = args.getString("path")
+        if (!path.startsWith("@attachments/")) return delegate.executeAsync(name, args)
+        return execute(name, args)
+    }
 }
 
 internal object FileVisuals {
