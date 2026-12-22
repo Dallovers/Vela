@@ -1,5 +1,7 @@
 package com.dallovers.phoneagent.ui.proactive
 
+import com.dallovers.phoneagent.proactive.ProactiveChatMessage
+import com.dallovers.phoneagent.proactive.ProactiveMarkup
 import com.dallovers.phoneagent.proactive.ProactiveProposal
 import com.dallovers.phoneagent.proactive.UpcomingEvent
 import java.time.Instant
@@ -40,6 +42,68 @@ internal object ProactiveChatIntents {
         if (clean.isEmpty() || wantsCalendarReminder(clean)) return false
         return CALENDAR_WORD.containsMatchIn(clean) && CALENDAR_ASK.containsMatchIn(clean)
     }
+
+    // "帮我发微信给张敬哲" / "你帮我发" / "回复他一下" / "帮我打开学习通签到" ...
+    private val PHONE_ACTION = Regex(
+        "(帮我|替我|帮忙|你帮我|代我|请帮我|麻烦)(把.{0,14})?(打开|点开|点击|点一下|点下|关掉|关闭|关了|发送|发|回复|回一下|回他|回她|转告|告诉|签到|打卡|打电话|拨号|导航|下单|付款|支付|买|扫一下|扫码|扫一扫|截屏|截图|点赞|关注|取关|搜索|搜一下|搜下|播放|预约|挂号|抢|提交|填|输入|粘贴|复制)",
+    )
+    private val PHONE_MESSAGE = Regex(
+        "发(一?[条个下])?(微信|消息|私信|短信|邮件|朋友圈)|" +
+            "(给|向).{1,16}(发|回复|回)(一?[条个下])?(消息|微信|短信)?|" +
+            "(回复|回)(一下|一?条|他|她|对方|群)|" +
+            "在\\s*(微信|qq|QQ|学习通|钉钉|短信|群里|群聊|班级群).{0,10}(发|回|说|告诉|问|点|搜|找|签|打开|看)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val PHONE_APP = Regex(
+        "(打开|启动|点开|进入)(微信|qq|QQ|学习通|钉钉|短信|相册|相机|设置|备忘录|高德|地图|支付宝|淘宝|拼多多|抖音|B站|网易云|音乐)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val PHONE_LOOKS_LIKE_FILE = Regex(
+        "workspace|工作区|\\.(txt|md|pdf|docx?|pptx?|xlsx?|csv|zip)\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val QUESTION_TAIL = Regex("[?？]\\s*$|(吗|呢)\\s*[?？]?\\s*$")
+
+    /**
+     * True when the owner is telling Vela to operate the phone right now (send a message, reply,
+     * open an app, sign in, call ...) so the Proactive Chat can run the phone agent directly
+     * instead of answering with a chat message.
+     */
+    fun wantsPhoneOperation(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        if (wantsCalendarReminder(clean)) return false
+        if (PHONE_LOOKS_LIKE_FILE.containsMatchIn(clean)) return false
+        // Questions ("你能帮我发微信吗？") are discussion, not a command.
+        if (QUESTION_TAIL.containsMatchIn(clean) &&
+            !clean.startsWith("帮我") && !clean.startsWith("你帮我") && !clean.startsWith("请帮我") && !clean.startsWith("麻烦")
+        ) return false
+        return PHONE_ACTION.containsMatchIn(clean) ||
+            PHONE_MESSAGE.containsMatchIn(clean) ||
+            PHONE_APP.containsMatchIn(clean)
+    }
+}
+
+/**
+ * Recent proactive chat turns handed to the phone agent as reference context, so a short
+ * follow-up like "你帮我发" still knows the recipient and the draft discussed above.
+ */
+internal fun formatPhoneContext(
+    messages: List<ProactiveChatMessage>,
+    maxMessages: Int = 8,
+    maxTotalChars: Int = 1400,
+): String {
+    val recent = messages.filter { it.text.isNotBlank() }.takeLast(maxMessages)
+    if (recent.isEmpty()) return ""
+    val joined = recent.joinToString("\n") { msg ->
+        val speaker = if (msg.role == "user") "主人" else "Vela"
+        val body = ProactiveMarkup.plain(msg.text).replace(Regex("\\s+"), " ").trim().take(280)
+        "$speaker：$body"
+    }
+    if (joined.length <= maxTotalChars) return joined
+    val tail = joined.takeLast(maxTotalChars)
+    val breakIndex = tail.indexOf('\n')
+    return if (breakIndex >= 0 && breakIndex < tail.lastIndex) tail.substring(breakIndex + 1) else tail
 }
 
 /** Deterministic reply for "接下来有什么日程" once calendar permission is granted. */

@@ -1,8 +1,10 @@
 package com.dallovers.phoneagent.ui.proactive
 
+import com.dallovers.phoneagent.proactive.ProactiveChatMessage
 import com.dallovers.phoneagent.proactive.ProactiveProposal
 import com.dallovers.phoneagent.proactive.SignalSource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,6 +44,64 @@ class ProactiveUiTextTest {
         val message = proactiveChatMessage(long, "看看")
         assertTrue(message.contains("【原始线索】" + "很长".repeat(300)))
         assertTrue(message.length < 800)
+    }
+
+    @Test
+    fun phoneOperationIntentMatchesImperativeSendRequests() {
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("你帮我发"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("帮我发消息给张敬哲说高数作业一点没写"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("给张敬哲发条微信"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("帮我回他：我马上到"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("帮我把这段话发给张敬哲"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("在微信里跟张敬哲说一声我不去了"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("帮我打开学习通签到"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("帮我在 QQ 里签到"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("帮我打电话给张敬哲"))
+    }
+
+    @Test
+    fun phoneOperationIntentIgnoresChatFileAndCalendarRequests() {
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("帮我看看 workspace 里有什么文件"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("打开 workspace/作业.txt"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("帮我理一下今天要做的事"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("你能帮我发微信吗？"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("帮我把这条记到日历"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("接下来有什么日程"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("   "))
+    }
+
+    @Test
+    fun phoneContextKeepsLatestTurnsWithSpeakers() {
+        val messages = listOf(
+            ProactiveChatMessage(role = "assistant", text = "好的，**草稿**：高数作业一点没写", timestamp = 2),
+            ProactiveChatMessage(role = "user", text = "   ", timestamp = 3),
+            ProactiveChatMessage(role = "user", text = "给张敬哲发消息", timestamp = 4),
+        )
+        assertEquals(
+            "Vela：好的，草稿：高数作业一点没写\n主人：给张敬哲发消息",
+            formatPhoneContext(messages),
+        )
+        assertEquals("", formatPhoneContext(emptyList()))
+    }
+
+    @Test
+    fun phoneContextCapsMessagesAndTotalLength() {
+        val many = (1..12).map {
+            ProactiveChatMessage(
+                role = if (it % 2 == 0) "assistant" else "user",
+                text = "第 $it 条消息",
+                timestamp = it.toLong(),
+            )
+        }
+        val context = formatPhoneContext(many)
+        assertFalse(context.contains("第 4 条消息"))
+        assertTrue(context.contains("主人：第 11 条消息"))
+        assertTrue(context.contains("Vela：第 12 条消息"))
+
+        val long = (1..6).map {
+            ProactiveChatMessage(role = "assistant", text = "长".repeat(400), timestamp = it.toLong())
+        }
+        assertTrue(formatPhoneContext(long, maxTotalChars = 300).length <= 300)
     }
 
     @Test
