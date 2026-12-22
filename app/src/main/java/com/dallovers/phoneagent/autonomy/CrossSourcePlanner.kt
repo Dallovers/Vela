@@ -177,38 +177,127 @@ class CrossSourcePlanner(
             ?.let { if (it == "高数") "高等数学" else it }
     }
 
-    /** Minimal deterministic event-time extraction: "明天 15:00-16:00" or "12月24日 19:00". */
+    /**
+     * Deterministic event-time extraction from real notification wording.
+     * Supports ranges ("明天 15:00-16:00") and single points
+     * ("明天下午3点", "周四晚上7点", "12月24日 19:30"). A single point is
+     * treated as a 60-minute event window so calendar overlap checks still work.
+     */
     private fun extractEventWindow(signal: ProactiveSignal, nowMillis: Long): Triple<Long, Long, String>? {
         val text = signal.title + " " + signal.content
-        val range = Regex("""(今天|明天|后天|\d{1,2}月\d{1,2}日)\s*(\d{1,2})[:：](\d{2})\s*[-–—~至]\s*(\d{1,2})[:：](\d{2})""")
-            .find(text) ?: return null
-        val dayWord = range.groupValues[1]
-        val startH = range.groupValues[2].toIntOrNull() ?: return null
-        val startM = range.groupValues[3].toIntOrNull() ?: return null
-        val endH = range.groupValues[4].toIntOrNull() ?: return null
-        val endM = range.groupValues[5].toIntOrNull() ?: return null
+        val range = RANGE_TIME.find(text)
+        val single = if (range == null) NUMERIC_TIME.find(text) else null
+        val chinese = if (range == null && single == null) CHINESE_TIME.find(text) else null
+
+        val dayWord: String
+        val startHour: Int
+        val startMinute: Int
+        var endMillis: Long = 0L
+
+        when {
+            range != null -> {
+                dayWord = range.groupValues[1]
+                startHour = range.groupValues[2].toIntOrNull() ?: return null
+                startMinute = range.groupValues[3].toIntOrNull() ?: return null
+                val endHour = range.groupValues[4].toIntOrNull() ?: return null
+                val endMinute = range.groupValues[5].toIntOrNull() ?: return null
+                val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+                if (!applyDayWord(cal, dayWord, nowMillis)) return null
+                cal.set(Calendar.HOUR_OF_DAY, endHour)
+                cal.set(Calendar.MINUTE, endMinute)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+                endMillis = cal.timeInMillis
+            }
+            single != null -> {
+                dayWord = single.groupValues[1]
+                startHour = single.groupValues[2].toIntOrNull() ?: return null
+                startMinute = single.groupValues[3].toIntOrNull() ?: return null
+            }
+            chinese != null -> {
+                dayWord = chinese.groupValues[1]
+                val period = chinese.groupValues[2]
+                val rawHour = chinese.groupValues[3].toIntOrNull() ?: return null
+                startHour = normalizeChineseHour(period, rawHour)
+                startMinute = parseChineseMinute(chinese.groupValues[4])
+            }
+            else -> return null
+        }
+
+        if (startHour !in 0..23 || startMinute !in 0..59) return null
 
         val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        when {
-            dayWord == "明天" -> cal.add(Calendar.DAY_OF_YEAR, 1)
-            dayWord == "后天" -> cal.add(Calendar.DAY_OF_YEAR, 2)
-            Regex("""\d{1,2}月\d{1,2}日""").matches(dayWord) -> {
-                val md = Regex("""(\d{1,2})月(\d{1,2})日""").find(dayWord) ?: return null
-                cal.set(Calendar.MONTH, md.groupValues[1].toInt() - 1)
-                cal.set(Calendar.DAY_OF_MONTH, md.groupValues[2].toInt())
-            }
-        }
-        cal.set(Calendar.HOUR_OF_DAY, startH)
-        cal.set(Calendar.MINUTE, startM)
+        if (!applyDayWord(cal, dayWord, nowMillis)) return null
+        cal.set(Calendar.HOUR_OF_DAY, startHour)
+        cal.set(Calendar.MINUTE, startMinute)
         cal.set(Calendar.SECOND, 0)
         cal.set(Calendar.MILLISECOND, 0)
-        val start = cal.timeInMillis
-        val end = cal.apply {
-            set(Calendar.HOUR_OF_DAY, endH)
-            set(Calendar.MINUTE, endM)
-        }.timeInMillis
+        var startMillis = cal.timeInMillis
+        if (isMonthDayWord(dayWord) && startMillis < nowMillis) {
+            cal.add(Calendar.YEAR, 1)
+            startMillis = cal.timeInMillis
+        }
+        if (endMillis == 0L) endMillis = startMillis + DEFAULT_EVENT_MS
+        if (endMillis <= startMillis) return null
+
         val label = signal.title.ifBlank { signal.content.take(20) }
-        return Triple(start, end, label)
+        return Triple(startMillis, endMillis, label)
+    }
+
+    private fun applyDayWord(cal: Calendar, dayWord: String, nowMillis: Long): Boolean {
+        when {
+            dayWord == "今天" -> Unit
+            dayWord == "明天" -> cal.add(Calendar.DAY_OF_YEAR, 1)
+            dayWord == "后天" -> cal.add(Calendar.DAY_OF_YEAR, 2)
+            dayWord.startsWith("下") -> {
+                val target = weekdayTarget(dayWord.takeLast(1)) ?: return false
+                val current = cal.get(Calendar.DAY_OF_WEEK)
+                val diff = ((target - current + 7) % 7).let { if (it == 0) 7 else it }
+                cal.add(Calendar.DAY_OF_YEAR, diff)
+            }
+            dayWord.startsWith("周") || dayWord.startsWith("星期") -> {
+                val target = weekdayTarget(dayWord.takeLast(1)) ?: return false
+                val current = cal.get(Calendar.DAY_OF_WEEK)
+                cal.add(Calendar.DAY_OF_YEAR, (target - current + 7) % 7)
+            }
+            isMonthDayWord(dayWord) -> {
+                val md = MONTH_DAY.find(dayWord) ?: return false
+                val month = md.groupValues[1].toIntOrNull() ?: return false
+                val day = md.groupValues[2].toIntOrNull() ?: return false
+                if (month !in 1..12 || day !in 1..31) return false
+                cal.set(Calendar.MONTH, month - 1)
+                cal.set(Calendar.DAY_OF_MONTH, day)
+            }
+            else -> return false
+        }
+        if (cal.timeInMillis < nowMillis && dayWord in setOf("今天", "明天", "后天")) return false
+        return true
+    }
+
+    private fun weekdayTarget(token: String): Int? = when (token) {
+        "一" -> Calendar.MONDAY
+        "二" -> Calendar.TUESDAY
+        "三" -> Calendar.WEDNESDAY
+        "四" -> Calendar.THURSDAY
+        "五" -> Calendar.FRIDAY
+        "六" -> Calendar.SATURDAY
+        "日", "天" -> Calendar.SUNDAY
+        else -> null
+    }
+
+    private fun isMonthDayWord(dayWord: String): Boolean = MONTH_DAY.matches(dayWord)
+
+    private fun normalizeChineseHour(period: String, rawHour: Int): Int = when (period) {
+        "下午", "傍晚", "晚上", "夜里" -> if (rawHour < 12) rawHour + 12 else rawHour
+        "中午" -> if (rawHour < 11) 12 else rawHour
+        "上午", "早上", "凌晨" -> if (rawHour == 12) 0 else rawHour
+        else -> rawHour
+    }
+
+    private fun parseChineseMinute(raw: String): Int = when {
+        raw.startsWith("半") -> 30
+        raw.isBlank() -> 0
+        else -> raw.filter { it.isDigit() }.toIntOrNull()?.coerceIn(0, 59) ?: 0
     }
 
     private fun isTomorrow(eventStart: Long, nowMillis: Long): Boolean {
@@ -221,6 +310,12 @@ class CrossSourcePlanner(
 
     private companion object {
         const val MAX_NUDGES = 2
+        const val DEFAULT_EVENT_MS = 60L * 60L * 1000L
+        private const val DAY_TOKEN = """(今天|明天|后天|下(?:周|星期)[一二三四五六日天]|(?:周|星期)[一二三四五六日天]|\d{1,2}月\d{1,2}日)"""
+        val RANGE_TIME = Regex("$DAY_TOKEN\\s*(\\d{1,2})[:：](\\d{2})\\s*[-–—~至]\\s*(\\d{1,2})[:：](\\d{2})")
+        val NUMERIC_TIME = Regex("$DAY_TOKEN\\s*(\\d{1,2})[:：](\\d{2})")
+        val CHINESE_TIME = Regex("$DAY_TOKEN\\s*(凌晨|早上|上午|中午|下午|傍晚|晚上|夜里)?\\s*(\\d{1,2})\\s*[点时](?:(\\d{1,2}\\s*分|半))?")
+        val MONTH_DAY = Regex("""(\d{1,2})月(\d{1,2})日""")
         val DEADLINE_HINT = listOf("截止", "提交", "考试", "测验", "比赛", "ddl", "前交", "报名")
     }
 }

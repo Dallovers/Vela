@@ -20,6 +20,11 @@ class CrossSourcePlannerTest {
         set(2026, Calendar.DECEMBER, 22, hour, minute)
     }.timeInMillis
 
+    private fun dec24At(hour: Int, minute: Int = 0): Long = Calendar.getInstance().apply {
+        clear()
+        set(2026, Calendar.DECEMBER, 24, hour, minute)
+    }.timeInMillis
+
     private fun cal(title: String, start: Long, hours: Int = 1) = CalendarSlot(
         title = title,
         startMillis = start,
@@ -47,6 +52,68 @@ class CrossSourcePlannerTest {
         assertTrue(conflict.proposal.title.contains("冲突"))
         assertTrue(conflict.explanation.contains("高数课"))
         assertTrue(conflict.proposal.summary.contains("冲突"))
+    }
+
+    @Test
+    fun singlePointAfternoonChineseTimeDetectsConflict() {
+        val signal = sig("班会通知", "明天下午3点开会")
+        val context = CrossSourceContext(
+            signals = listOf(signal),
+            calendarEvents = listOf(cal("高数课", tomorrowAt(15))),
+            profile = profile,
+            nowMillis = now,
+        )
+        val nudges = CrossSourcePlanner().plan(context)
+        assertTrue(nudges.any { it.kind == PlannedNudge.Kind.SCHEDULE_CONFLICT })
+        assertTrue(nudges.first { it.kind == PlannedNudge.Kind.SCHEDULE_CONFLICT }.explanation.contains("高数课"))
+    }
+
+    @Test
+    fun singlePointWeekdayEveningTimeDetectsConflict() {
+        val signal = sig("班级通知", "周四晚上7点班会")
+        val context = CrossSourceContext(
+            signals = listOf(signal),
+            calendarEvents = listOf(cal("辩论赛", dec24At(19))),
+            profile = profile,
+            nowMillis = now,
+        )
+        assertTrue(CrossSourcePlanner().plan(context).any { it.kind == PlannedNudge.Kind.SCHEDULE_CONFLICT })
+    }
+
+    @Test
+    fun singlePointNumericDateDetectsConflict() {
+        val signal = sig("宣讲会通知", "12月24日 19:30 宣讲会")
+        val context = CrossSourceContext(
+            signals = listOf(signal),
+            calendarEvents = listOf(cal("导师会", dec24At(19, 30))),
+            profile = profile,
+            nowMillis = now,
+        )
+        assertTrue(CrossSourcePlanner().plan(context).any { it.kind == PlannedNudge.Kind.SCHEDULE_CONFLICT })
+    }
+
+    @Test
+    fun singlePointWithoutOverlapDoesNotNudge() {
+        val signal = sig("普通通知", "明天下午3点开会")
+        val context = CrossSourceContext(
+            signals = listOf(signal),
+            calendarEvents = listOf(cal("高数课", tomorrowAt(17))),
+            profile = profile,
+            nowMillis = now,
+        )
+        assertTrue(CrossSourcePlanner().plan(context).isEmpty())
+    }
+
+    @Test
+    fun malformedSinglePointTimeDoesNotCrash() {
+        val signal = sig("模糊通知", "明天下午奇怪时间开会")
+        val context = CrossSourceContext(
+            signals = listOf(signal),
+            calendarEvents = listOf(cal("高数课", tomorrowAt(15))),
+            profile = profile,
+            nowMillis = now,
+        )
+        assertTrue(CrossSourcePlanner().plan(context).isEmpty())
     }
 
     @Test

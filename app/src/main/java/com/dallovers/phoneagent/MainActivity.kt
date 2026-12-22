@@ -39,6 +39,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
+import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.proactive.NotificationHistoryStore
 import com.dallovers.phoneagent.proactive.ProactiveFeedbackLedger
@@ -91,6 +93,8 @@ class MainActivity : ComponentActivity() {
                 controller = app.controller,
                 proactiveStore = app.proactiveStore,
                 memoryStore = app.ownerMemoryStore,
+                shortTermMemoryStore = app.shortTermMemoryStore,
+                feedbackTracker = app.feedbackTracker,
                 secondaryEngine = app.secondaryEngine,
                 notificationHistory = app.notificationHistory,
                 feedbackLedger = app.feedbackLedger,
@@ -156,6 +160,8 @@ private fun AgentScreen(
     controller: AgentController,
     proactiveStore: ProactiveStore,
     memoryStore: OwnerMemoryStore,
+    shortTermMemoryStore: ShortTermMemoryStore,
+    feedbackTracker: ProposalFeedbackTracker,
     secondaryEngine: SecondaryDisplayEngine,
     notificationHistory: NotificationHistoryStore,
     feedbackLedger: ProactiveFeedbackLedger,
@@ -534,6 +540,8 @@ private fun AgentScreen(
                             controller = controller,
                             state = state,
                             memoryStore = memoryStore,
+                            shortTermMemoryStore = shortTermMemoryStore,
+                            feedbackTracker = feedbackTracker,
                             selectedSegment = filesSegment,
                             onSelectSegment = { filesSegment = it },
                             onCloseFiles = { routeId = VelaRoute.CHAT.id },
