@@ -72,7 +72,6 @@ internal class SecondaryPreviewOverlay(
     private var viewportContainer: FrameLayout? = null
     private var textureView: FullFrameTextureView? = null
     private var imageView: ImageView? = null
-    private var rippleView: View? = null
     private var watchDockView: LinearLayout? = null
     private var watchSwitchMainBtnView: TextView? = null
     private var pauseBtnView: TextView? = null
@@ -82,7 +81,6 @@ internal class SecondaryPreviewOverlay(
     private var currentHeightDp: Int = 312
     private var manualFeedback: String = ""
     private var pollingJob: Job? = null
-    private var rippleJob: Job? = null
     private var surfaceBindJob: Job? = null
     private var boundDisplayId: Int? = null
     private var boundSurface: Surface? = null
@@ -133,8 +131,6 @@ internal class SecondaryPreviewOverlay(
 
     fun hide() {
         stopStreaming()
-        rippleJob?.cancel()
-        rippleJob = null
         rootFrame?.let { view ->
             runCatching { windowManager?.removeView(view) }
         }
@@ -151,7 +147,6 @@ internal class SecondaryPreviewOverlay(
         viewportContainer = null
         textureView = null
         imageView = null
-        rippleView = null
         watchDockView = null
         watchSwitchMainBtnView = null
         pauseBtnView = null
@@ -298,24 +293,6 @@ internal class SecondaryPreviewOverlay(
         }
     }
 
-    private fun showTouchRipple(x: Float, y: Float) {
-        val ripple = rippleView ?: return
-        val density = service.resources.displayMetrics.density
-        val size = (34 * density).toInt()
-        val lp = (ripple.layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(size, size)
-        lp.width = size
-        lp.height = size
-        lp.leftMargin = (x - size / 2f).toInt().coerceAtLeast(0)
-        lp.topMargin = (y - size / 2f).toInt().coerceAtLeast(0)
-        ripple.layoutParams = lp
-        ripple.visibility = View.VISIBLE
-        rippleJob?.cancel()
-        rippleJob = scope.launch {
-            delay(260L)
-            rippleView?.visibility = View.GONE
-        }
-    }
-
     @SuppressLint("ClickableViewAccessibility")
     private fun attach(snapshot: SecondaryEngineSnapshot, displayId: Int) {
         val density = service.resources.displayMetrics.density
@@ -434,7 +411,6 @@ internal class SecondaryPreviewOverlay(
                     downX = event.x
                     downY = event.y
                     downAt = SystemClock.uptimeMillis()
-                    showTouchRipple(event.x, event.y)
                     true
                 }
                 MotionEvent.ACTION_UP -> {
@@ -531,18 +507,8 @@ internal class SecondaryPreviewOverlay(
             visibility = View.VISIBLE
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         }
-        val ripple = View(service).apply {
-            visibility = View.GONE
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.argb(115, 245, 166, 35))
-                setStroke(dp(2), Color.argb(220, 255, 210, 120))
-            }
-            layoutParams = FrameLayout.LayoutParams(dp(34), dp(34))
-        }
         viewport.addView(tv)
         viewport.addView(iv)
-        viewport.addView(ripple)
         card.addView(viewport)
 
         // Subtle centered status caption
@@ -813,7 +779,6 @@ internal class SecondaryPreviewOverlay(
             viewportContainer = viewport
             textureView = tv
             imageView = iv
-            rippleView = ripple
             watchDockView = watchDock
             watchSwitchMainBtnView = watchSwitchMainBtn
             pauseBtnView = pauseBtn
