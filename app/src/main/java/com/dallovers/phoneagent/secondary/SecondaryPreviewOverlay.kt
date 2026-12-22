@@ -5,13 +5,10 @@ import android.annotation.SuppressLint
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
-import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.RectF
-import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -19,8 +16,6 @@ import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.Surface
-import android.view.TextureView
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
@@ -40,15 +35,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Draggable, freely corner-resizable, non-focusable floating live-stream preview window.
+ * Draggable, freely corner-resizable, non-focusable floating lightweight 1 FPS secondary preview window.
  *
  * Highlights:
- * - Custom Canvas vector icons (crisp diagonal expand/shrink arrows, geometric close X, glowing corner resize arc)
- *   with zero reliance on inconsistent Unicode font glyphs.
- * - Free drag-to-resize from the bottom-right corner grip (140dp..300dp width, aspect-ratio locked, persisted).
- * - Serialized 30-60 FPS hardware Surface streaming for Shizuku Vela displays (survives language/config changes),
- *   with automatic ~1 FPS non-colliding polling fallback for external USB scrcpy displays.
- * - Thumb-friendly bottom dock: Watch mode ("接管操控" + "暂停") / Takeover mode ("← 返回" + "取消接管").
+ * - Pure lightweight 1 FPS polling (low GPU/battery overhead, zero flicker, zero Surface cropping).
+ * - Custom Canvas vector icons (diagonal expand/shrink arrows, geometric close X, glowing dual corner grips).
+ * - Independent (non-proportional) width x height corner drag from both bottom corners, persisted.
+ * - Always-visible "切到主屏" in Watch and Takeover modes that moves the exact subpage to Display #0
+ *   without stopping or disconnecting a running AI task.
  */
 internal class SecondaryPreviewOverlay(
     private val service: AccessibilityService,
@@ -70,7 +64,6 @@ internal class SecondaryPreviewOverlay(
     private var rightGripView: View? = null
     private var captionView: TextView? = null
     private var viewportContainer: FrameLayout? = null
-    private var textureView: FullFrameTextureView? = null
     private var imageView: ImageView? = null
     private var watchDockView: LinearLayout? = null
     private var watchSwitchMainBtnView: TextView? = null
@@ -81,12 +74,7 @@ internal class SecondaryPreviewOverlay(
     private var currentHeightDp: Int = 312
     private var manualFeedback: String = ""
     private var pollingJob: Job? = null
-    private var surfaceBindJob: Job? = null
     private var boundDisplayId: Int? = null
-    private var boundSurface: Surface? = null
-    private var hardwareSurfaceAttached = false
-    private var hardwareFallbackDisplayId: Int? = null
-    private var reclaimedOrphanDisplayId: Int? = null
 
     val visible: Boolean get() = rootFrame != null
     var activeMode: SecondaryStreamMode = SecondaryStreamMode.IDLE
@@ -110,21 +98,13 @@ internal class SecondaryPreviewOverlay(
             currentHeightDp = savedH
             attach(snapshot, displayId)
         }
-        if (boundDisplayId != displayId) {
-            hardwareFallbackDisplayId = null
-        }
-        val rawDesiredMode = SecondaryStreamModeSelector.choose(
+        val desiredMode = SecondaryStreamModeSelector.choose(
             status = snapshot.displayStatus,
             shizukuConnected = snapshot.shizuku.isConnected,
             shizukuGranted = snapshot.shizuku.isGranted,
         )
-        val desiredMode = if (rawDesiredMode == SecondaryStreamMode.HARDWARE_SURFACE && hardwareFallbackDisplayId == displayId) {
-            SecondaryStreamMode.LIVE_POLLING
-        } else {
-            rawDesiredMode
-        }
         if (boundDisplayId != displayId || activeMode != desiredMode) {
-            switchStreamMode(snapshot, displayId, desiredMode)
+            switchStreamMode(displayId, desiredMode)
         }
         updateViews(snapshot)
     }
@@ -145,7 +125,6 @@ internal class SecondaryPreviewOverlay(
         rightGripView = null
         captionView = null
         viewportContainer = null
-        textureView = null
         imageView = null
         watchDockView = null
         watchSwitchMainBtnView = null
@@ -155,8 +134,6 @@ internal class SecondaryPreviewOverlay(
         takeoverActive = false
         manualFeedback = ""
         boundDisplayId = null
-        hardwareFallbackDisplayId = null
-        reclaimedOrphanDisplayId = null
     }
 
     private fun toggleTakeover(enable: Boolean) {
@@ -172,93 +149,17 @@ internal class SecondaryPreviewOverlay(
     private fun stopStreaming() {
         pollingJob?.cancel()
         pollingJob = null
-        surfaceBindJob?.cancel()
-        surfaceBindJob = null
-        val prevId = boundDisplayId
-        val prevSurface = boundSurface
-        boundSurface = null
-        if (hardwareSurfaceAttached && prevId != null) {
-            hardwareSurfaceAttached = false
-            scope.launch {
-                engine.shizukuBridge.detachPreviewSurface(prevId)
-                runCatching { prevSurface?.release() }
-            }
-        } else {
-            runCatching { prevSurface?.release() }
-        }
     }
 
-    private fun switchStreamMode(snapshot: SecondaryEngineSnapshot, displayId: Int, mode: SecondaryStreamMode) {
+    private fun switchStreamMode(displayId: Int, mode: SecondaryStreamMode) {
         stopStreaming()
         boundDisplayId = displayId
         activeMode = mode
-
-        when (mode) {
-            SecondaryStreamMode.HARDWARE_SURFACE -> {
-                textureView?.visibility = View.VISIBLE
-                imageView?.visibility = View.GONE
-                val tv = textureView ?: return
-                if (tv.isAvailable && tv.surfaceTexture != null) {
-                    bindHardwareTexture(displayId, tv.surfaceTexture!!, snapshot.displayStatus)
-                }
-            }
-            SecondaryStreamMode.LIVE_POLLING -> {
-                textureView?.visibility = View.GONE
-                imageView?.visibility = View.VISIBLE
-                startPollingLoop(displayId)
-            }
-            SecondaryStreamMode.IDLE -> {
-                textureView?.visibility = View.GONE
-                imageView?.visibility = View.GONE
-            }
-        }
-    }
-
-    private fun bindHardwareTexture(displayId: Int, surfaceTexture: SurfaceTexture, status: SecondaryDisplayStatus) {
-        val w = status.width.takeIf { it > 0 } ?: 720
-        val h = status.height.takeIf { it > 0 } ?: 1280
-        textureView?.setSourceBufferSize(w, h)
-        runCatching { surfaceTexture.setDefaultBufferSize(w, h) }
-        textureView?.setTransform(Matrix())
-        val surface = Surface(surfaceTexture)
-        runCatching { boundSurface?.release() }
-        boundSurface = surface
-        surfaceBindJob?.cancel()
-        surfaceBindJob = scope.launch {
-            val ok = engine.shizukuBridge.attachPreviewSurface(displayId, surface)
-            if (!isActive || !visible || boundDisplayId != displayId) {
-                runCatching { surface.release() }
-                return@launch
-            }
-            if (ok) {
-                hardwareFallbackDisplayId = null
-                hardwareSurfaceAttached = true
-                activeMode = SecondaryStreamMode.HARDWARE_SURFACE
-                textureView?.visibility = View.VISIBLE
-                imageView?.visibility = View.GONE
-                updateViews(engine.snapshot.value)
-            } else {
-                runCatching { surface.release() }
-                boundSurface = null
-                val latest = engine.snapshot.value
-                val isOrphanManagedDisplay = status.managedByVela &&
-                    latest.shizuku.isGranted &&
-                    latest.shizuku.managedDisplayId != displayId &&
-                    reclaimedOrphanDisplayId != displayId
-                if (isOrphanManagedDisplay) {
-                    reclaimedOrphanDisplayId = displayId
-                    hardwareFallbackDisplayId = displayId
-                    captionView?.text = "正在重连 60fps 无线副屏通道…"
-                    engine.requestReclaimOrphanedWirelessDisplay(displayId)
-                    return@launch
-                }
-                hardwareFallbackDisplayId = displayId
-                activeMode = SecondaryStreamMode.LIVE_POLLING
-                textureView?.visibility = View.GONE
-                imageView?.visibility = View.VISIBLE
-                updateViews(engine.snapshot.value)
-                startPollingLoop(displayId)
-            }
+        if (mode == SecondaryStreamMode.LIVE_POLLING) {
+            imageView?.visibility = View.VISIBLE
+            startPollingLoop(displayId)
+        } else {
+            imageView?.visibility = View.GONE
         }
     }
 
@@ -319,7 +220,7 @@ internal class SecondaryPreviewOverlay(
             )
         }
 
-        // Roomy top header bar: flexible weighted status pill + two ALWAYS-VISIBLE 32dp custom vector icon buttons
+        // Top header bar: flexible weighted status pill + two ALWAYS-VISIBLE 32dp custom vector icon buttons
         val header = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -373,7 +274,7 @@ internal class SecondaryPreviewOverlay(
 
         val closeBtn = vectorCircleButton(
             CloseCrossDrawable(tint = Color.rgb(222, 234, 246)),
-            "收起副屏直播",
+            "收起副屏预览",
         ) {
             engine.setMiniPreviewVisible(false)
         }
@@ -383,7 +284,7 @@ internal class SecondaryPreviewOverlay(
         header.addView(closeBtn)
         card.addView(header)
 
-        // Rounded 14dp inner live viewport
+        // Rounded 14dp inner preview viewport (full-frame FIT_XY so non-proportional resize never crops)
         val viewportRadius = dp(14).toFloat()
         val viewport = FrameLayout(service).apply {
             setBackgroundColor(Color.rgb(8, 12, 18))
@@ -399,7 +300,7 @@ internal class SecondaryPreviewOverlay(
             }
         }
 
-        // Manual touch forwarding inside viewport when takeover mode is active.
+        // Manual touch forwarding inside viewport when takeover mode is active (no touch circle overlay).
         var downX = 0f
         var downY = 0f
         var downAt = 0L
@@ -453,61 +354,11 @@ internal class SecondaryPreviewOverlay(
             }
         }
 
-        val initialDispW = snapshot.displayStatus.width.takeIf { it > 0 } ?: 720
-        val initialDispH = snapshot.displayStatus.height.takeIf { it > 0 } ?: 1280
-        val tv = FullFrameTextureView(service, initialDispW, initialDispH).apply {
-            visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                    val currentId = boundDisplayId ?: return
-                    val status = engine.snapshot.value.displayStatus
-                    val dispW = status.width.takeIf { it > 0 } ?: 720
-                    val dispH = status.height.takeIf { it > 0 } ?: 1280
-                    setSourceBufferSize(dispW, dispH)
-                    runCatching { surface.setDefaultBufferSize(dispW, dispH) }
-                    setTransform(Matrix())
-                    if (activeMode == SecondaryStreamMode.HARDWARE_SURFACE) {
-                        bindHardwareTexture(currentId, surface, status)
-                    }
-                }
-
-                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                    // Re-pin SurfaceTexture BufferQueue to VirtualDisplay's native resolution so
-                    // SurfaceFlinger never crops the 720x1280 stream when the user resizes the overlay.
-                    val status = engine.snapshot.value.displayStatus
-                    val dispW = status.width.takeIf { it > 0 } ?: 720
-                    val dispH = status.height.takeIf { it > 0 } ?: 1280
-                    setSourceBufferSize(dispW, dispH)
-                    runCatching { surface.setDefaultBufferSize(dispW, dispH) }
-                    setTransform(Matrix())
-                }
-
-                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                    val currentId = boundDisplayId
-                    val prevSurface = boundSurface
-                    boundSurface = null
-                    if (hardwareSurfaceAttached && currentId != null) {
-                        hardwareSurfaceAttached = false
-                        scope.launch {
-                            engine.shizukuBridge.detachPreviewSurface(currentId)
-                            runCatching { prevSurface?.release() }
-                        }
-                    } else {
-                        runCatching { prevSurface?.release() }
-                    }
-                    return true
-                }
-
-                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
-            }
-        }
         val iv = ImageView(service).apply {
             scaleType = ImageView.ScaleType.FIT_XY
             visibility = View.VISIBLE
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         }
-        viewport.addView(tv)
         viewport.addView(iv)
         card.addView(viewport)
 
@@ -595,7 +446,7 @@ internal class SecondaryPreviewOverlay(
                 topMargin = dp(6)
             }
             visibility = View.GONE
-            setOnClickListener { controller.stop("已从直播小窗暂停副屏任务") }
+            setOnClickListener { controller.stop("已从副屏小窗暂停任务") }
         }
         card.addView(pauseBtn)
 
@@ -643,7 +494,7 @@ internal class SecondaryPreviewOverlay(
         takeoverDock.addView(cancelTakeoverBtn)
         card.addView(takeoverDock)
 
-        // Dedicated bottom resize bar (zero touch collision with action pills; works on both left & right screen edges!)
+        // Dedicated bottom resize bar with dual bottom-left & bottom-right glowing corner grips
         val resizeFooter = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -712,7 +563,7 @@ internal class SecondaryPreviewOverlay(
         statusPill.setOnTouchListener(dragMoveListener)
         resizeHint.setOnTouchListener(dragMoveListener)
 
-        // Free INDEPENDENT (non-proportional) width × height resize via BOTH bottom-left and bottom-right corner grips!
+        // Independent (non-proportional) width x height resize via both bottom corners
         fun attachCornerResize(view: View, fromLeftCorner: Boolean) {
             var rDownX = 0f
             var rDownY = 0f
@@ -740,7 +591,6 @@ internal class SecondaryPreviewOverlay(
                         )
                         if (newW != currentWidthDp || newH != currentHeightDp) {
                             if (!fromLeftCorner) {
-                                // Keep left edge anchored when dragging bottom-right corner.
                                 val deltaPx = ((newW - rStartWidthDp) * density).toInt()
                                 params.x = (rStartParamsX - deltaPx).coerceAtLeast(0)
                             }
@@ -777,7 +627,6 @@ internal class SecondaryPreviewOverlay(
             rightGripView = rightGrip
             captionView = caption
             viewportContainer = viewport
-            textureView = tv
             imageView = iv
             watchDockView = watchDock
             watchSwitchMainBtnView = watchSwitchMainBtn
@@ -789,7 +638,7 @@ internal class SecondaryPreviewOverlay(
                 shizukuConnected = snapshot.shizuku.isConnected,
                 shizukuGranted = snapshot.shizuku.isGranted,
             )
-            switchStreamMode(snapshot, displayId, initialMode)
+            switchStreamMode(displayId, initialMode)
             updateViews(snapshot)
         }
     }
@@ -851,38 +700,21 @@ internal class SecondaryPreviewOverlay(
                 runCatching { windowManager?.updateViewLayout(frame, params) }
             }
         }
-        val status = engine.snapshot.value.displayStatus
-        val dispW = status.width.takeIf { it > 0 } ?: 720
-        val dispH = status.height.takeIf { it > 0 } ?: 1280
-        textureView?.let { tv ->
-            tv.setSourceBufferSize(dispW, dispH)
-            tv.post {
-                runCatching { tv.surfaceTexture?.setDefaultBufferSize(dispW, dispH) }
-                tv.setTransform(Matrix())
-            }
-        }
     }
 
     private fun updateViews(snapshot: SecondaryEngineSnapshot) {
         val displayId = snapshot.displayStatus.displayId
-        statusPillView?.text = when {
-            takeoverActive -> "● 接管中"
-            activeMode == SecondaryStreamMode.HARDWARE_SURFACE -> "● LIVE · 60fps"
-            else -> "● LIVE · 连续流"
-        }
+        statusPillView?.text = if (takeoverActive) "● 接管中" else "● 副屏预览"
         captionView?.text = when {
             takeoverActive && manualFeedback.isNotBlank() -> manualFeedback
             takeoverActive -> "点/滑画面控副屏 · 拖底角调大小"
             snapshot.stepSummary.isNotBlank() -> snapshot.stepSummary
-            activeMode == SecondaryStreamMode.HARDWARE_SURFACE -> "副屏 #$displayId · 硬件直播中"
             snapshot.activePackage.isNotBlank() -> "副屏 #$displayId · ${snapshot.activePackage.substringAfterLast('.')}"
-            else -> "副屏 #$displayId · ${snapshot.displayStatus.transport}"
+            else -> "副屏 #$displayId · 轻量预览中"
         }
-        if (activeMode == SecondaryStreamMode.LIVE_POLLING) {
-            val bitmap = snapshot.previewBitmap
-            if (bitmap != null && !bitmap.isRecycled) {
-                imageView?.setImageBitmap(bitmap)
-            }
+        val bitmap = snapshot.previewBitmap
+        if (bitmap != null && !bitmap.isRecycled) {
+            imageView?.setImageBitmap(bitmap)
         }
         pauseBtnView?.visibility = if (snapshot.runningTask && !takeoverActive) View.VISIBLE else View.GONE
         watchSwitchMainBtnView?.visibility = View.VISIBLE
@@ -923,7 +755,6 @@ internal class SecondaryPreviewOverlay(
 
             val path = Path()
             if (!isExpanded) {
-                // Outward expand arrows (top-right & bottom-left)
                 path.moveTo(midX + gap, midY - gap)
                 path.lineTo(r, t)
                 path.moveTo(r - head, t)
@@ -936,7 +767,6 @@ internal class SecondaryPreviewOverlay(
                 path.lineTo(l, bt)
                 path.lineTo(l + head, bt)
             } else {
-                // Inward shrink arrows (pointing toward center)
                 val ix1 = midX + gap * 0.8f
                 val iy1 = midY - gap * 0.8f
                 path.moveTo(r, t)
@@ -1027,30 +857,7 @@ internal class SecondaryPreviewOverlay(
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
-    /**
-     * TextureView subclass that pins its SurfaceTexture BufferQueue to the VirtualDisplay's native
-     * resolution (e.g. 720x1280) across every layout/resize pass so SurfaceFlinger always renders
-     * 100% of the virtual screen and GPU texture scaling maps the entire frame with zero cropping.
-     */
-    private class FullFrameTextureView(
-        context: android.content.Context,
-        private var sourceWidth: Int,
-        private var sourceHeight: Int,
-    ) : TextureView(context) {
-        fun setSourceBufferSize(width: Int, height: Int) {
-            sourceWidth = width.coerceAtLeast(1)
-            sourceHeight = height.coerceAtLeast(1)
-            runCatching { surfaceTexture?.setDefaultBufferSize(sourceWidth, sourceHeight) }
-        }
-
-        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            super.onSizeChanged(w, h, oldw, oldh)
-            runCatching { surfaceTexture?.setDefaultBufferSize(sourceWidth, sourceHeight) }
-            setTransform(Matrix())
-        }
-    }
-
     private companion object {
-        const val POLL_INTERVAL_MS = 1100L
+        const val POLL_INTERVAL_MS = 1050L
     }
 }

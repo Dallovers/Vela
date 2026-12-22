@@ -16,6 +16,7 @@ import com.dallovers.phoneagent.secondary.SecondaryStreamModeSelector
 import com.dallovers.phoneagent.secondary.SecondaryTouchGesture
 import com.dallovers.phoneagent.secondary.SecondaryTouchMapper
 import com.dallovers.phoneagent.secondary.SecondaryTransportKind
+import com.dallovers.phoneagent.secondary.VelaWirelessAdbClient
 import com.dallovers.phoneagent.secondary.VirtualDisplayProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,7 +68,7 @@ class SecondaryDisplayEngineTest {
         assertFalse(disconnectedWithShizuku.available)
         assertNull(disconnectedWithShizuku.displayId)
         assertEquals(SecondaryTransportKind.NONE, disconnectedWithShizuku.transportKind)
-        assertTrue(disconnectedWithShizuku.transport.contains("Shizuku"))
+        assertTrue(disconnectedWithShizuku.transport.contains("内置无线"))
     }
 
     @Test
@@ -220,25 +221,34 @@ class SecondaryDisplayEngineTest {
     }
 
     @Test
-    fun streamModeSelectorChoosesHardwareSurfaceForVelaShizukuAndPollingForScrcpy() {
+    fun streamModeSelectorUsesLightweightPollingForAvailableSecondaryDisplays() {
         val disconnected = SecondaryDisplayDetector.selectBest(emptyList())
         assertEquals(SecondaryStreamMode.IDLE, SecondaryStreamModeSelector.choose(disconnected, shizukuConnected = false))
 
-        val shizukuDisplay = SecondaryDisplayDetector.selectBest(
+        val builtInWirelessDisplay = SecondaryDisplayDetector.selectBest(
             candidates = listOf(SecondaryDisplayCandidate(displayId = 5, name = "VelaVirtualDisplay", valid = true)),
             managedDisplayId = 5,
             shizukuAvailable = true,
             shizukuGranted = true,
         )
-        assertEquals(SecondaryStreamMode.HARDWARE_SURFACE, SecondaryStreamModeSelector.choose(shizukuDisplay, shizukuConnected = true))
-        // Still chooses HARDWARE_SURFACE when Shizuku is granted so attachPreviewSurface can bind lazily without falling back to 1 FPS.
-        assertEquals(SecondaryStreamMode.HARDWARE_SURFACE, SecondaryStreamModeSelector.choose(shizukuDisplay, shizukuConnected = false))
-        assertEquals(SecondaryStreamMode.LIVE_POLLING, SecondaryStreamModeSelector.choose(shizukuDisplay, shizukuConnected = false, shizukuGranted = false))
+        assertEquals(SecondaryStreamMode.LIVE_POLLING, SecondaryStreamModeSelector.choose(builtInWirelessDisplay, shizukuConnected = true))
 
         val scrcpyDisplay = SecondaryDisplayDetector.selectBest(
             candidates = listOf(SecondaryDisplayCandidate(displayId = 3, name = "scrcpy", valid = true)),
         )
-        assertEquals(SecondaryStreamMode.LIVE_POLLING, SecondaryStreamModeSelector.choose(scrcpyDisplay, shizukuConnected = true))
+        assertEquals(SecondaryStreamMode.LIVE_POLLING, SecondaryStreamModeSelector.choose(scrcpyDisplay, shizukuConnected = false))
+
+        val cmd = VelaWirelessAdbClient.buildDaemonBootstrapCommand(
+            apkPath = "/data/app/base.apk",
+            token = "0123456789abcdef0123456789abcdef",
+            port = 38941,
+        )
+        assertTrue(cmd.contains("app_process /system/bin --nice-name=vela_display_daemon"))
+        assertTrue(cmd.contains("VelaShellDaemonMain"))
+        assertTrue(cmd.contains("38941"))
+        assertThrowsIllegalArgument {
+            VelaWirelessAdbClient.buildDaemonBootstrapCommand("/data/app/base.apk", "short", 38941)
+        }
     }
 
     @Test

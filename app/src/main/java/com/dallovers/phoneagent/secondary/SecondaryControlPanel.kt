@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -15,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.AgentController
@@ -27,7 +29,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Self-contained Secondary Display Engine control panel owned by Member A.
- * Plugged into PhoneControlScreen with a single call to minimize cross-team merge conflicts.
+ * Uses Vela's built-in Wireless Debugging ADB client (zero third-party Shizuku app required).
  */
 @Composable
 fun SecondaryEngineControlSection(
@@ -42,16 +44,32 @@ fun SecondaryEngineControlSection(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var showManualPairing by remember { mutableStateOf(false) }
+    var showManualConnect by remember { mutableStateOf(false) }
+    var pairPortText by remember { mutableStateOf("") }
+    var pairCodeText by remember { mutableStateOf("") }
+    var connectPortText by remember { mutableStateOf("") }
+
+    // Probe local daemon when entering the control panel so an already-running daemon reconnects immediately.
+    LaunchedEffect(Unit) {
+        engine.probeWirelessDaemonAsync()
+    }
+    LaunchedEffect(snap.shizuku.discoveredPairPort) {
+        snap.shizuku.discoveredPairPort?.let { discovered ->
+            pairPortText = discovered.toString()
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         VelaSectionHeader(
-            title = "副屏引擎与拔线无线通道",
+            title = "副屏引擎与内置无线通道",
             trailing = {
                 TextButton(
                     onClick = {
+                        engine.probeWirelessDaemonAsync()
                         engine.refreshEnvironment()
                         onRefreshEnvironment()
                     },
@@ -93,9 +111,9 @@ fun SecondaryEngineControlSection(
                 }
                 VelaStatusPill(
                     text = snap.shizuku.status.label,
-                    dotColor = if (snap.shizuku.isGranted) colors.mintPulse else colors.warning,
-                    containerColor = if (snap.shizuku.isGranted) colors.mintContainer else colors.surfaceElevated,
-                    contentColor = if (snap.shizuku.isGranted) colors.onMintContainer else colors.textSecondary,
+                    dotColor = if (snap.shizuku.isConnected) colors.mintPulse else colors.warning,
+                    containerColor = if (snap.shizuku.isConnected) colors.mintContainer else colors.surfaceElevated,
+                    contentColor = if (snap.shizuku.isConnected) colors.onMintContainer else colors.textSecondary,
                 )
             }
 
@@ -114,7 +132,7 @@ fun SecondaryEngineControlSection(
                 }
             }
 
-            // Adaptive display resolution & DPI presets (OPPO / vivo / iQOO / Standard)
+            // Adaptive display resolution & DPI presets
             Text("虚拟副屏规格（机型自适应）", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -131,34 +149,163 @@ fun SecondaryEngineControlSection(
             }
             Text(snap.selectedProfile.note, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
 
-            // Untethered Shizuku / Wireless virtual display controls
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                when (snap.shizuku.status) {
-                    ShizukuBridgeStatus.NOT_INSTALLED, ShizukuBridgeStatus.NOT_RUNNING -> {
-                        OutlinedButton(
+            // Built-in Wireless Debugging Pairing & Local Daemon Activation (Zero third-party Shizuku app!)
+            when (snap.shizuku.status) {
+                ShizukuBridgeStatus.NOT_PAIRED, ShizukuBridgeStatus.PAIRING_LISTENING -> {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
                             onClick = {
-                                val launch = context.packageManager.getLaunchIntentForPackage(ShizukuSecondaryBridge.SHIZUKU_PACKAGE)
-                                if (launch != null) {
-                                    runCatching { context.startActivity(launch) }
-                                } else {
-                                    runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                                engine.startWirelessPairingDiscovery()
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
                                 }
                             },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(999.dp),
-                        ) {
-                            Text(if (snap.shizuku.status == ShizukuBridgeStatus.NOT_RUNNING) "打开 Shizuku" else "开发者无线调试")
-                        }
-                    }
-                    ShizukuBridgeStatus.PERMISSION_REQUIRED -> {
-                        Button(
-                            onClick = { engine.requestShizukuPermission() },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1.3f),
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
-                        ) { Text("授权 Shizuku") }
+                        ) {
+                            Text(
+                                if (snap.shizuku.status == ShizukuBridgeStatus.PAIRING_LISTENING) {
+                                    "去无线调试看配对码"
+                                } else {
+                                    "开始配对 · 去无线调试"
+                                }
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { showManualPairing = !showManualPairing },
+                            modifier = Modifier.weight(0.85f),
+                            shape = RoundedCornerShape(999.dp),
+                        ) { Text(if (showManualPairing) "收起填码" else "手动填码") }
                     }
-                    ShizukuBridgeStatus.READY, ShizukuBridgeStatus.CONNECTED -> {
+                    if (snap.shizuku.status == ShizukuBridgeStatus.PAIRING_LISTENING) {
+                        Text(
+                            text = "提示：打开「无线调试 → 使用配对码配对设备」后，可直接下拉通知栏输入 6 位配对码，无需切出系统设置页。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mintPulse,
+                        )
+                    }
+                    if (showManualPairing || snap.shizuku.discoveredPairPort != null) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = pairPortText,
+                                onValueChange = { pairPortText = it.filter(Char::isDigit).take(5) },
+                                label = { Text("配对端口") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = pairCodeText,
+                                onValueChange = { pairCodeText = it.filter(Char::isDigit).take(6) },
+                                label = { Text("6位配对码") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val port = pairPortText.toIntOrNull() ?: 0
+                                if (!busy) {
+                                    busy = true
+                                    scope.launch {
+                                        engine.pairAndActivateWirelessChannel(
+                                            host = snap.shizuku.discoveredPairHost,
+                                            port = port,
+                                            pairingCode = pairCodeText,
+                                        )
+                                        onRefreshEnvironment()
+                                        busy = false
+                                    }
+                                }
+                            },
+                            enabled = !busy && pairPortText.isNotBlank() && pairCodeText.length == 6,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
+                        ) { Text(if (busy) "正在配对并启动…" else "配对并启动内置通道") }
+                    }
+                }
+                ShizukuBridgeStatus.PAIRED_STOPPED, ShizukuBridgeStatus.STARTING -> {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (!busy) {
+                                    busy = true
+                                    scope.launch {
+                                        engine.activateWirelessChannel()
+                                        onRefreshEnvironment()
+                                        busy = false
+                                    }
+                                }
+                            },
+                            enabled = !busy && snap.shizuku.status != ShizukuBridgeStatus.STARTING,
+                            modifier = Modifier.weight(1.35f),
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
+                        ) { Text(if (busy || snap.shizuku.status == ShizukuBridgeStatus.STARTING) "启动中…" else "一键启动无线通道") }
+                        OutlinedButton(
+                            onClick = {
+                                engine.startWirelessPairingDiscovery()
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                                }
+                            },
+                            modifier = Modifier.weight(0.85f),
+                            shape = RoundedCornerShape(999.dp),
+                        ) { Text("重新配对") }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { showManualConnect = !showManualConnect }) {
+                            Text(if (showManualConnect) "收起手动端口" else "自动发现超时？点此填无线调试端口")
+                        }
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                                }
+                            },
+                        ) { Text("开发者选项") }
+                    }
+                    if (showManualConnect) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = connectPortText,
+                                onValueChange = { connectPortText = it.filter(Char::isDigit).take(5) },
+                                label = { Text("无线调试连接端口") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                onClick = {
+                                    val port = connectPortText.toIntOrNull()
+                                    if (!busy && port != null) {
+                                        busy = true
+                                        scope.launch {
+                                            engine.activateWirelessChannel(explicitHost = "127.0.0.1", explicitPort = port)
+                                            onRefreshEnvironment()
+                                            busy = false
+                                        }
+                                    }
+                                },
+                                enabled = !busy && connectPortText.isNotBlank(),
+                                shape = RoundedCornerShape(999.dp),
+                            ) { Text("连接") }
+                        }
+                    }
+                }
+                ShizukuBridgeStatus.CONNECTED -> {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!snap.displayStatus.managedByVela) {
                             Button(
                                 onClick = {
@@ -175,7 +322,7 @@ fun SecondaryEngineControlSection(
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
-                            ) { Text(if (busy) "建屏中…" else "一键创建无线副屏") }
+                            ) { Text(if (busy) "建屏中…" else "一键创建后台无线副屏") }
                         } else {
                             OutlinedButton(
                                 onClick = {
@@ -197,7 +344,7 @@ fun SecondaryEngineControlSection(
                 }
             }
 
-            // Auto-sleep toggle & Floating mini-preview toggle
+            // Auto-sleep toggle & Lightweight floating preview toggle
             HorizontalDivider(color = colors.outlineSubtle)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -219,13 +366,12 @@ fun SecondaryEngineControlSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("副屏实时直播小窗", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                    val modeDesc = if (snap.miniPreviewVisible) {
-                        snap.liveStreamMode.detail
-                    } else {
-                        "Shizuku 副屏走 Surface 硬件直播（30–60fps），USB 副屏自动连续流刷新"
-                    }
-                    Text(modeDesc, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    Text("副屏悬浮预览小窗", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = "轻量 1fps 连续预览，低功耗不抢焦点，支持手动接管与随时切到主屏",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
                 }
                 Switch(
                     checked = snap.miniPreviewVisible,
@@ -234,10 +380,10 @@ fun SecondaryEngineControlSection(
                 )
             }
 
-            // Real secondary-display quick actions & live preview thumbnail
+            // Real secondary-display quick actions & preview thumbnail
             if (snap.displayStatus.available && state.connected) {
                 HorizontalDivider(color = colors.outlineSubtle)
-                Text("副屏实时画面与隔离验证", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                Text("副屏画面与切主屏", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { controller.captureSecondaryPreview() },
@@ -286,7 +432,7 @@ fun SecondaryEngineControlSection(
     }
 }
 
-/** Redesigned compact live peek sheet opened from the Chat secondary banner (no dead blank box, zero bottom clipping). */
+/** Compact live peek sheet opened from the Chat secondary banner (zero dead blank box, zero clipping). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SecondaryPeekBottomSheet(
@@ -299,13 +445,7 @@ fun SecondaryPeekBottomSheet(
     val snap by engine.snapshot.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
     val displayStatus = snap.displayStatus
-    val isHardwareCapable = SecondaryStreamModeSelector.choose(
-        status = displayStatus,
-        shizukuConnected = snap.shizuku.isConnected,
-        shizukuGranted = snap.shizuku.isGranted,
-    ) == SecondaryStreamMode.HARDWARE_SURFACE
 
-    // Automatically grab a fresh frame when opening the sheet so the viewport never stays blank.
     LaunchedEffect(displayStatus.displayId, state.connected) {
         if (displayStatus.available && state.connected && !state.running && snap.previewBitmap == null) {
             controller.refreshSecondaryPreviewSilently()
@@ -324,7 +464,6 @@ fun SecondaryPeekBottomSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Header row: Title + glowing live status pill + Channel Management link
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -338,7 +477,7 @@ fun SecondaryPeekBottomSheet(
                 )
                 if (displayStatus.available && displayStatus.displayId != null) {
                     VelaStatusPill(
-                        text = "#${displayStatus.displayId} · ${if (isHardwareCapable) "60fps" else "连续流"}",
+                        text = "#${displayStatus.displayId} · 轻量预览",
                         dotColor = colors.mintPulse,
                         containerColor = colors.mintContainer,
                         contentColor = colors.onMintContainer,
@@ -351,7 +490,6 @@ fun SecondaryPeekBottomSheet(
                 ) { Text("通道管理 ›") }
             }
 
-            // Compact metadata subtitle
             Text(
                 text = if (displayStatus.available) {
                     listOf(displayStatus.transport, displayStatus.resolutionSummary, snap.stepSummary.takeIf { it.isNotBlank() })
@@ -359,14 +497,13 @@ fun SecondaryPeekBottomSheet(
                         .filter { it.isNotBlank() }
                         .joinToString(" · ")
                 } else {
-                    "当前未连接虚拟副屏，请前往通道管理一键建屏或连接 USB scrcpy。"
+                    "当前未连接虚拟副屏，请前往通道管理通过内置无线调试一键建屏。"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
                 maxLines = 1,
             )
 
-            // Centered sleek 9:16 phone-ratio live preview card (compact so all controls fit cleanly on screen)
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
@@ -421,7 +558,7 @@ fun SecondaryPeekBottomSheet(
                                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                             ) {
                                 Text(
-                                    text = if (isHardwareCapable) "硬件直通 LIVE" else "连续流 LIVE",
+                                    text = "轻量预览 1fps",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.mintPulse,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -432,7 +569,6 @@ fun SecondaryPeekBottomSheet(
                 }
             }
 
-            // Primary full-width CTA: Open / Close Floating Live PiP Window
             Button(
                 onClick = {
                     engine.setMiniPreviewVisible(!snap.miniPreviewVisible)
@@ -447,13 +583,12 @@ fun SecondaryPeekBottomSheet(
                 ),
             ) {
                 Text(
-                    text = if (snap.miniPreviewVisible) "关闭悬浮直播小窗" else "开启悬浮直播小窗",
+                    text = if (snap.miniPreviewVisible) "关闭悬浮预览小窗" else "开启悬浮预览小窗",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
 
-            // Secondary 2-pill action row: Refresh Frame + ALWAYS-AVAILABLE Switch to Main Screen
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = { controller.captureSecondaryPreview() },

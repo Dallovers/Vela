@@ -103,6 +103,7 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
         shizukuBridge.start()
         displayManager?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         refreshEnvironment()
+        scope.launch { shizukuBridge.probeDaemon() }
     }
 
     fun bindControllerHooks(
@@ -184,19 +185,52 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
         _snapshot.update { it.copy(miniPreviewVisible = visible, liveStreamMode = mode) }
     }
 
-    fun requestShizukuPermission(): Boolean {
-        val ok = shizukuBridge.requestPermission()
-        if (!ok) {
-            _snapshot.update { it.copy(notice = "未检测到运行中的 Shizuku，请先打开 Shizuku 并通过无线调试启动。") }
+    fun probeWirelessDaemonAsync() {
+        scope.launch {
+            shizukuBridge.probeDaemon()
+            refreshEnvironment()
         }
+    }
+
+    fun startWirelessPairingDiscovery() {
+        shizukuBridge.startPairingDiscovery()
+        _snapshot.update { it.copy(notice = "已开启无线调试配对监听，请到「开发者选项 → 无线调试」点「使用配对码配对设备」") }
         refreshEnvironment()
-        return ok
+    }
+
+    fun stopWirelessPairingDiscovery() {
+        shizukuBridge.stopPairingDiscovery()
+        refreshEnvironment()
+    }
+
+    suspend fun pairAndActivateWirelessChannel(host: String, port: Int, pairingCode: String): Result<Unit> {
+        _snapshot.update { it.copy(notice = "正在通过内置无线调试配对并启动通道…") }
+        val result = shizukuBridge.pairAndActivate(host, port, pairingCode)
+        refreshEnvironment()
+        result.onSuccess {
+            _snapshot.update { it.copy(notice = "无线调试配对成功，Vela 内置无线通道已连接！现在可一键创建后台隐藏副屏。") }
+        }.onFailure { err ->
+            _snapshot.update { it.copy(notice = err.message ?: "无线调试配对或启动失败") }
+        }
+        return result
+    }
+
+    suspend fun activateWirelessChannel(explicitHost: String? = null, explicitPort: Int? = null): Result<Unit> {
+        _snapshot.update { it.copy(notice = "正在连接本机无线调试并启动 Vela 后台通道…") }
+        val result = shizukuBridge.activateDaemon(explicitHost, explicitPort)
+        refreshEnvironment()
+        result.onSuccess {
+            _snapshot.update { it.copy(notice = "Vela 内置无线通道已启动，可脱离电脑独立建屏") }
+        }.onFailure { err ->
+            _snapshot.update { it.copy(notice = err.message ?: "启动内置无线通道失败") }
+        }
+        return result
     }
 
     suspend fun createWirelessDisplay(): Result<SecondaryDisplayStatus> {
         idleDestroyJob?.cancel()
         val profile = _snapshot.value.selectedProfile
-        _snapshot.update { it.copy(notice = "正在通过 Shizuku 创建无线虚拟副屏（${profile.specString}）…") }
+        _snapshot.update { it.copy(notice = "正在通过内置无线通道创建后台隐藏副屏（${profile.specString}）…") }
         val created = shizukuBridge.createVirtualDisplay(profile)
         val displayId = created.getOrElse { error ->
             val msg = error.message ?: "创建无线副屏失败"
@@ -336,7 +370,7 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
 
     /**
      * Ensures a valid secondary display is ready before running a secondary task.
-     * Automatically provisions a Vela virtual display via Shizuku if Shizuku is granted.
+     * Automatically provisions a hidden Vela virtual display via the built-in wireless daemon when ready.
      */
     suspend fun ensureSecondaryDisplayReady(): Result<SecondaryDisplayStatus> {
         idleDestroyJob?.cancel()
@@ -344,12 +378,18 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
         if (status.available && status.displayId != null && status.displayId != Display.DEFAULT_DISPLAY) {
             return Result.success(status)
         }
-        if (status.shizukuGranted) {
+        if (shizukuBridge.probeDaemon()) {
             return createWirelessDisplay()
         }
+        if (shizukuBridge.isPaired()) {
+            val activated = activateWirelessChannel()
+            if (activated.isSuccess) {
+                return createWirelessDisplay()
+            }
+        }
         val reason = when {
-            status.shizukuAvailable -> "副屏未连接：检测到 Shizuku 正在运行，请到「手机操控」点击“授权 Shizuku”一键建屏，或连接 USB scrcpy，或切回主屏操控。"
-            else -> "副屏未连接：请通过 USB scrcpy 连接副屏，或安装并启动 Shizuku 无线调试建屏；也可以关闭“副屏”开关改用主屏操控。"
+            shizukuBridge.isPaired() -> "副屏未连接：本机已配对无线调试，请开启「无线调试」后在「手机操控」点“一键启动无线通道”，或连接 USB scrcpy / 切回主屏操控。"
+            else -> "副屏未连接：请在「手机操控 → 副屏引擎」用系统「无线调试」配对一次即可脱离电脑后台建屏，或连接 USB scrcpy / 改用主屏操控。"
         }
         _snapshot.update { it.copy(notice = reason) }
         return Result.failure(IllegalStateException(reason))

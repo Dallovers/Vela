@@ -177,7 +177,7 @@ fun PhoneControlScreen(
                 subtitle = if (secondaryStatus.available) {
                     "${secondaryStatus.displayName} (ID ${secondaryStatus.displayId}) · ${secondaryStatus.transport}"
                 } else {
-                    "支持 USB scrcpy 与 Shizuku 无线虚拟副屏"
+                    "支持 Vela 内置无线调试副屏与 USB scrcpy"
                 },
                 ready = secondaryStatus.available,
                 statusLabel = if (secondaryStatus.available) "已连接" else "待连接",
