@@ -8,7 +8,10 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.res.painterResource
+import com.dallovers.phoneagent.R
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -954,7 +957,25 @@ private fun VelaChatGreeting(
     onOpenRules: () -> Unit,
 ) {
     val colors = VelaThemeTokens.colors
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color.White,
+                shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
+                modifier = Modifier.size(116.dp),
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.vela_proactive_empty),
+                    contentDescription = "主动守护空状态插画",
+                    modifier = Modifier.fillMaxSize().padding(6.dp),
+                )
+            }
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

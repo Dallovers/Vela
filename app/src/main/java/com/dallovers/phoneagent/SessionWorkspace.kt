@@ -29,9 +29,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import com.dallovers.phoneagent.ui.chat.ExecutionTraceCard
 import com.dallovers.phoneagent.ui.chat.ExecutionTraceSummary
 import com.dallovers.phoneagent.ui.components.VelaBrandMark
@@ -189,22 +191,28 @@ internal fun ColumnScope.SessionWorkspace(
                 horizontalAlignment = Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.surfaceCard,
-                        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                        shape = RoundedCornerShape(24.dp),
+                        color = androidx.compose.ui.graphics.Color.White,
+                        shadowElevation = if (colors.isDark) 0.dp else 2.5.dp,
                         border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
-                        modifier = Modifier.size(46.dp),
+                        modifier = Modifier.size(112.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            VelaBrandMark(size = 26.dp)
-                        }
+                        Image(
+                            painter = painterResource(id = R.drawable.vela_chat_welcome),
+                            contentDescription = "Vela 欢迎插画",
+                            modifier = Modifier.fillMaxSize().padding(6.dp),
+                        )
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
                         val greeting = when (LocalTime.now().hour) { in 5..10 -> "早上好"; in 11..13 -> "中午好"; in 14..17 -> "下午好"; else -> "晚上好" }
                         Text(greeting, style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
                         Text("想做什么，直接说。", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
