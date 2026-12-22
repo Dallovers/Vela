@@ -1,8 +1,6 @@
 package com.dallovers.phoneagent.secondary
 
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -134,66 +132,10 @@ fun SecondaryEngineControlSection(
             Text(snap.selectedProfile.note, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
 
             // Untethered Shizuku / Wireless virtual display controls
-            if (!snap.shizuku.isGranted) {
-                val brand = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
-                val oemTip = when {
-                    listOf("oppo", "oneplus", "realme").any { it in brand } ->
-                        "OPPO / 一加 / 真我机型：若无线激活提示权限受限，请在「开发者选项」底部开启「禁止权限监控」（英文界面为 Disable permission monitoring）。"
-                    listOf("xiaomi", "redmi", "poco").any { it in brand } ->
-                        "小米 / 红米机型：请在「开发者选项」开启「USB 调试（安全设置）」。"
-                    else ->
-                        "Android 11 及以上机型无需电脑，直接在手机 Wi‑Fi 下通过「无线调试」配对激活 Shizuku 即可（重启手机后需点一次无线启动）。"
-                }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surfaceElevated,
-                    border = BorderStroke(1.dp, colors.outlineSubtle),
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = "其他用户如何开启 60fps 无线副屏直播（无需电脑）",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.textPrimary,
-                        )
-                        Text(
-                            text = "1. 安装免费开源的 Shizuku（一次配置，拔线独立运行）；\n2. 连接 Wi‑Fi，在手机「开发者选项 → 无线调试」里配对并启动 Shizuku；\n3. 回到 Vela 点「授权 Shizuku」→「一键创建无线副屏」，即可开启 60fps 悬浮直播。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
-                        )
-                        Text(
-                            text = oemTip,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.mintPulse,
-                        )
-                    }
-                }
-            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (snap.shizuku.status) {
-                    ShizukuBridgeStatus.NOT_INSTALLED -> {
-                        Button(
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/zh-hans/download/"))
-                                runCatching { context.startActivity(intent) }
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
-                        ) { Text("下载 Shizuku") }
+                    ShizukuBridgeStatus.NOT_INSTALLED, ShizukuBridgeStatus.NOT_RUNNING -> {
                         OutlinedButton(
-                            onClick = {
-                                runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(999.dp),
-                        ) { Text("开发者选项") }
-                    }
-                    ShizukuBridgeStatus.NOT_RUNNING -> {
-                        Button(
                             onClick = {
                                 val launch = context.packageManager.getLaunchIntentForPackage(ShizukuSecondaryBridge.SHIZUKU_PACKAGE)
                                 if (launch != null) {
@@ -204,15 +146,9 @@ fun SecondaryEngineControlSection(
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
-                        ) { Text("打开 Shizuku 激活") }
-                        OutlinedButton(
-                            onClick = {
-                                runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(999.dp),
-                        ) { Text("去无线调试") }
+                        ) {
+                            Text(if (snap.shizuku.status == ShizukuBridgeStatus.NOT_RUNNING) "打开 Shizuku" else "开发者无线调试")
+                        }
                     }
                     ShizukuBridgeStatus.PERMISSION_REQUIRED -> {
                         Button(
