@@ -362,13 +362,13 @@ fun PhoneControlScreen(
                     },
                 )
             }
-            if (notificationsOn && !postNotificationReady) {
+            if (notificationsOn) {
                 HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
                 VelaPermissionRow(
                     title = "系统通知权限",
-                    subtitle = "允许任务完成或待答时在通知栏提醒",
-                    ready = false,
-                    statusLabel = "去允许",
+                    subtitle = "允许任务完成、异常中断或待答时在通知栏提醒",
+                    ready = postNotificationReady,
+                    statusLabel = if (postNotificationReady) "已允许" else "去允许",
                     onClick = {
                         if (Build.VERSION.SDK_INT >= 33) {
                             (context as? ComponentActivity)?.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 41)
@@ -376,6 +376,21 @@ fun PhoneControlScreen(
                     },
                 )
             }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
+            VelaPermissionRow(
+                title = "副屏后台通道",
+                subtitle = if (secondaryStatus.available) {
+                    "${secondaryStatus.displayName} (ID ${secondaryStatus.displayId}) · ${secondaryStatus.transport}"
+                } else {
+                    "支持 Vela 内置无线调试副屏与 USB scrcpy"
+                },
+                ready = secondaryStatus.available,
+                statusLabel = if (secondaryStatus.available) "已连接" else "待连接",
+                onClick = {
+                    showChannelSettings = true
+                    onRefreshEnvironment()
+                },
+            )
             accessibilityHelp?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = colors.danger)
             }
