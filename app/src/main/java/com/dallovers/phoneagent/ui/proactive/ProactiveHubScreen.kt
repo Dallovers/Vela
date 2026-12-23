@@ -692,6 +692,23 @@ fun ProactiveHubScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            val unreadTotal = unread[ProactiveCategory.ALL] ?: 0
+            if (unreadTotal > 0) {
+                Surface(
+                    onClick = { store.markAllRead() },
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.mintContainer,
+                    border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.5f)),
+                ) {
+                    Text(
+                        text = "全部已读 $unreadTotal",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onMintContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
+            }
             HeaderGlyphButton(
                 glyph = "search",
                 description = if (showSearch) "关闭搜索" else "搜索主动消息和通知历史",
@@ -732,23 +749,6 @@ fun ProactiveHubScreen(
                         }
                     },
                 )
-            }
-            val unreadTotal = unread[ProactiveCategory.ALL] ?: 0
-            if (unreadTotal > 0) {
-                Surface(
-                    onClick = { store.markAllRead() },
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.surfaceCard,
-                    border = BorderStroke(1.dp, colors.outlineSubtle),
-                ) {
-                    Text(
-                        text = "全部已读",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.mintPulse,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
             }
         }
 
