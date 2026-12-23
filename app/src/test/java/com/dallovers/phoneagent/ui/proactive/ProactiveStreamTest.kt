@@ -49,6 +49,7 @@ class ProactiveStreamTest {
         proposalId: String = "",
         category: ProactiveCategory = ProactiveCategory.ALL,
         sourceLabel: String = "",
+        read: Boolean = false,
     ) = ProactiveChatMessage(
         id = id,
         role = role,
@@ -57,6 +58,7 @@ class ProactiveStreamTest {
         sourceLabel = sourceLabel,
         proposalId = proposalId,
         category = category,
+        read = read,
     )
 
     private fun record(
@@ -218,6 +220,23 @@ class ProactiveStreamTest {
         assertEquals(0, counts[ProactiveCategory.SOCIAL])
         assertEquals(2, counts[ProactiveCategory.ALL])
         assertEquals(0, counts[ProactiveCategory.ARCHIVED])
+    }
+
+    @Test
+    fun readMessagesDropOutOfUnreadBadges() {
+        val proposals = listOf(
+            proposal("p1", ProactiveCategory.STUDY),
+            proposal("p2", ProactiveCategory.SOCIAL),
+        )
+        val messages = listOf(
+            message("m1", timestamp = at(2026, 12, 21, 9, 0), proposalId = "p1"),
+            message("m2", timestamp = at(2026, 12, 21, 9, 1), proposalId = "p2", read = true),
+            message("m3", timestamp = at(2026, 12, 21, 9, 2), proposalId = "p1", read = true),
+        )
+        val counts = ProactiveStream.unreadCounts(messages, proposals)
+        assertEquals(1, counts[ProactiveCategory.STUDY])
+        assertEquals(0, counts[ProactiveCategory.SOCIAL])
+        assertEquals(1, counts[ProactiveCategory.ALL])
     }
 
     @Test

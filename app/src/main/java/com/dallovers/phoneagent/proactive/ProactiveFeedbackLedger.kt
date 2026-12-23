@@ -13,13 +13,28 @@ data class FeedbackEvent(
     val sourceApp: String,
     val conversationKey: String,
     val timestamp: Long,
+    /** Human-readable target shown in the "提醒偏好" list (e.g. "学习通 · 作业提醒"). */
+    val label: String = "",
 ) {
     val dismissed: Boolean get() = kind == KIND_DISMISS
+    val muted: Boolean get() = kind == KIND_MUTE
 
     companion object {
         const val KIND_DISMISS = "dismiss"
         const val KIND_ACCEPT = "accept"
+        /** Explicit "以后少提醒这类": permanent until the owner restores it. */
+        const val KIND_MUTE = "mute"
     }
+}
+
+/** One active "以后少提醒这类" rule: [appOnly] mutes the whole app, otherwise just one thread. */
+data class MutePreference(
+    val sourceApp: String,
+    val conversationKey: String,
+    val label: String,
+    val timestamp: Long,
+) {
+    val appOnly: Boolean get() = conversationKey.isBlank()
 }
 
 /**
@@ -30,7 +45,9 @@ data class FeedbackEvent(
  * - same conversation thread dismissed within [SAME_THREAD_WINDOW_MS] (12h) → demoted;
  * - same app dismissed at least [APP_DISMISS_THRESHOLD] (2) times within [APP_WINDOW_MS]
  *   (24h) and not accepted since → the whole app is demoted for that window;
- * - accepting a suggestion from the app clears the app-level demotion.
+ * - accepting a suggestion from the app clears the app-level demotion;
+ * - an explicit mute ("以后少提醒这类" / "少提醒这个应用") keeps the thread or app demoted
+ *   until [restoreMute] removes it — mutes never expire with the windows above.
  */
 class ProactiveFeedbackLedger(private val file: File? = null) {
     private val _events = MutableStateFlow<List<FeedbackEvent>>(emptyList())
@@ -50,10 +67,64 @@ class ProactiveFeedbackLedger(private val file: File? = null) {
         record(FeedbackEvent(FeedbackEvent.KIND_ACCEPT, sourceApp.trim(), conversationKey.trim(), now))
     }
 
+    /** "以后少提醒这类": permanently demotes one conversation thread until restored. */
+    @Synchronized
+    fun muteThread(
+        sourceApp: String,
+        conversationKey: String,
+        label: String = "",
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val app = sourceApp.trim()
+        val thread = conversationKey.trim()
+        if (thread.isEmpty()) {
+            muteApp(app, label, now)
+            return
+        }
+        record(FeedbackEvent(FeedbackEvent.KIND_MUTE, app, thread, now, label.trim().take(60)))
+    }
+
+    /** "少提醒这个应用": permanently demotes everything from one app until restored. */
+    @Synchronized
+    fun muteApp(sourceApp: String, label: String = "", now: Long = System.currentTimeMillis()) {
+        val app = sourceApp.trim()
+        if (app.isEmpty()) return
+        record(FeedbackEvent(FeedbackEvent.KIND_MUTE, app, "", now, label.trim().take(60)))
+    }
+
+    /**
+     * Removes the explicit mute for [conversationKey] (blank = app-level) and the dismissals
+     * that led to the same target, so reminders start flowing again right away.
+     */
+    @Synchronized
+    fun restoreMute(sourceApp: String, conversationKey: String) {
+        val app = sourceApp.trim()
+        val thread = conversationKey.trim()
+        val next = _events.value.filterNot { event ->
+            if (event.sourceApp != app) return@filterNot false
+            if (thread.isEmpty()) {
+                (event.muted && event.conversationKey.isEmpty()) || event.dismissed
+            } else {
+                event.conversationKey == thread && (event.muted || event.dismissed)
+            }
+        }
+        if (next.size == _events.value.size) return
+        _events.value = next
+        persist()
+    }
+
+    /** Active "以后少提醒这类" rules, newest first. */
+    @Synchronized
+    fun mutePreferences(): List<MutePreference> = _events.value
+        .filter { it.muted }
+        .distinctBy { it.sourceApp to it.conversationKey }
+        .map { MutePreference(it.sourceApp, it.conversationKey, it.label, it.timestamp) }
+
     @Synchronized
     fun isDemoted(sourceApp: String, conversationKey: String, now: Long = System.currentTimeMillis()): Boolean {
         val app = sourceApp.trim()
         val thread = conversationKey.trim()
+        if (isExplicitlyMuted(app, thread)) return true
         val recentDismissals = _events.value.filter {
             it.dismissed && it.timestamp in (now - APP_WINDOW_MS)..now
         }
@@ -82,11 +153,20 @@ class ProactiveFeedbackLedger(private val file: File? = null) {
         persist()
     }
 
+    private fun isExplicitlyMuted(app: String, thread: String): Boolean =
+        _events.value.any { event ->
+            event.muted && (
+                (thread.isNotEmpty() && event.conversationKey == thread) ||
+                    (app.isNotEmpty() && event.conversationKey.isEmpty() && event.sourceApp == app)
+                )
+        }
+
     private fun record(event: FeedbackEvent) {
         if (event.conversationKey.isEmpty() && event.sourceApp.isEmpty()) return
         val cutoff = event.timestamp - APP_WINDOW_MS
         _events.value = (listOf(event) + _events.value)
-            .filter { it.timestamp >= cutoff }
+            // Explicit mutes never expire; dismissals/acceptances stay windowed.
+            .filter { it.muted || it.timestamp >= cutoff }
             .take(MAX_EVENTS)
         persist()
     }
@@ -105,6 +185,7 @@ class ProactiveFeedbackLedger(private val file: File? = null) {
                     sourceApp = obj.optString("sourceApp"),
                     conversationKey = obj.optString("conversationKey"),
                     timestamp = obj.optLong("timestamp", 0L),
+                    label = obj.optString("label").take(60),
                 )
             }
             _events.value = rows.sortedByDescending { it.timestamp }.take(MAX_EVENTS)
@@ -124,6 +205,7 @@ class ProactiveFeedbackLedger(private val file: File? = null) {
                             put("sourceApp", event.sourceApp)
                             put("conversationKey", event.conversationKey)
                             put("timestamp", event.timestamp)
+                            if (event.label.isNotBlank()) put("label", event.label)
                         })
                     }
                 })

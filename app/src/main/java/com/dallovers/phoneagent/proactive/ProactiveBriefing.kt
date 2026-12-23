@@ -96,8 +96,12 @@ class LocalBriefingSynthesizer(
             if (proposal.conversationKey.isNotBlank()) coveredThreads += proposal.conversationKey
         }
 
+        val mutedThreadKeys = threads
+            .filter { feedback?.isDemoted(it.packageName, it.threadKey, now) == true }
+            .map { it.threadKey }
+            .toSet()
         val quietGroups = threads
-            .filter { it.threadKey !in coveredThreads }
+            .filter { it.threadKey !in coveredThreads && it.threadKey !in mutedThreadKeys }
             .map { thread ->
                 DigestGroup(
                     id = thread.threadKey,
@@ -111,7 +115,7 @@ class LocalBriefingSynthesizer(
                 )
             }
         val foldedProposals = allPending
-            .filter { it.id !in focusIds }
+            .filter { it.id !in focusIds && feedback?.isDemoted(it.sourceApp, it.conversationKey, now) != true }
             .map { proposal ->
                 DigestGroup(
                     id = "proposal-${proposal.id}",
@@ -125,7 +129,7 @@ class LocalBriefingSynthesizer(
                 )
             }
         val digestGroups = (quietGroups + foldedProposals).sortedByDescending { it.latestAt }
-        val quietCount = headlineRecords.count { it.threadKey !in coveredThreads }
+        val quietCount = headlineRecords.count { it.threadKey !in coveredThreads && it.threadKey !in mutedThreadKeys }
         return AmbientBriefing(
             generatedAt = now,
             reviewedCount = headlineRecords.size,

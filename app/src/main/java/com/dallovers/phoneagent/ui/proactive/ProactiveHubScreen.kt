@@ -9,7 +9,9 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,14 +31,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -151,6 +156,7 @@ fun ProactiveHubScreen(
     var executionJob by remember { mutableStateOf<Job?>(null) }
     var executionStopping by remember { mutableStateOf(false) }
     var guideDismissed by rememberSaveable { mutableStateOf(false) }
+    var agendaExpanded by rememberSaveable { mutableStateOf(true) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
     var initialScrollDone by remember { mutableStateOf(false) }
     var lastScrollRows by remember { mutableIntStateOf(0) }
@@ -194,6 +200,9 @@ fun ProactiveHubScreen(
             ProactiveStream.effectiveCategory(msg, proposalsById, quietHours) == ProactiveCategory.ARCHIVED
         }
     }
+    val agendaItems = remember(snapshot.proposals, now) {
+        ProactiveAgenda.items(snapshot.proposals, now)
+    }
 
     val appendVela: (String, String) -> Unit = { text, source ->
         store.appendChatMessage(ProactiveChatMessage(role = "assistant", text = text, sourceLabel = source))
@@ -203,6 +212,62 @@ fun ProactiveHubScreen(
         feedback?.recordDismissal(proposal.sourceApp, proposal.conversationKey)
         if (store.hasProposal(proposal.id)) {
             store.markProposalStatus(proposal.id, ProposalStatus.DISMISSED, "主人点了不用管")
+        }
+    }
+
+    /** Long-press「以后少提醒这类」: mute the thread (or whole app when no thread key), archive its pending cards. */
+    val muteSource: (ProactiveChatMessage, ProactiveProposal?) -> Unit = { message, linked ->
+        val sourceApp = message.sourceApp.ifBlank { linked?.sourceApp.orEmpty() }.trim()
+        val convKey = message.conversationKey.ifBlank { linked?.conversationKey.orEmpty() }.trim()
+        if (sourceApp.isNotEmpty() || convKey.isNotEmpty()) {
+            val label = buildString {
+                val src = linked?.sourceLabel?.ifBlank { message.sourceLabel } ?: message.sourceLabel
+                if (src.isNotBlank()) append(src)
+                val title = linked?.title?.trim().orEmpty()
+                if (title.isNotBlank()) {
+                    if (isNotEmpty()) append(" · ")
+                    append(title.take(20))
+                }
+                if (isEmpty()) append(convKey.ifBlank { sourceApp })
+            }.take(60)
+            if (convKey.isNotBlank()) {
+                feedback?.muteThread(sourceApp, convKey, label)
+            } else {
+                feedback?.muteApp(sourceApp, label)
+            }
+            snapshot.proposals
+                .filter { p ->
+                    p.status == ProposalStatus.PENDING &&
+                        if (convKey.isNotBlank()) p.conversationKey == convKey
+                        else p.sourceApp == sourceApp
+                }
+                .forEach { p ->
+                    if (store.hasProposal(p.id)) {
+                        store.markProposalStatus(p.id, ProposalStatus.DISMISSED, "以后少提醒这类")
+                    }
+                }
+            appendVela(
+                "好的，以后这类提醒我会少打扰；想恢复的话，点右上角「＋ → 规则与权限 → 提醒偏好」里点「恢复」就行。",
+                "提醒偏好",
+            )
+        }
+    }
+
+    val deleteMessage: (ProactiveChatMessage) -> Unit = { message ->
+        if (store.deleteChatMessage(message.id)) {
+            expandedMerges = expandedMerges - message.id
+            Toast.makeText(context, "已删除这条消息", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Ticks / unticks an agenda row: completed rows stay visible ticked until the day ends. */
+    val markAgendaDone: (AgendaItem, Boolean) -> Unit = { item, done ->
+        if (store.hasProposal(item.proposalId)) {
+            if (done) {
+                store.markProposalStatus(item.proposalId, ProposalStatus.COMPLETED, "在今日要事里勾选完成")
+            } else {
+                store.markProposalStatus(item.proposalId, ProposalStatus.PENDING, "在今日要事里恢复为待办")
+            }
         }
     }
 
@@ -237,6 +302,57 @@ fun ProactiveHubScreen(
                     appendVela("没能直接写进系统日历（${write.message.take(60)}），已打开日历编辑器，你确认一下就行。", "系统日历")
                 }
             }
+        }
+    }
+
+    /** 「今日要事」一键全部写进日历：writes every unchecked item in one go and reports once. */
+    val writeAgendaToCalendar: () -> Unit = {
+        val targets = agendaItems.filter { !it.done }
+        if (targets.isNotEmpty()) {
+            var inserted = 0
+            val failures = ArrayList<CalendarWriteOutcome>()
+            var fallbackIntent: Intent? = null
+            targets.forEach { item ->
+                val proposal = proposalsById[item.proposalId] ?: return@forEach
+                val draft = ProactiveActions.calendarDraftFor(proposal) ?: return@forEach
+                when (val outcome = CalendarTool.write(context, draft)) {
+                    is CalendarWriteOutcome.Inserted -> {
+                        inserted++
+                        feedback?.recordAcceptance(proposal.sourceApp, proposal.conversationKey)
+                        if (store.hasProposal(proposal.id)) {
+                            store.markProposalStatus(proposal.id, ProposalStatus.COMPLETED, "从今日要事写入系统日历")
+                        }
+                    }
+                    else -> {
+                        failures += outcome
+                        if (fallbackIntent == null) {
+                            fallbackIntent = when (outcome) {
+                                is CalendarWriteOutcome.NeedPermission -> outcome.fallbackIntent
+                                is CalendarWriteOutcome.NoCalendar -> outcome.fallbackIntent
+                                is CalendarWriteOutcome.Failed -> outcome.fallbackIntent
+                                else -> null
+                            }
+                        }
+                    }
+                }
+            }
+            if (inserted == 0 && failures.isNotEmpty()) {
+                fallbackIntent?.let { launchCalendarEditor(context, it, "打开系统日历确认时间") }
+            }
+            val text = buildString {
+                if (inserted > 0) append("好嘞，已经帮你把 $inserted 件事写进系统日历啦 ✓ 到点前会提醒你。")
+                if (failures.isNotEmpty()) {
+                    if (isNotEmpty()) append("\n")
+                    val needPermission = failures.any { it is CalendarWriteOutcome.NeedPermission }
+                    if (needPermission) {
+                        append("还有 ${failures.size} 件没拿到日历权限，已帮你打开日历编辑器；想以后一键写入，可以在「＋ → 规则与权限」里授权日历读写。")
+                    } else {
+                        val reason = (failures.firstOrNull() as? CalendarWriteOutcome.Failed)?.message?.take(40) ?: "没有可写入的日历账户"
+                        append("还有 ${failures.size} 件没能直接写入（$reason），已经打开日历编辑器让你确认一下。")
+                    }
+                }
+            }
+            if (text.isNotBlank()) appendVela(text, "系统日历")
         }
     }
 
@@ -533,6 +649,23 @@ fun ProactiveHubScreen(
         delay(2800L)
         if (highlightedMessageId == id) highlightedMessageId = null
     }
+    // Bubbles the owner is actually looking at count as read after a short dwell, so the
+    // unread badges really go away without having to reply or dismiss every reminder.
+    val visibleUnreadIds by remember(streamItems) {
+        derivedStateOf {
+            listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                (streamItems.getOrNull(info.index) as? ProactiveStreamItem.Bubble)
+                    ?.message
+                    ?.takeIf { it.role == "assistant" && !it.read && it.proposalId.isNotBlank() }
+                    ?.id
+            }
+        }
+    }
+    LaunchedEffect(visibleUnreadIds, activeCategory, showSearch) {
+        if (visibleUnreadIds.isEmpty() || showSearch) return@LaunchedEffect
+        delay(900L)
+        store.markMessagesRead(visibleUnreadIds)
+    }
     val showPermissionGuide = !guideDismissed && (!permissions.listenerReady || !permissions.postNotifyReady)
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -600,6 +733,23 @@ fun ProactiveHubScreen(
                     },
                 )
             }
+            val unreadTotal = unread[ProactiveCategory.ALL] ?: 0
+            if (unreadTotal > 0) {
+                Surface(
+                    onClick = { store.markAllRead() },
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.surfaceCard,
+                    border = BorderStroke(1.dp, colors.outlineSubtle),
+                ) {
+                    Text(
+                        text = "全部已读",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.mintPulse,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
         }
 
         if (showSearch) {
@@ -637,6 +787,21 @@ fun ProactiveHubScreen(
             )
         }
 
+        // Pinned today/tomorrow deadlines: tick one off or write them all into the calendar.
+        if (agendaItems.isNotEmpty() &&
+            activeCategory != ProactiveCategory.ARCHIVED &&
+            searchHit == null
+        ) {
+            TodayAgendaCard(
+                items = agendaItems,
+                now = now,
+                expanded = agendaExpanded,
+                onToggleExpanded = { agendaExpanded = !agendaExpanded },
+                onToggleDone = { item, done -> markAgendaDone(item, done) },
+                onWriteAll = writeAgendaToCalendar,
+            )
+        }
+
         // Chat stream (oldest -> newest), with a "back to bottom" pill when reading older history
         Box(
             modifier = Modifier
@@ -667,7 +832,11 @@ fun ProactiveHubScreen(
                     is ProactiveStreamItem.Bubble -> {
                         val message = item.message
                         if (message.role == "user") {
-                            UserProactiveBubble(message, now)
+                            UserProactiveBubble(
+                                message = message,
+                                now = now,
+                                onDelete = { deleteMessage(message) },
+                            )
                         } else {
                             val linked = proposalsById[message.proposalId]
                             val showChips = linked != null &&
@@ -681,6 +850,17 @@ fun ProactiveHubScreen(
                                 quickChipsFor(linked, hasDeadline)
                             } else emptyList()
                             val retryPrompt = message.retryPrompt.takeIf { it.isNotBlank() }
+                            val previousUserPrompt = remember(message.id, snapshot.chatMessages) {
+                                val index = snapshot.chatMessages.indexOfFirst { it.id == message.id }
+                                if (index > 0) {
+                                    snapshot.chatMessages.subList(0, index)
+                                        .lastOrNull { it.role == "user" }
+                                        ?.text?.trim()?.takeIf { it.isNotEmpty() }
+                                } else null
+                            }
+                            val regeneratePrompt = retryPrompt ?: previousUserPrompt
+                            val hasSource = message.sourceApp.ifBlank { linked?.sourceApp.orEmpty() }.isNotBlank() ||
+                                message.conversationKey.ifBlank { linked?.conversationKey.orEmpty() }.isNotBlank()
                             VelaProactiveBubble(
                                 message = message,
                                 linked = linked,
@@ -704,6 +884,20 @@ fun ProactiveHubScreen(
                                 },
                                 onRetry = retryPrompt?.let { prompt ->
                                     { startChatReply(prompt, message.id) }
+                                },
+                                onRegenerate = regeneratePrompt?.let { prompt ->
+                                    { startChatReply(prompt, message.id) }
+                                },
+                                onDelete = { deleteMessage(message) },
+                                onMute = if (hasSource) {
+                                    { muteSource(message, linked) }
+                                } else null,
+                                onToggleRead = { store.setMessageRead(message.id, !message.read) },
+                                isRead = message.read,
+                                onTap = {
+                                    if (!message.read && message.proposalId.isNotBlank()) {
+                                        store.setMessageRead(message.id, true)
+                                    }
                                 },
                             )
                         }
@@ -880,6 +1074,7 @@ fun ProactiveHubScreen(
             onTestNotification = onTestNotification,
             onDismiss = { showRules = false },
             quietHours = quietHours,
+            feedback = feedback,
         )
     }
     if (showHistory && history != null) {
@@ -1037,6 +1232,156 @@ private fun CategoryPill(label: String, selected: Boolean, badge: Int, onClick: 
                         maxLines = 1,
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Pinned「今日要事」bar: today/tomorrow deadlines with tick-off + one-tap calendar write. */
+@Composable
+private fun TodayAgendaCard(
+    items: List<AgendaItem>,
+    now: Long,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onToggleDone: (AgendaItem, Boolean) -> Unit,
+    onWriteAll: () -> Unit,
+) {
+    val colors = VelaThemeTokens.colors
+    val pendingCount = items.count { !it.done }
+    val shown = if (expanded) items.take(3) else items.take(1)
+    val remaining = items.size - shown.size
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceCard,
+        border = BorderStroke(1.dp, colors.outlineSubtle),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "今日要事",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = if (pendingCount > 0) "$pendingCount 件待办" else "都完成了",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                )
+                Spacer(Modifier.weight(1f))
+                if (pendingCount > 0) {
+                    Surface(
+                        onClick = onWriteAll,
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.mintPulse,
+                    ) {
+                        Text(
+                            text = "全部写进日历",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onMintPulse,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onToggleExpanded,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = if (expanded) "收起" else "展开",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                    )
+                }
+            }
+            shown.forEach { item ->
+                val urgent = !item.done && item.deadlineAt - now in 0..12L * 60L * 60L * 1000L
+                Surface(
+                    onClick = { onToggleDone(item, !item.done) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.bgCanvas,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(if (item.done) colors.mintPulse else colors.surfaceElevated),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (item.done) {
+                                Text(
+                                    text = "✓",
+                                    color = colors.onMintPulse,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (item.done) colors.textSecondary else colors.textPrimary,
+                                textDecoration = if (item.done) TextDecoration.LineThrough else null,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = item.deadlineLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = when {
+                                        item.done -> colors.textSecondary
+                                        urgent -> colors.danger
+                                        else -> colors.warning
+                                    },
+                                )
+                                if (item.sourceLabel.isNotBlank()) {
+                                    Text(
+                                        text = item.sourceLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (remaining > 0) {
+                Text(
+                    text = if (expanded) "还有 $remaining 件，到聊天流里看" else "还有 $remaining 件，点「展开」查看",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                )
             }
         }
     }
@@ -1216,25 +1561,59 @@ private fun QuickPromptChip(text: String, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun UserProactiveBubble(message: ProactiveChatMessage, now: Long) {
+private fun UserProactiveBubble(
+    message: ProactiveChatMessage,
+    now: Long,
+    onDelete: (() -> Unit)? = null,
+) {
     val colors = VelaThemeTokens.colors
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var menuOpen by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp, 4.dp, 18.dp, 18.dp),
-            color = colors.userBubble,
-            modifier = Modifier.widthIn(max = 300.dp),
-        ) {
-            Text(
-                text = message.text,
-                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
-                color = colors.onUserBubble,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            )
+        Box {
+            Surface(
+                shape = RoundedCornerShape(18.dp, 4.dp, 18.dp, 18.dp),
+                color = colors.userBubble,
+                modifier = Modifier
+                    .widthIn(max = 300.dp)
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = { menuOpen = true },
+                    ),
+            ) {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
+                    color = colors.onUserBubble,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("复制") },
+                    onClick = {
+                        menuOpen = false
+                        clipboard.setText(AnnotatedString(message.text))
+                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                    },
+                )
+                if (onDelete != null) {
+                    DropdownMenuItem(
+                        text = { Text("删除这条", color = colors.danger) },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        },
+                    )
+                }
+            }
         }
         Text(
             text = relativeTime(message.timestamp, now),
@@ -1244,6 +1623,7 @@ private fun UserProactiveBubble(message: ProactiveChatMessage, now: Long) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VelaProactiveBubble(
     message: ProactiveChatMessage,
@@ -1256,9 +1636,18 @@ private fun VelaProactiveBubble(
     onDismiss: () -> Unit,
     onOpenChat: (() -> Unit)?,
     onRetry: (() -> Unit)? = null,
+    onRegenerate: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    onMute: (() -> Unit)? = null,
+    onToggleRead: (() -> Unit)? = null,
+    isRead: Boolean = false,
+    onTap: () -> Unit = {},
     highlighted: Boolean = false,
 ) {
     val colors = VelaThemeTokens.colors
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var menuOpen by remember { mutableStateOf(false) }
     val zonedNow = remember(now) {
         java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(now), java.time.ZoneId.systemDefault())
     }
@@ -1320,52 +1709,110 @@ private fun VelaProactiveBubble(
                         .background(colors.danger),
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(4.dp, 18.dp, 18.dp, 18.dp),
-                color = if (highlighted) colors.mintContainer else colors.surfaceCard,
-                border = if (highlighted) {
-                    BorderStroke(1.5.dp, colors.brandPrimary)
-                } else {
-                    BorderStroke(1.dp, colors.outlineSubtle)
-                },
-                modifier = Modifier.widthIn(max = 332.dp),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(4.dp, 18.dp, 18.dp, 18.dp),
+                    color = if (highlighted) colors.mintContainer else colors.surfaceCard,
+                    border = if (highlighted) {
+                        BorderStroke(1.5.dp, colors.brandPrimary)
+                    } else {
+                        BorderStroke(1.dp, colors.outlineSubtle)
+                    },
+                    modifier = Modifier
+                        .widthIn(max = 332.dp)
+                        .combinedClickable(
+                            onClick = onTap,
+                            onLongClick = { menuOpen = true },
+                        ),
                 ) {
-                    // L2 bold headline (max 2 lines)
-                    val headline = linked?.title?.trim().orEmpty()
-                    if (headline.isNotBlank()) {
-                        Text(
-                            text = headline,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    // L3 highlight capsules
-                    if (deadline != null || attachment.isNotBlank()) {
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (deadline != null) DeadlineCapsule(deadline)
-                            if (attachment.isNotBlank()) AttachmentCapsule(attachment)
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        // L2 bold headline (max 2 lines)
+                        val headline = linked?.title?.trim().orEmpty()
+                        if (headline.isNotBlank()) {
+                            Text(
+                                text = headline,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        // L3 highlight capsules
+                        if (deadline != null || attachment.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (deadline != null) DeadlineCapsule(deadline)
+                                if (attachment.isNotBlank()) AttachmentCapsule(attachment)
+                            }
+                        }
+                        // L4 rich text body
+                        ProactiveRichText(message.text)
+
+                        // Anti-flood merged updates fold bar
+                        if (message.mergedUpdates.isNotEmpty()) {
+                            MergedUpdatesPanel(
+                                message = message,
+                                expanded = expandedMerge,
+                                onToggle = onToggleMerge,
+                            )
                         }
                     }
-                    // L4 rich text body
-                    ProactiveRichText(message.text)
-
-                    // Anti-flood merged updates fold bar
-                    if (message.mergedUpdates.isNotEmpty()) {
-                        MergedUpdatesPanel(
-                            message = message,
-                            expanded = expandedMerge,
-                            onToggle = onToggleMerge,
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("复制文字") },
+                        onClick = {
+                            menuOpen = false
+                            val copyText = buildString {
+                                val headline = linked?.title?.trim().orEmpty()
+                                if (headline.isNotBlank()) append(headline).append('\n')
+                                append(message.text)
+                            }
+                            clipboard.setText(AnnotatedString(copyText))
+                            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                    if (onRegenerate != null) {
+                        DropdownMenuItem(
+                            text = { Text("重新生成") },
+                            onClick = {
+                                menuOpen = false
+                                onRegenerate()
+                            },
+                        )
+                    }
+                    if (onToggleRead != null) {
+                        DropdownMenuItem(
+                            text = { Text(if (isRead) "标为未读" else "标为已读") },
+                            onClick = {
+                                menuOpen = false
+                                onToggleRead()
+                            },
+                        )
+                    }
+                    if (onMute != null) {
+                        DropdownMenuItem(
+                            text = { Text("以后少提醒这类") },
+                            onClick = {
+                                menuOpen = false
+                                onMute()
+                            },
+                        )
+                    }
+                    if (onDelete != null) {
+                        DropdownMenuItem(
+                            text = { Text("删除这条", color = colors.danger) },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            },
                         )
                     }
                 }
@@ -2130,10 +2577,16 @@ private fun ProactiveRulesSheet(
     onTestNotification: (() -> String)? = null,
     onDismiss: () -> Unit,
     quietHours: String = "",
+    feedback: ProactiveFeedbackLedger? = null,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
+    val feedbackEvents by (feedback?.events ?: remember { MutableStateFlow(emptyList<FeedbackEvent>()) })
+        .collectAsStateWithLifecycle()
+    val mutes = remember(feedbackEvents) {
+        feedbackEvents.filter { it.muted }.distinctBy { it.sourceApp to it.conversationKey }
+    }
     var adding by remember { mutableStateOf(false) }
     var newTitle by remember { mutableStateOf("") }
     var newDetail by remember { mutableStateOf("") }
@@ -2245,6 +2698,59 @@ private fun ProactiveRulesSheet(
                         }
                     },
                 )
+            }
+            if (feedback != null) {
+                Text(
+                    text = "提醒偏好",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = "长按主动消息选「以后少提醒这类」后会列在这里：对应的会话或应用不再出现在推荐里，也不再弹系统通知。随时可以恢复。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+                VelaCard(containerColor = colors.bgCanvas) {
+                    if (mutes.isEmpty()) {
+                        Text(
+                            text = "还没有设置过「少提醒」；长按主动消息气泡就能选。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    mutes.forEachIndexed { index, event ->
+                        if (index > 0) HorizontalDivider(color = colors.outlineSubtle)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = event.label.ifBlank {
+                                        event.conversationKey.ifBlank { event.sourceApp }
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (event.conversationKey.isBlank()) {
+                                        "整个应用 · 少提醒" + event.sourceApp.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+                                    } else {
+                                        "这个会话 · 少提醒"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                            TextButton(onClick = { feedback.restoreMute(event.sourceApp, event.conversationKey) }) {
+                                Text("恢复", color = colors.mintPulse)
+                            }
+                        }
+                    }
+                }
             }
             if (adding) {
                 VelaCard(containerColor = colors.bgCanvas) {

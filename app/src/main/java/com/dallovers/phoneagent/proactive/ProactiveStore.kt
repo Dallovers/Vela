@@ -151,6 +151,8 @@ data class ProactiveChatMessage(
     val fallbackReason: String = "",
     /** Original owner prompt to re-run when tapping「重试」on a degraded reply bubble. */
     val retryPrompt: String = "",
+    /** True once the owner has seen this bubble (drops its unread badge). */
+    val read: Boolean = false,
 )
 
 /** One app the owner allows Vela to observe (notification history + keyword triggers). */
@@ -293,6 +295,77 @@ class ProactiveStore(private val storageFile: File) {
     @Synchronized
     fun clearChatMessages() {
         update { current -> current.copy(chatMessages = emptyList()) }
+    }
+
+    /** Marks the given bubbles as read (no-op when they are already read or unknown). */
+    @Synchronized
+    fun markMessagesRead(messageIds: Collection<String>) {
+        if (messageIds.isEmpty()) return
+        val ids = messageIds.toSet()
+        update { current ->
+            if (current.chatMessages.none { it.id in ids && !it.read }) return@update current
+            current.copy(
+                chatMessages = current.chatMessages.map { msg ->
+                    if (msg.id in ids && !msg.read) msg.copy(read = true) else msg
+                },
+            )
+        }
+    }
+
+    /** Marks every assistant bubble as read (the "全部已读" action). */
+    @Synchronized
+    fun markAllRead() {
+        update { current ->
+            if (current.chatMessages.none { it.role == "assistant" && !it.read }) return@update current
+            current.copy(
+                chatMessages = current.chatMessages.map { msg ->
+                    if (msg.role == "assistant" && !msg.read) msg.copy(read = true) else msg
+                },
+            )
+        }
+    }
+
+    /** Toggles the read flag of one bubble (long-press menu「标为已读 / 标为未读」). */
+    @Synchronized
+    fun setMessageRead(messageId: String, read: Boolean) {
+        update { current ->
+            if (current.chatMessages.none { it.id == messageId && it.read != read }) return@update current
+            current.copy(
+                chatMessages = current.chatMessages.map { msg ->
+                    if (msg.id == messageId) msg.copy(read = read) else msg
+                },
+            )
+        }
+    }
+
+    /**
+     * Deletes one bubble. Pending proposals referenced only by this bubble (including the
+     * folded updates of a merged bubble) are dropped too, so the reminder never resurfaces
+     * in focus cards or「今日要事」.
+     */
+    @Synchronized
+    fun deleteChatMessage(messageId: String): Boolean {
+        var removed = false
+        update { current ->
+            val target = current.chatMessages.firstOrNull { it.id == messageId } ?: return@update current
+            removed = true
+            val keptChats = current.chatMessages.filterNot { it.id == messageId }
+            val linkedIds = (listOf(target.proposalId) + target.mergedUpdates.map { it.proposalId })
+                .filter { it.isNotBlank() }
+                .toSet()
+            val stillReferenced = keptChats
+                .flatMap { msg -> listOf(msg.proposalId) + msg.mergedUpdates.map { it.proposalId } }
+                .filter { it.isNotBlank() }
+                .toSet()
+            val droppable = linkedIds - stillReferenced
+            current.copy(
+                chatMessages = keptChats,
+                proposals = current.proposals.filterNot {
+                    it.status == ProposalStatus.PENDING && it.id in droppable
+                },
+            )
+        }
+        return removed
     }
 
     @Synchronized
@@ -766,6 +839,7 @@ class ProactiveStore(private val storageFile: File) {
                             put("themeKey", msg.themeKey)
                             if (msg.fallbackReason.isNotBlank()) put("fallbackReason", msg.fallbackReason)
                             if (msg.retryPrompt.isNotBlank()) put("retryPrompt", msg.retryPrompt)
+                            if (msg.read) put("read", true)
                             put("mergedUpdates", JSONArray().apply {
                                 msg.mergedUpdates.forEach { update ->
                                     put(JSONObject().apply {
@@ -1007,6 +1081,7 @@ class ProactiveStore(private val storageFile: File) {
                 themeKey = obj.optString("themeKey"),
                 fallbackReason = obj.optString("fallbackReason").take(160),
                 retryPrompt = obj.optString("retryPrompt").take(800),
+                read = obj.optBoolean("read", false),
             )
         }
         return messages.takeLast(MAX_CHAT_MESSAGES)

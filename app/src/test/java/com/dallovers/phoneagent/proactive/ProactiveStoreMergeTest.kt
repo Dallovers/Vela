@@ -1,6 +1,7 @@
 package com.dallovers.phoneagent.proactive
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -254,6 +255,48 @@ class ProactiveStoreMergeTest {
         val removed = store.clearArchivedMessages("23:00 - 07:30")
         assertEquals(1, removed)
         assertEquals(listOf("白天提醒"), store.state.value.chatMessages.map { it.text })
+    }
+
+    @Test
+    fun readStatePersistsAndAllReadTogglesEveryBubble() {
+        val file = File(temp.root, "read.json")
+        val store = ProactiveStore(file)
+        store.addProposal(qqSignIn("p1", 1, conversationKey = "qq:group:1001"))
+        store.addProposal(qqSignIn("p2", 2, title = "高等数学作业", conversationKey = "qq:group:1002"))
+        val first = store.state.value.chatMessages.first { it.proposalId == "p1" }
+        assertFalse(first.read)
+
+        store.setMessageRead(first.id, true)
+        val reloaded = ProactiveStore(file).state.value
+        assertTrue(reloaded.chatMessages.first { it.proposalId == "p1" }.read)
+        assertFalse(reloaded.chatMessages.first { it.proposalId == "p2" }.read)
+
+        store.setMessageRead(first.id, false)
+        assertFalse(ProactiveStore(file).state.value.chatMessages.first { it.proposalId == "p1" }.read)
+        store.markMessagesRead(listOf(first.id))
+        assertTrue(ProactiveStore(file).state.value.chatMessages.first { it.proposalId == "p1" }.read)
+
+        store.markAllRead()
+        assertTrue(
+            ProactiveStore(file).state.value.chatMessages
+                .filter { it.role == "assistant" }
+                .all { it.read },
+        )
+    }
+
+    @Test
+    fun deletingMergedBubbleDropsAllItsPendingProposals() {
+        val file = File(temp.root, "delete.json")
+        val store = ProactiveStore(file)
+        (1..2).forEach { index -> store.addProposal(qqSignIn("merge-$index", index)) }
+        val bubble = store.state.value.chatMessages.single()
+        assertEquals(2, bubble.mergedUpdates.size)
+
+        assertTrue(store.deleteChatMessage(bubble.id))
+        val after = ProactiveStore(file).state.value
+        assertTrue(after.chatMessages.isEmpty())
+        assertTrue(after.proposals.isEmpty())
+        assertFalse(store.deleteChatMessage(bubble.id))
     }
 
     @Test
