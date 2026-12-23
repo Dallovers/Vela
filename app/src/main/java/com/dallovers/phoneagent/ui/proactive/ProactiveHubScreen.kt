@@ -152,6 +152,9 @@ fun ProactiveHubScreen(
     var executionStopping by remember { mutableStateOf(false) }
     var guideDismissed by rememberSaveable { mutableStateOf(false) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+    var initialScrollDone by remember { mutableStateOf(false) }
+    var lastScrollRows by remember { mutableIntStateOf(0) }
+    var lastCategory by remember { mutableStateOf(ProactiveCategory.ALL) }
 
     val quietNow = remember(now, quietHours) {
         ProactiveCategoryClassifier.inQuietHours(now, quietHours)
@@ -465,9 +468,24 @@ fun ProactiveHubScreen(
             total == 0 || (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= total - 2
         }
     }
-    LaunchedEffect(totalRows, focusProposalId) {
-        if (focusProposalId == null && totalRows > 0 && nearBottom) {
-            runCatching { listState.animateScrollToItem(totalRows - 1) }
+    // Opening the page / switching category lands on the latest message; afterwards only
+    // auto-follow when the owner is already near the newest row, so scrolling up through
+    // history is never yanked away by a new message or tool progress update.
+    LaunchedEffect(totalRows, focusProposalId, activeCategory) {
+        if (totalRows <= 0) return@LaunchedEffect
+        if (focusProposalId != null) return@LaunchedEffect
+        val categoryChanged = activeCategory != lastCategory
+        lastCategory = activeCategory
+        when {
+            !initialScrollDone || categoryChanged -> {
+                runCatching { listState.scrollToItem(totalRows - 1) }
+                initialScrollDone = true
+                lastScrollRows = totalRows
+            }
+            totalRows != lastScrollRows -> {
+                lastScrollRows = totalRows
+                if (nearBottom) runCatching { listState.animateScrollToItem(totalRows - 1) }
+            }
         }
     }
     // Tapped system notification: jump to the matching bubble (switching tab when it is
@@ -504,6 +522,9 @@ fun ProactiveHubScreen(
             return@LaunchedEffect
         }
         highlightedMessageId = target.id
+        initialScrollDone = true
+        lastScrollRows = totalRows
+        lastCategory = activeCategory
         runCatching { listState.animateScrollToItem(index) }
         onFocusConsumed()
     }
