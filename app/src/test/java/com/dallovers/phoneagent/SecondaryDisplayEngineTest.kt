@@ -263,7 +263,7 @@ class SecondaryDisplayEngineTest {
         assertTrue(maxH <= SecondaryResizeCalculator.MAX_HEIGHT_DP)
 
         val (grownW, grownH) = SecondaryResizeCalculator.applyCornerDrag(
-            startWidthDp = 176,
+            startWidthDp = 216,
             deltaXPx = 140f,
             deltaYPx = 200f,
             density = 3.5f,
@@ -271,11 +271,11 @@ class SecondaryDisplayEngineTest {
             displayHeight = 1280,
             fromLeftCorner = false,
         )
-        assertTrue("Dragging bottom-right outward should grow width ($grownW > 176)", grownW > 176)
-        assertTrue("Height should scale proportionally ($grownH > 312)", grownH > 312)
+        assertTrue("Dragging bottom-right outward should grow width ($grownW > 216)", grownW > 216)
+        assertTrue("Height should scale proportionally ($grownH > 319)", grownH > 319)
 
         val (leftGrownW, _) = SecondaryResizeCalculator.applyCornerDrag(
-            startWidthDp = 176,
+            startWidthDp = 216,
             deltaXPx = -160f,
             deltaYPx = 120f,
             density = 3.5f,
@@ -283,29 +283,29 @@ class SecondaryDisplayEngineTest {
             displayHeight = 1280,
             fromLeftCorner = true,
         )
-        assertTrue("Dragging bottom-left leftward should grow width ($leftGrownW > 176)", leftGrownW > 176)
+        assertTrue("Dragging bottom-left leftward should grow width ($leftGrownW > 216)", leftGrownW > 216)
 
         // Independent (non-proportional) free resizing: dragging horizontally changes width only; vertically changes height only.
         val (wideW, sameH) = SecondaryResizeCalculator.applyFreeCornerDrag(
-            startWidthDp = 180,
+            startWidthDp = 200,
             startHeightDp = 280,
             deltaXPx = -210f,
             deltaYPx = 0f,
             density = 3.5f,
             fromLeftCorner = true,
         )
-        assertEquals(240, wideW)
+        assertEquals(260, wideW)
         assertEquals(280, sameH)
 
         val (sameW, shortH) = SecondaryResizeCalculator.applyFreeCornerDrag(
-            startWidthDp = 240,
+            startWidthDp = 260,
             startHeightDp = 280,
             deltaXPx = 0f,
             deltaYPx = -210f,
             density = 3.5f,
             fromLeftCorner = true,
         )
-        assertEquals(240, sameW)
+        assertEquals(260, sameW)
         assertEquals(220, shortH)
 
         val directPoint = SecondaryTouchMapper.mapPoint(100f, 50f, 200, 100, 720, 1280, fillViewport = true)!!

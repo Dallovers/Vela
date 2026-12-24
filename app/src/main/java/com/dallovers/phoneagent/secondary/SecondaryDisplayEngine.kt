@@ -505,8 +505,8 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     companion object {
         private const val KEY_PROFILE_ID = "profile_id"
         private const val KEY_AUTO_DESTROY_IDLE = "auto_destroy_idle"
-        private const val KEY_OVERLAY_WIDTH_DP = "overlay_width_dp"
-        private const val KEY_OVERLAY_HEIGHT_DP = "overlay_height_dp"
+        private const val KEY_OVERLAY_WIDTH_DP = "overlay_width_dp_v2"
+        private const val KEY_OVERLAY_HEIGHT_DP = "overlay_height_dp_v2"
         private const val IDLE_AUTO_DESTROY_MS = 90_000L
     }
 }

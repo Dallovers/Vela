@@ -581,7 +581,7 @@ fun SecondaryPeekBottomSheet(
                         color = if (displayStatus.available) colors.mintPulse.copy(alpha = 0.7f) else colors.outlineSubtle,
                     ),
                     color = colors.surfaceElevated,
-                    modifier = Modifier.width(156.dp).height(256.dp),
+                    modifier = Modifier.width(196.dp).height(272.dp),
                 ) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         val bitmap = snap.previewBitmap?.takeIf { !it.isRecycled }
