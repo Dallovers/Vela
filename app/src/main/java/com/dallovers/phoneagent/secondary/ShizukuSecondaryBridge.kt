@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
+import rikka.shizuku.ShizukuProvider
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.InputStreamReader
@@ -194,6 +195,21 @@ class ShizukuSecondaryBridge(
     private fun isShizukuBinderAlive(): Boolean =
         runCatching { Shizuku.pingBinder() }.getOrDefault(false)
 
+    /** Requests a fresh Shizuku binder when shizuku_server restarted while Vela stayed alive. */
+    private suspend fun ensureShizukuBinderPolled() {
+        if (isShizukuBinderAlive()) return
+        val requested = runCatching {
+            ShizukuProvider.requestBinderForNonProviderProcess(appContext)
+            true
+        }.getOrDefault(false)
+        if (requested) {
+            repeat(5) {
+                if (isShizukuBinderAlive()) return
+                delay(80)
+            }
+        }
+    }
+
     private fun isShizukuGranted(): Boolean =
         isShizukuBinderAlive() && runCatching {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
@@ -313,6 +329,7 @@ class ShizukuSecondaryBridge(
 
     /** Probes silent Shizuku fast-path first, then local loopback daemon (`127.0.0.1:38941`). */
     suspend fun probeDaemon(): Boolean = withContext(Dispatchers.IO) {
+        ensureShizukuBinderPolled()
         if (isShizukuGranted()) {
             val svc = awaitShizukuService()
             if (svc != null) {
@@ -364,6 +381,7 @@ class ShizukuSecondaryBridge(
         explicitHost: String? = null,
         explicitPort: Int? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        ensureShizukuBinderPolled()
         if (isShizukuGranted()) {
             val svc = awaitShizukuService()
             if (svc != null) {
