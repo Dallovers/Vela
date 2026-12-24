@@ -62,6 +62,21 @@ class PassiveMemoryObserverTest {
     }
 
     @Test
+    fun selfOcrNoiseCannotSilentlyPolluteLongTermProfile() {
+        val junk = (1..4).map {
+            ProactiveSignal(
+                source = SignalSource.SCREENSHOT,
+                sourceApp = "system:screenshot",
+                title = "主动(田意中",
+                content = "《数据结构》留意中-第3章 12月12日 23:59 截止",
+                dedupKey = "junk-$it",
+            )
+        }
+        val result = PassiveMemoryObserver().observe(emptyList(), junk, emptyList(), profile)
+        assertFalse("自身截屏噪声不应写入长期课程画像", result.any { it.proposedValue == "数据结构" })
+    }
+
+    @Test
     fun noTracesYieldNoCandidates() {
         val result = PassiveMemoryObserver().observe(emptyList(), emptyList(), emptyList(), profile)
         assertTrue(result.isEmpty())

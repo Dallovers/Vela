@@ -16,6 +16,7 @@ data class PassiveMemoryCandidate(
     val autoApplySafe: Boolean,
     val actionText: String = "",
     val appRulePolicy: AppRulePolicy = AppRulePolicy.ASK_BEFORE_ACTION,
+    val source: String = MemorySource.NOTIFICATION,
 )
 
 /**
@@ -51,8 +52,10 @@ class PassiveMemoryObserver {
         }
 
         // 2. Course/topic inference from frequent notifications (same app + repeated subject).
+        // Vela's own OCR screenshots must never silently pollute the long-term profile.
         val topics = mutableMapOf<String, Int>()
         for (signal in recentSignals) {
+            if (!SignalQualityGuard.isUsable(signal)) continue
             extractCourseSubject(signal.title)?.let { topics[it] = (topics[it] ?: 0) + 1 }
             extractCourseSubject(signal.content)?.let { topics[it] = (topics[it] ?: 0) + 1 }
         }
@@ -87,6 +90,37 @@ class PassiveMemoryObserver {
         return out.distinctBy { "${it.field.name}|${it.proposedValue}" }
     }
 
+    /**
+     * Short-term "what the owner is busy with" facts noticed from real notifications,
+     * tagged with a natural-Chinese source so the owner can see where they came from.
+     * Low quality / self-UI / stale signals are dropped before extraction.
+     */
+    fun observeShortTermMemories(
+        recentSignals: List<ProactiveSignal>,
+        nowMillis: Long = System.currentTimeMillis(),
+        ttlDays: Int = 5,
+        existingContents: Set<String> = emptySet(),
+    ): List<ShortTermMemoryItem> = buildList {
+        val seen = existingContents.toMutableSet()
+        for (signal in recentSignals) {
+            if (!SignalQualityGuard.isUsable(signal, nowMillis)) continue
+            val text = listOf(signal.title, signal.content).filter { it.isNotBlank() }.joinToString(" ")
+            if (DEADLINE_HINTS.none { text.contains(it, ignoreCase = true) }) continue
+            val topic = extractCourseSubject(text) ?: "近况"
+            val content = signal.title.trim().take(80).ifBlank { text.take(80) }
+            val key = content.lowercase()
+            if (!seen.add(key)) continue
+            add(ShortTermMemoryItem(
+                content = content,
+                topic = topic,
+                createdAt = nowMillis,
+                expiresAt = nowMillis + ttlDays.coerceIn(1, 30) * DAY_MS,
+                source = MemorySource.NOTIFICATION,
+            ))
+            if (size >= 4) break
+        }
+    }
+
     /** Extract a likely course subject like "高等数学" / "机器学习" from a file name or text. */
     private fun extractCourseSubject(text: String): String? {
         for (subject in KNOWN_COURSES) {
@@ -99,6 +133,8 @@ class PassiveMemoryObserver {
 
     private companion object {
         const val FREQUENT_THRESHOLD = 3
+        const val DAY_MS = 24L * 60L * 60L * 1000L
+        val DEADLINE_HINTS = listOf("截止", "提交", "考试", "测验", "比赛", "ddl", "前交", "报名", "作业")
         val KNOWN_COURSES = listOf(
             "高等数学", "线性代数", "概率论", "数据结构", "操作系统", "计算机网络",
             "机器学习", "深度学习", "编译原理", "大学英语", "有机化学", "大学物理",

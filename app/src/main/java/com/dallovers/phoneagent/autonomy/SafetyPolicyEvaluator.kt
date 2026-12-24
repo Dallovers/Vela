@@ -82,7 +82,7 @@ object SafetyPolicyEvaluator {
         if (action.kind in ActionKind.HIGH_RISK) {
             return SafetyVerdict(
                 Verdict.REQUIRE_CONFIRM,
-                "高危动作红线（${action.kind.wireName}）：任何模式下都必须主人确认",
+                "${humanAction(action.kind)}涉及关键操作，任何模式下都必须先由你确认",
                 RULE_HIGH_RISK,
             )
         }
@@ -164,7 +164,7 @@ object SafetyPolicyEvaluator {
         if (SENSITIVE_PATH_TOKENS.any { lower.contains(it) }) {
             return SafetyVerdict(
                 Verdict.REQUIRE_CONFIRM,
-                "敏感隐私文件（${SENSITIVE_PATH_TOKENS.first { lower.contains(it) }}）：即使读取也要主人确认，防止隐私内容被发给在线模型",
+                "涉及密码、证件或密钥等敏感隐私文件，即使只是读取也要先由你确认，防止隐私内容被发给在线模型",
                 RULE_PRIVACY_FILE,
             )
         }
@@ -172,7 +172,7 @@ object SafetyPolicyEvaluator {
         if (inPhone && (operation == FileOperation.MODIFY || operation == FileOperation.CREATE)) {
             return SafetyVerdict(
                 Verdict.REQUIRE_CONFIRM,
-                "手机共享存储（phone/）下的写入必须先经主人确认",
+                "手机共享存储下的写入必须先经主人确认",
                 RULE_PHONE_WRITE,
             )
         }
@@ -232,9 +232,20 @@ object SafetyPolicyEvaluator {
             kind = kind,
             targetApp = currentApp,
             targetPackage = packageHint,
-            summary = "工具 $toolName → ${kind.wireName}",
+            summary = humanAction(kind),
             onSecondary = text.contains("secondary", ignoreCase = true),
         )
+    }
+
+    /** Owner-facing wording only: never leak enum names, wire names or internal keys. */
+    fun humanAction(kind: ActionKind): String = when (kind) {
+        ActionKind.SEND_MESSAGE -> "对外发送消息"
+        ActionKind.PAYMENT -> "付款或转账"
+        ActionKind.DELETE_DATA -> "删除内容"
+        ActionKind.SUBMIT_FORM -> "提交表单或作业"
+        ActionKind.OPEN_APP -> "打开应用"
+        ActionKind.READ_CONTENT -> "读取内容"
+        ActionKind.OTHER -> "执行这一步操作"
     }
 
     private fun highRiskKind(tool: String, text: String): ActionKind = when {

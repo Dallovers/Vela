@@ -188,6 +188,10 @@ object ProactiveRuntime {
                         ),
                     )
                 }
+                app.passiveMemoryObserver.observeShortTermMemories(
+                    recentSignals = snapshot.signals.take(20),
+                    nowMillis = now,
+                ).forEach { item -> app.shortTermMemoryStore.add(item) }
 
                 // 2. Cross-source reasoning: surface schedule conflicts & hidden todos without noise.
                 if (snapshot.signals.isEmpty() && upcomingEvents.isEmpty()) return@launch

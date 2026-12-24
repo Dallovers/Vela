@@ -3,6 +3,21 @@ package com.dallovers.phoneagent.autonomy
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
+
+/** Natural-Chinese source labels shown in the owner's memory panel. */
+object MemorySource {
+    const val CHAT = "从聊天记下"
+    const val NOTIFICATION = "从通知留意"
+    const val MANUAL = "手动添加"
+
+    fun display(raw: String?): String = when (raw?.trim()?.lowercase(Locale.getDefault())) {
+        null, "", CHAT, "chat", "llm" -> CHAT
+        NOTIFICATION, "notification", "signal" -> NOTIFICATION
+        MANUAL, "manual" -> MANUAL
+        else -> raw.trim().take(16)
+    }
+}
 
 /** A time-bounded fact about what the owner is busy with right now. Expires automatically. */
 data class ShortTermMemoryItem(
@@ -10,6 +25,7 @@ data class ShortTermMemoryItem(
     val topic: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val expiresAt: Long = 0L,
+    val source: String = "",
 ) {
     fun isExpired(nowMillis: Long): Boolean = expiresAt > 0L && nowMillis >= expiresAt
 }
@@ -40,6 +56,15 @@ class ShortTermMemoryStore(private val storageFile: File) {
     @Synchronized
     fun remove(content: String) {
         items.removeAll { it.content == content }
+        persist()
+    }
+
+    /** Replaces an existing item (e.g. edited wording or extended retention) in place. */
+    @Synchronized
+    fun update(originalContent: String, updated: ShortTermMemoryItem) {
+        val index = items.indexOfFirst { it.content == originalContent }
+        if (index < 0 || updated.content.isBlank()) return
+        items[index] = updated.copy(source = updated.source.ifBlank { items[index].source })
         persist()
     }
 
@@ -80,6 +105,7 @@ class ShortTermMemoryStore(private val storageFile: File) {
                         topic = o.optString("topic"),
                         createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                         expiresAt = o.optLong("expiresAt", 0L),
+                        source = o.optString("source"),
                     ))
                 }
             }.toMutableList()
@@ -98,6 +124,7 @@ class ShortTermMemoryStore(private val storageFile: File) {
                             put("topic", item.topic)
                             put("createdAt", item.createdAt)
                             put("expiresAt", item.expiresAt)
+                            put("source", item.source)
                         })
                     }
                 })

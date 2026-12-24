@@ -81,6 +81,7 @@ class LlmMemoryLearner(
                     topic = topic,
                     createdAt = nowMillis,
                     expiresAt = nowMillis + DEFAULT_TTL,
+                    source = MemorySource.CHAT,
                 )
             }
         }
@@ -144,6 +145,7 @@ class LlmMemoryLearner(
                     topic = o.optString("topic"),
                     createdAt = nowMillis,
                     expiresAt = nowMillis + ttlDays * DAY_MS,
+                    source = MemorySource.CHAT,
                 ))
             }
         }

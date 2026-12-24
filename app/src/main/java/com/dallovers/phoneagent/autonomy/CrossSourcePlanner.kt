@@ -1,11 +1,13 @@
 package com.dallovers.phoneagent.autonomy
 
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
+import com.dallovers.phoneagent.proactive.AutonomyLevel
 import com.dallovers.phoneagent.proactive.ProactiveProposal
 import com.dallovers.phoneagent.proactive.ProactiveSignal
 import com.dallovers.phoneagent.proactive.ProposalStatus
 import com.dallovers.phoneagent.proactive.SignalSource
 import java.util.Calendar
+import java.util.Locale
 
 /** A calendar event used for conflict detection. */
 data class CalendarSlot(
@@ -41,23 +43,23 @@ data class PlannedNudge(
  * Cross-source reasoning: connects notifications, calendar, uploaded courseware
  * and short-term memory into a few genuinely useful proactive nudges.
  *
- * Deterministic rules decide *whether* to raise anything; an optional LlmTextClient
- * only polishes the pitch (failure never suppresses a real conflict). No conflict
- * and no hidden todo -> empty list, never fabricates to fill a quota.
+ * Rules decide *whether* to raise anything; an optional LlmTextClient only
+ * polishes the pitch (failure never suppresses a real conflict). No conflict
+ * and no high-confidence hidden todo -> empty list, never fabricates to fill a
+ * quota.
  */
 class CrossSourcePlanner(
     private val textClient: LlmTextClient? = null,
     private val timeoutMs: Long = 5_000L,
 ) {
     fun plan(context: CrossSourceContext): List<PlannedNudge> {
+        // Vela's own OCR screenshots and stale deadlines never reach reasoning.
+        val clean = context.copy(
+            signals = context.signals.filter { SignalQualityGuard.isUsable(it, context.nowMillis) },
+        )
         val out = mutableListOf<PlannedNudge>()
-
-        // Scenario A: schedule conflicts from a notification/screenshot time vs calendar.
-        out += detectScheduleConflicts(context)
-
-        // Scenario B: hidden todos — deadline + busy tomorrow + local courseware + short-term memory.
-        out += detectHiddenTodos(context)
-
+        out += detectScheduleConflicts(clean)
+        out += detectHiddenTodos(clean)
         return out.distinctBy { it.proposal.title }.take(MAX_NUDGES)
     }
 
@@ -68,18 +70,32 @@ class CrossSourcePlanner(
         for (signal in ctx.signals) {
             val extracted = extractEventWindow(signal, ctx.nowMillis) ?: continue
             val (start, end, label) = extracted
+            // An activity that already ended more than 2 hours ago is history, not a conflict.
+            if (end < ctx.nowMillis - STALE_EVENT_MS) continue
             val conflict = ctx.calendarEvents.firstOrNull { it.overlaps(start, end) } ?: continue
 
+            val slots = findAlternativeSlots(ctx, conflict, start, end)
+            val sameDay = slots.filter { isSameDay(it.startMillis, conflict.startMillis) }
+            val nextDay = slots.filterNot { isSameDay(it.startMillis, conflict.startMillis) }
+            val slotText = when {
+                slots.isEmpty() -> "当天和次日日程都比较满，建议看看之后的空档，"
+                sameDay.isNotEmpty() && nextDay.isNotEmpty() ->
+                    "${sameDay.joinToString("和") { it.label }}和${nextDay.joinToString("和") { it.label }}目前都空着，"
+                sameDay.isNotEmpty() -> "${sameDay.joinToString("和") { it.label }}目前都空着，"
+                else -> "当天日程较满，${nextDay.joinToString("和") { it.label }}目前空着，"
+            }
+            val fallback = "你刚收到「${label}」，时间和日历里的《${conflict.title}》冲突了。${slotText}要不要帮你挪一下？"
             val pitch = polish(
-                fallback = "你刚收到「${label}」，时间和日历里的《${conflict.title}》冲突了。要不要我帮你错开、或者先把其中一件移到别的时间？",
+                fallback = fallback,
                 ctx = ctx,
-                hint = "日程冲突：$label 与《${conflict.title}》时间重叠",
+                hint = "日程冲突：$label 与《${conflict.title}》时间重叠；可用空档：${slots.joinToString("、") { it.label }}",
             )
             out += PlannedNudge(
                 proposal = nudgeProposal(
                     title = "日程冲突：$label × 《${conflict.title}》",
                     pitch = pitch,
-                    prompt = "我发现「$label」和你的《${conflict.title}》时间冲突了。帮我看看哪件更重要，给出协调方案；涉及改动日历前先问我确认。",
+                    prompt = "我发现「$label」和你的《${conflict.title}》时间冲突了。$slotText" +
+                        "帮我看看哪件更重要，给出协调方案；涉及改动日历前先问我确认。",
                     source = signal.source,
                     sourceLabel = signal.sourceApp,
                     nowMillis = ctx.nowMillis,
@@ -93,28 +109,46 @@ class CrossSourcePlanner(
     }
 
     private fun detectHiddenTodos(ctx: CrossSourceContext): List<PlannedNudge> {
-        val deadlineSignals = ctx.signals.filter { hasDeadline(it) }
+        val deadlineSignals = ctx.signals.filter { hasDeadline(it, ctx.nowMillis) }
         if (deadlineSignals.isEmpty()) return emptyList()
 
         val busyTomorrow = ctx.calendarEvents.filter { isTomorrow(it.startMillis, ctx.nowMillis) }
         val out = mutableListOf<PlannedNudge>()
 
+        val knownTopics = ctx.profile.courses + ctx.shortTermMemories.mapNotNull { it.topic.takeIf(String::isNotBlank) }
         for (signal in deadlineSignals.take(2)) {
-            val topic = extractTopic(signal) ?: continue
+            val topic = extractTopic(signal, ctx) ?: continue
+            val terms = topicTerms(topic)
             val attachment = ctx.attachments.firstOrNull { a ->
-                a.name.contains(topic, ignoreCase = true) || a.textPreview.contains(topic, ignoreCase = true)
+                val core = coreTopic(a.name, knownTopics)
+                core == topic || terms.any { a.name.contains(it, true) || a.textPreview.contains(it, true) }
             }
-            val memory = ctx.shortTermMemories.firstOrNull { it.topic.contains(topic) || it.content.contains(topic) }
+            val memory = ctx.shortTermMemories.firstOrNull { item ->
+                normalizeTopic(item.topic) == topic ||
+                    terms.any { item.content.contains(it, true) || item.topic.contains(it, true) }
+            }
 
-            // Need at least one supporting cross-source signal, otherwise it's just a plain deadline.
-            if (attachment == null && memory == null && busyTomorrow.isEmpty()) continue
+            // High-confidence bar: a real deadline plus either local courseware / a
+            // remembered item, or an actually busy tomorrow (>= 2 events).
+            // "明天只有 1 件事" is never an excuse to manufacture a cross-source todo.
+            val strongSupport = attachment != null || memory != null
+            val busyEnough = busyTomorrow.size >= 2
+            if (!strongSupport && !busyEnough) continue
 
+            val evidence = buildList {
+                if (attachment != null) add("本地正好有《${attachment.name}》")
+                if (memory != null) add("你之前记下「${memory.content}」")
+                if (busyTomorrow.isNotEmpty()) add("明天已经排了 ${busyTomorrow.size} 件事")
+            }
+            val action = when {
+                attachment != null -> "要我先对照这份资料把要点理出来吗？"
+                memory != null -> "要我按你之前记下的安排，先帮你列一份准备清单吗？"
+                else -> "要不要我帮你先把明天的安排腾出时间？"
+            }
             val parts = buildString {
                 append("你有一件「${signal.title}」快到时间了")
-                if (busyTomorrow.isNotEmpty()) append("，但明天已经排了 ${busyTomorrow.size} 件事")
-                if (attachment != null) append("，本地正好有《${attachment.name}》")
-                if (memory != null) append("，你之前提过「${memory.content}」")
-                append("。建议今晚先抽 30 分钟过一遍重点，要不要我帮你把讲义要点写进笔记？")
+                if (evidence.isNotEmpty()) append("，").append(evidence.joinToString("，"))
+                append("。").append(action)
             }
             val pitch = polish(fallback = parts, ctx = ctx, hint = "跨源待办：${signal.title}")
             out += PlannedNudge(
@@ -137,7 +171,7 @@ class CrossSourcePlanner(
     /** Only polishes wording; never decides whether to raise a nudge. */
     private fun polish(fallback: String, ctx: CrossSourceContext, hint: String): String {
         if (textClient == null) return fallback
-        val prompt = "把下面这句助理提醒改得更自然克制（一句话，别加新事实）：\n$hint\n$fallback"
+        val prompt = "把下面这句助理提醒改得更自然克制（一句话，别加新事实，别提没匹配到的课件）：\n$hint\n$fallback"
         val raw = try {
             textClient.complete(prompt, timeoutMs)
         } catch (t: Throwable) {
@@ -161,21 +195,138 @@ class CrossSourcePlanner(
         summary = pitch.take(400),
         recommendedPrompt = prompt,
         relatedAttachmentHint = "",
-        level = if (urgent) com.dallovers.phoneagent.proactive.AutonomyLevel.L2_PROPOSE
-                else com.dallovers.phoneagent.proactive.AutonomyLevel.L2_PROPOSE,
+        level = AutonomyLevel.L2_PROPOSE,
         status = ProposalStatus.PENDING,
         createdAt = nowMillis,
     )
 
-    private fun hasDeadline(signal: ProactiveSignal): Boolean =
-        DEADLINE_HINT.any { (signal.title + signal.content).contains(it) }
-
-    private fun extractTopic(signal: ProactiveSignal): String? {
+    private fun hasDeadline(signal: ProactiveSignal, nowMillis: Long): Boolean {
         val text = signal.title + signal.content
-        return listOf("高等数学", "高数", "数据结构", "操作系统", "机器学习", "攀登杯", "英语")
-            .firstOrNull { text.contains(it) }
-            ?.let { if (it == "高数") "高等数学" else it }
+        if (SignalQualityGuard.expiredReason(text, nowMillis) != null) return false
+        return DEADLINE_HINT.any { text.contains(it, ignoreCase = true) }
     }
+
+    /**
+     * Dynamic topic discovery: profile courses, short-term memory topics/contents,
+     * local courseware filenames and a broad common course/competition vocabulary.
+     * No hardcoded private course list, so any subject (线代 / 模电 / 四六级 / 社会实践)
+     * can be linked across sources.
+     */
+    private fun extractTopic(signal: ProactiveSignal, ctx: CrossSourceContext): String? {
+        val text = signal.title + " " + signal.content
+        val knownTopics = ctx.profile.courses + ctx.shortTermMemories.mapNotNull { it.topic.takeIf(String::isNotBlank) }
+        val candidates = buildList {
+            addAll(knownTopics)
+            addAll(ctx.shortTermMemories.mapNotNull { coreTopic(it.content, knownTopics) })
+            addAll(ctx.attachments.mapNotNull { coreTopic(it.name, knownTopics) })
+            addAll(COMMON_TOPICS)
+        }
+        return candidates
+            .map(::normalizeTopic)
+            .filter { it.length in 2..12 }
+            .distinct()
+            .sortedByDescending { it.length }
+            .firstOrNull { topic -> topicTerms(topic).any { text.contains(it, ignoreCase = true) } }
+    }
+
+    private fun normalizeTopic(raw: String): String {
+        val clean = raw.trim().trim('《', '》', '【', '】', ' ', '：', ':')
+        return ALIASES.entries.firstOrNull { (_, aliasList) -> clean in aliasList }?.key ?: clean
+    }
+
+    private fun topicTerms(topic: String): List<String> =
+        (listOf(topic) + (ALIASES[topic] ?: emptyList())).distinct()
+
+    /**
+     * Extracts a subject from a filename like "线性代数-第3章讲义.pdf".
+     * Known course/topic vocabulary wins over generic splitting, so "操作系统"
+     * is never chopped into "系统" by a suffix character like "作".
+     */
+    private fun coreTopic(raw: String, knownTopics: List<String> = emptyList()): String? {
+        val name = raw.substringBefore('.').substringBeforeLast(' ')
+        val vocabulary = buildList {
+            addAll(knownTopics)
+            addAll(COMMON_TOPICS)
+            addAll(ALIASES.keys)
+            addAll(ALIASES.values.flatten())
+        }.map(::normalizeTopic).filter { it.length >= 2 }.distinct().sortedByDescending { it.length }
+        vocabulary.firstOrNull { term ->
+            name.contains(term, ignoreCase = true) ||
+                (ALIASES[term]?.any { name.contains(it, ignoreCase = true) } == true)
+        }?.let { return it }
+
+        val cleaned = name.replace(
+            Regex("""(?:第\s*[一二三四五六七八九十\d]+\s*[章节讲]|(?:课件|讲义|作业|复习|资料|通知|清单|计划|真题|答案|解析|汇总|笔记))+"""),
+            " ",
+        )
+        return cleaned.split(' ', '-', '–', '—', '_', '（', '(', '【', '[', '、', '：', ':')
+            .map { it.trim() }
+            .firstOrNull { part -> part.length in 2..8 && part.any { c -> c in '\u4e00'..'\u9fff' } }
+    }
+
+    /** Scans the conflict day and the next day (08:00–22:00) for >= 60 min free windows. */
+    private fun findAlternativeSlots(
+        ctx: CrossSourceContext,
+        conflict: CalendarSlot,
+        signalStart: Long,
+        signalEnd: Long,
+    ): List<FreeSlot> {
+        val base = Calendar.getInstance().apply { timeInMillis = conflict.startMillis }
+        val busy = ctx.calendarEvents.map { it.startMillis to it.endMillis } + (signalStart to signalEnd)
+        val out = mutableListOf<FreeSlot>()
+        for (offset in 0..1) {
+            val day = Calendar.getInstance().apply {
+                timeInMillis = base.timeInMillis
+                add(Calendar.DAY_OF_YEAR, offset)
+            }
+            val windowStart = at(day, 8, 0)
+            val windowEnd = at(day, 22, 0)
+            val intervals = busy.mapNotNull { (s, e) ->
+                val cs = s.coerceAtLeast(windowStart)
+                val ce = e.coerceAtMost(windowEnd)
+                if (ce > cs) cs to ce else null
+            }.sortedBy { it.first }
+            var cursor = windowStart
+            for ((s, e) in intervals) {
+                if (s - cursor >= MIN_FREE_SLOT_MS) out += makeSlot(cursor, s)
+                cursor = maxOf(cursor, e)
+            }
+            if (windowEnd - cursor >= MIN_FREE_SLOT_MS) out += makeSlot(cursor, windowEnd)
+            if (out.size >= 2) break
+        }
+        return out.sortedBy { it.startMillis }.take(2)
+    }
+
+    private fun makeSlot(start: Long, end: Long): FreeSlot {
+        val cal = Calendar.getInstance().apply { timeInMillis = start }
+        val dayName = when (cal.get(Calendar.DAY_OF_WEEK)) {
+            Calendar.MONDAY -> "周一"
+            Calendar.TUESDAY -> "周二"
+            Calendar.WEDNESDAY -> "周三"
+            Calendar.THURSDAY -> "周四"
+            Calendar.FRIDAY -> "周五"
+            Calendar.SATURDAY -> "周六"
+            else -> "周日"
+        }
+        val hh = cal.get(Calendar.HOUR_OF_DAY)
+        val mm = cal.get(Calendar.MINUTE)
+        val clock = "%02d:%02d".format(Locale.getDefault(), hh, mm)
+        val endCal = Calendar.getInstance().apply { timeInMillis = end }
+        val endHour = endCal.get(Calendar.HOUR_OF_DAY)
+        val endMinute = endCal.get(Calendar.MINUTE)
+        val label = if (endHour == 22 && endMinute == 0 && end - start >= 2L * 60L * 60L * 1000L) {
+            val period = if (hh < 12) "上午" else if (hh < 18) "下午" else "晚上"
+            "$dayName$period $clock 后"
+        } else {
+            "$dayName $clock–%02d:%02d".format(Locale.getDefault(), endHour, endMinute)
+        }
+        return FreeSlot(start, end, label)
+    }
+
+    private fun at(day: Calendar, hour: Int, minute: Int): Long = Calendar.getInstance().apply {
+        clear()
+        set(day.get(Calendar.YEAR), day.get(Calendar.MONTH), day.get(Calendar.DAY_OF_MONTH), hour, minute, 0)
+    }.timeInMillis
 
     /**
      * Deterministic event-time extraction from real notification wording.
@@ -233,12 +384,22 @@ class CrossSourcePlanner(
         cal.set(Calendar.SECOND, 0)
         cal.set(Calendar.MILLISECOND, 0)
         var startMillis = cal.timeInMillis
+        // "周四晚上7点" spoken on Thursday 19:30 means next week, not 30 minutes ago.
+        if ((dayWord.startsWith("周") || dayWord.startsWith("星期")) &&
+            startMillis < nowMillis - 10L * 60L * 1000L
+        ) {
+            cal.add(Calendar.DAY_OF_YEAR, 7)
+            startMillis = cal.timeInMillis
+            if (endMillis != 0L) endMillis += 7L * 24L * 60L * 60L * 1000L
+        }
         if (isMonthDayWord(dayWord) && startMillis < nowMillis) {
             cal.add(Calendar.YEAR, 1)
             startMillis = cal.timeInMillis
         }
         if (endMillis == 0L) endMillis = startMillis + DEFAULT_EVENT_MS
         if (endMillis <= startMillis) return null
+        // An event that already ended is not an upcoming conflict.
+        if (endMillis < nowMillis - 10L * 60L * 1000L) return null
 
         val label = signal.title.ifBlank { signal.content.take(20) }
         return Triple(startMillis, endMillis, label)
@@ -300,22 +461,52 @@ class CrossSourcePlanner(
         else -> raw.filter { it.isDigit() }.toIntOrNull()?.coerceIn(0, 59) ?: 0
     }
 
-    private fun isTomorrow(eventStart: Long, nowMillis: Long): Boolean {
-        val today = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val event = Calendar.getInstance().apply { timeInMillis = eventStart }
-        return today.get(Calendar.YEAR) == event.get(Calendar.YEAR) &&
-            today.get(Calendar.MONTH) == event.get(Calendar.MONTH) &&
-            today.get(Calendar.DAY_OF_MONTH) + 1 == event.get(Calendar.DAY_OF_MONTH)
+    private fun isSameDay(a: Long, b: Long): Boolean {
+        val ca = Calendar.getInstance().apply { timeInMillis = a }
+        val cb = Calendar.getInstance().apply { timeInMillis = b }
+        return ca.get(Calendar.YEAR) == cb.get(Calendar.YEAR) &&
+            ca.get(Calendar.MONTH) == cb.get(Calendar.MONTH) &&
+            ca.get(Calendar.DAY_OF_MONTH) == cb.get(Calendar.DAY_OF_MONTH)
     }
+
+    private fun isTomorrow(eventStart: Long, nowMillis: Long): Boolean {
+        val tomorrow = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            add(Calendar.DAY_OF_YEAR, 1)
+        }
+        val event = Calendar.getInstance().apply { timeInMillis = eventStart }
+        return tomorrow.get(Calendar.YEAR) == event.get(Calendar.YEAR) &&
+            tomorrow.get(Calendar.MONTH) == event.get(Calendar.MONTH) &&
+            tomorrow.get(Calendar.DAY_OF_MONTH) == event.get(Calendar.DAY_OF_MONTH)
+    }
+
+    private data class FreeSlot(val startMillis: Long, val endMillis: Long, val label: String)
 
     private companion object {
         const val MAX_NUDGES = 2
         const val DEFAULT_EVENT_MS = 60L * 60L * 1000L
+        const val MIN_FREE_SLOT_MS = 60L * 60L * 1000L
+        const val STALE_EVENT_MS = 2L * 60L * 60L * 1000L
         private const val DAY_TOKEN = """(今天|明天|后天|下(?:周|星期)[一二三四五六日天]|(?:周|星期)[一二三四五六日天]|\d{1,2}月\d{1,2}日)"""
         val RANGE_TIME = Regex("$DAY_TOKEN\\s*(\\d{1,2})[:：](\\d{2})\\s*[-–—~至]\\s*(\\d{1,2})[:：](\\d{2})")
         val NUMERIC_TIME = Regex("$DAY_TOKEN\\s*(\\d{1,2})[:：](\\d{2})")
         val CHINESE_TIME = Regex("$DAY_TOKEN\\s*(凌晨|早上|上午|中午|下午|傍晚|晚上|夜里)?\\s*(\\d{1,2})\\s*[点时](?:(\\d{1,2}\\s*分|半))?")
         val MONTH_DAY = Regex("""(\d{1,2})月(\d{1,2})日""")
         val DEADLINE_HINT = listOf("截止", "提交", "考试", "测验", "比赛", "ddl", "前交", "报名")
+        val ALIASES = mapOf(
+            "高等数学" to listOf("高数", "微积分"),
+            "线性代数" to listOf("线代"),
+            "大学物理" to listOf("大物"),
+            "模拟电路" to listOf("模电"),
+            "数字电路" to listOf("数电"),
+            "大学英语" to listOf("四六级", "英语", "大学英语"),
+            "计算机网络" to listOf("计网"),
+        )
+        val COMMON_TOPICS = listOf(
+            "高等数学", "线性代数", "概率论", "大学物理", "模拟电路", "数字电路",
+            "数据结构", "操作系统", "计算机网络", "机器学习", "深度学习",
+            "编译原理", "大学英语", "有机化学", "无机化学", "数学分析",
+            "攀登杯", "挑战杯", "互联网+", "社会实践", "辩论赛", "大学英语四六级",
+        )
     }
 }

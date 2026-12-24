@@ -45,11 +45,12 @@ class AmbientBriefingSynthesizer(
         profile: OwnerMemoryProfile,
         runtime: RuntimeContext = RuntimeContext(),
     ): AmbientBriefing {
-        if (signals.isEmpty()) return AmbientBriefing()
+        val cleanSignals = signals.filter { SignalQualityGuard.isUsable(it, runtime.nowMillis) }
+        if (cleanSignals.isEmpty()) return AmbientBriefing()
 
         // Group by sourceApp + normalized topic.
         val groups = linkedMapOf<String, MutableList<ProactiveSignal>>()
-        for (signal in signals) {
+        for (signal in cleanSignals) {
             val key = groupKey(signal)
             groups.getOrPut(key) { mutableListOf() } += signal
         }
@@ -97,7 +98,7 @@ class AmbientBriefingSynthesizer(
             .sortedByDescending { it.count }
 
         val seed = buildString {
-            append("这是主人今天的主动简报，共 ${signals.size} 条信号，")
+            append("这是主人今天的主动简报，共 ${cleanSignals.size} 条信号，")
             append("其中 ${focus.size} 件值得立刻看，${digestGroups.sumOf { it.count }} 条已按主题归档。\n")
             focus.forEachIndexed { idx, p ->
                 append("${idx + 1}. 【${p.title}】${p.summary.take(120)}\n")

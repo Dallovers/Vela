@@ -32,6 +32,7 @@ import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.AgentState
 import com.dallovers.phoneagent.WorkspaceFilesPage
 import com.dallovers.phoneagent.autonomy.FeedbackKind
+import com.dallovers.phoneagent.autonomy.MemorySource
 import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryItem
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
@@ -110,6 +111,10 @@ private fun OwnerMemoryPanel(
     var editingCourses by remember { mutableStateOf(false) }
     var addingHabit by remember { mutableStateOf(false) }
     var addingShortTerm by remember { mutableStateOf(false) }
+    var editingShortTerm by remember { mutableStateOf<ShortTermMemoryItem?>(null) }
+    var promotingShortTerm by remember { mutableStateOf<Pair<ShortTermMemoryItem, String>?>(null) }
+    var confirmClearShortTerm by remember { mutableStateOf(false) }
+    var confirmRestoreSources by remember { mutableStateOf(false) }
 
     fun saveCourses(courses: List<String>) {
         memoryStore.updateBasicProfile(
@@ -302,7 +307,13 @@ private fun OwnerMemoryPanel(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { editingShortTerm = item },
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
                                     Text(
                                         text = item.content,
                                         style = MaterialTheme.typography.bodyMedium,
@@ -310,7 +321,7 @@ private fun OwnerMemoryPanel(
                                         color = colors.textPrimary,
                                     )
                                     Text(
-                                        text = "${item.topic.ifBlank { "近况" }} · ${formatForgettingHint(item.expiresAt)}",
+                                        text = "${item.topic.ifBlank { "近况" }} · ${MemorySource.display(item.source)} · ${formatForgettingHint(item.expiresAt)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textSecondary,
                                     )
@@ -534,6 +545,23 @@ private fun OwnerMemoryPanel(
                     }
                 }
             }
+
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    onClick = { confirmClearShortTerm = true },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) { Text("清空全部近期记忆", style = MaterialTheme.typography.labelMedium) }
+                TextButton(
+                    onClick = { confirmRestoreSources = true },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) { Text("恢复全部静默来源", style = MaterialTheme.typography.labelMedium) }
+            }
         }
 
         Spacer(Modifier.height(VelaSpacing.sm))
@@ -644,6 +672,7 @@ private fun OwnerMemoryPanel(
                                     content = text.trim(),
                                     topic = "近况",
                                     expiresAt = System.currentTimeMillis() + 5L * DAY_MS,
+                                    source = MemorySource.MANUAL,
                                 ),
                             )
                             memoryTick++
@@ -656,6 +685,156 @@ private fun OwnerMemoryPanel(
             dismissButton = { TextButton(onClick = { addingShortTerm = false }) { Text("取消") } },
         )
     }
+
+    editingShortTerm?.let { item ->
+        var draftText by remember(item.content) { mutableStateOf(item.content) }
+        var keepDays by remember(item.content) { mutableIntStateOf(remainingDays(item.expiresAt)) }
+        AlertDialog(
+            onDismissRequest = { editingShortTerm = null },
+            title = { Text("查看与编辑近况") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "来源：${MemorySource.display(item.source)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary,
+                    )
+                    OutlinedTextField(
+                        value = draftText,
+                        onValueChange = { draftText = it.take(160) },
+                        label = { Text("事项内容") },
+                        minLines = 2,
+                    )
+                    Text("保留时间", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(3, 5, 7, 14, 30).forEach { days ->
+                            val selected = keepDays == days
+                            Surface(
+                                onClick = { keepDays = days },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) colors.mintContainer else colors.surfaceElevated,
+                            ) {
+                                Text(
+                                    text = "$days 天",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) colors.onMintContainer else colors.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            promotingShortTerm = item to suggestLongTermTopic(item.topic, draftText)
+                        },
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                    ) { Text("转成长期关注") }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (draftText.isNotBlank()) {
+                            shortTermMemoryStore.update(
+                                item.content,
+                                item.copy(
+                                    content = draftText.trim(),
+                                    expiresAt = System.currentTimeMillis() + keepDays * DAY_MS,
+                                ),
+                            )
+                            memoryTick++
+                            editingShortTerm = null
+                        }
+                    },
+                    enabled = draftText.isNotBlank(),
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingShortTerm = null }) { Text("取消") }
+            },
+        )
+    }
+
+    promotingShortTerm?.let { (item, suggested) ->
+        var longTermName by remember(item.content) { mutableStateOf(suggested) }
+        AlertDialog(
+            onDismissRequest = { promotingShortTerm = null },
+            title = { Text("转成长期关注") },
+            text = {
+                OutlinedTextField(
+                    value = longTermName,
+                    onValueChange = { longTermName = it.take(20) },
+                    label = { Text("长期关注名称") },
+                    placeholder = { Text("如：线性代数、攀登杯") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (longTermName.isNotBlank()) {
+                            saveCourses(profile.courses + longTermName.trim())
+                            shortTermMemoryStore.remove(item.content)
+                            memoryTick++
+                            editingShortTerm = null
+                            promotingShortTerm = null
+                        }
+                    },
+                    enabled = longTermName.isNotBlank(),
+                ) { Text("保存为长期关注") }
+            },
+            dismissButton = { TextButton(onClick = { promotingShortTerm = null }) { Text("取消") } },
+        )
+    }
+
+    if (confirmClearShortTerm) {
+        AlertDialog(
+            onDismissRequest = { confirmClearShortTerm = false },
+            title = { Text("清空全部近期记忆？") },
+            text = { Text("这会删除本机保存的所有「近期在忙」事项。长期画像、习惯规则与安全边界不受影响。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    shortTermMemoryStore.clear()
+                    memoryTick++
+                    confirmClearShortTerm = false
+                }) { Text("清空") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClearShortTerm = false }) { Text("取消") } },
+        )
+    }
+
+    if (confirmRestoreSources) {
+        AlertDialog(
+            onDismissRequest = { confirmRestoreSources = false },
+            title = { Text("恢复全部静默来源？") },
+            text = { Text("之前被收进简报的来源将重新正常提醒你，不会删除已记住的画像。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    feedbackTracker.clear()
+                    memoryTick++
+                    confirmRestoreSources = false
+                }) { Text("恢复") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRestoreSources = false }) { Text("取消") } },
+        )
+    }
+}
+
+private fun suggestLongTermTopic(topic: String, content: String): String {
+    if (topic.isNotBlank() && topic != "近况") return topic.take(20)
+    val withoutTime = content.trim()
+        .replace(
+            Regex("""^(?:今天|明天|后天|今晚|这周|下周[一二三四五六日天]?|周[一二三四五六日天]|最近|这几天|\d{1,2}月\d{1,2}日|\d{1,2}点)"""),
+            "",
+        )
+        .trim(' ', '，', '：', ':', '的', '要', '在')
+    return withoutTime.take(12).ifBlank { "关注事项" }
+}
+
+private fun remainingDays(expiresAt: Long): Int {
+    if (expiresAt <= 0L) return 7
+    return ((expiresAt - System.currentTimeMillis() + DAY_MS - 1) / DAY_MS)
+        .coerceIn(1, 30).toInt()
 }
 
 private fun parseCourses(draft: String): List<String> = draft

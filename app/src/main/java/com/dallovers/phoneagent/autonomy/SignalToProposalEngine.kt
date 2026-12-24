@@ -34,6 +34,25 @@ class SignalToProposalEngine(
         runtime: RuntimeContext = RuntimeContext(),
         recentSignals: List<ProactiveSignal> = emptyList(),
     ): ProposalDescription {
+        // Reject Vela's own OCR garbage and stale deadlines before any interpretation.
+        if (SignalQualityGuard.reasonToDrop(signal, runtime.nowMillis) != null) {
+            return ProposalDescription(
+                proposal = ProactiveProposal(
+                    source = signal.source,
+                    sourceLabel = signal.sourceApp.ifBlank { signal.source.label },
+                    title = "",
+                    summary = "",
+                    recommendedPrompt = "",
+                    level = AutonomyLevel.L1_SILENT,
+                    createdAt = runtime.nowMillis,
+                ),
+                assistantPitch = "",
+                suggestedOptions = emptyList(),
+                priority = ProposalPriority.IGNORE,
+                conversationSeed = "",
+                attachmentMatch = AttachmentMatch(),
+            )
+        }
         // Attachment matching must happen before interpretation so the interpreter
         // (especially an LLM) can actually see which courseware was hit.
         val keywords = buildList {
@@ -95,6 +114,7 @@ class SignalToProposalEngine(
         runtime: RuntimeContext = RuntimeContext(),
     ): ProactiveProposal? {
         val target = store ?: error("proposeAndStore 需要 ProactiveStore 实例")
+        if (!SignalQualityGuard.isUsable(signal, runtime.nowMillis)) return null
         val existing = target.state.value.proposals
         if (deduper.isDuplicate(signal, existing, runtime.nowMillis)) return null
         val proposal = propose(signal, profile, runtime)

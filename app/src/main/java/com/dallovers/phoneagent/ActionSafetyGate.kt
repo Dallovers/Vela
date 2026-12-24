@@ -97,19 +97,19 @@ object ActionSafetyGate {
         gate.isHardBlock -> UserQuestion(
             taskId = taskId,
             prompt = "安全策略已拦截：${gate.verdict.reason}\n\n已阻止操作：${gate.actionSummary}。请切回主屏自行处理，或到「记忆与边界」调整该应用规则。",
-            reason = "命中安全闸门 [${gate.verdict.ruleId}]，未执行任何点击或输入。",
+            reason = "安全策略已生效，未执行任何点击或输入。",
             options = listOf(MANUAL_DONE_OPTION, STOP_TASK_OPTION),
         )
         gate.isHardRedLine -> UserQuestion(
             taskId = taskId,
             prompt = "高危操作确认：${gate.verdict.reason}\n\n即将执行：${gate.actionSummary}\n确认要继续执行这一步吗？",
-            reason = "命中安全闸门 [${gate.verdict.ruleId}]，涉及发送/支付/删除/提交前必须主人确认。",
+            reason = "涉及对外发消息、付款、删除或提交前，必须先由你确认。",
             options = listOf(APPROVE_ONCE_OPTION, CANCEL_STEP_OPTION),
         )
         else -> UserQuestion(
             taskId = taskId,
             prompt = "安全确认：${gate.verdict.reason}\n\n即将执行：${gate.actionSummary}\n是否允许继续？",
-            reason = "命中安全闸门 [${gate.verdict.ruleId}]，确认后仅放行本次动作。",
+            reason = "这一步需要你确认，确认后仅放行本次动作。",
             options = listOf(ALLOW_ONCE_OPTION, CANCEL_STEP_OPTION),
         )
     }
@@ -144,15 +144,33 @@ object ActionSafetyGate {
     }
 
     private fun describeAction(action: AgentAction, targetLabel: String, appLabel: String): String {
-        val appPart = if (appLabel.isNotBlank()) "[$appLabel] " else ""
+        // Never show raw package names, tool keys or enum names in owner-facing text.
+        val displayApp = if (appLabel.isBlank() || (appLabel.contains('.') && appLabel.none { it > '\u007f' })) {
+            ""
+        } else appLabel
+        val appPart = if (displayApp.isNotBlank()) "[$displayApp] " else ""
         return when (action.kind) {
-            "tap_element" -> "${appPart}点击「${targetLabel.ifBlank { action.reason.ifBlank { action.targetId } }}」"
-            "tap" -> "${appPart}点击屏幕（${action.reason.ifBlank { "坐标点击" }}）"
-            "long_press" -> "${appPart}长按屏幕（${action.reason.ifBlank { "坐标长按" }}）"
+            "tap_element" -> "${appPart}点击「${targetLabel.ifBlank { action.reason.ifBlank { "界面按钮" } }}」"
+            "tap" -> "${appPart}点击屏幕（${action.reason.ifBlank { "按指定位置点击" }}）"
+            "long_press" -> "${appPart}长按屏幕（${action.reason.ifBlank { "按指定位置长按" }}）"
             "type_text" -> "${appPart}输入文本「${action.text.take(30)}」"
-            "open_app" -> "打开应用 $appPart"
-            else -> "${appPart}${action.kind}（${action.reason.take(40)}）"
+            "open_app" -> if (displayApp.isNotBlank()) "打开应用「$displayApp」" else "打开应用"
+            else -> "${appPart}${humanActionVerb(action.kind)}${if (action.reason.isNotBlank()) "（${action.reason.take(40)}）" else ""}"
         }.trim()
+    }
+
+    private fun humanActionVerb(kind: String): String = when (kind) {
+        "send_message" -> "发送消息"
+        "payment", "pay" -> "完成付款"
+        "delete_data", "delete" -> "删除内容"
+        "submit_form", "submit" -> "提交表单"
+        "read_file", "read_text", "read_copied_link" -> "读取内容"
+        "write_text", "edit_text" -> "写入文本"
+        "scroll" -> "滑动页面"
+        "wait" -> "等待页面加载"
+        "back" -> "返回上一页"
+        "home" -> "回到主屏"
+        else -> "执行这一步"
     }
 
     private val EXTRA_APP_LABELS = mapOf(

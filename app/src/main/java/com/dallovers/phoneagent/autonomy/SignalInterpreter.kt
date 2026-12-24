@@ -106,10 +106,13 @@ object LocalRuleInterpreter : SignalInterpreter {
             else -> ProposalPriority.DIGEST_ONLY
         }
 
+        val hasMatch = context.attachmentMatch.hasMatch
         val prompt = buildString {
             append("帮我核对一下「").append(title).append("」")
             if (deadline.isNotBlank()) append("，原文写的是 ").append(deadline)
-            append("。请结合我的课程和本地资料整理一份要点清单，涉及发送、支付、删除或提交时先停下来问我确认。")
+            if (hasMatch) append("。本地有《").append(context.attachmentMatch.matchedNames.first()).append("》，请对照这份资料整理要点")
+            else append("。请先帮我理清需要做什么")
+            append("，涉及发送、支付、删除或提交时先停下来问我确认。")
         }
 
         val pitch = buildString {
@@ -117,10 +120,11 @@ object LocalRuleInterpreter : SignalInterpreter {
                 .append(" 发来「").append(title).append("」")
             if (deadline.isNotBlank()) append("，时间是 ").append(deadline)
             append("。")
-            if (context.attachmentMatch.hasMatch) {
-                append("你本地有 ").append(context.attachmentMatch.matchedNames.first()).append("，可以一起看。")
+            if (hasMatch) {
+                append("你本地有《").append(context.attachmentMatch.matchedNames.first()).append("》，可以一起看。要我先帮你对照整理要点，还是只做个提醒？")
+            } else {
+                append("要我只做个提醒，还是先聊聊具体怎么安排？")
             }
-            append("要我先帮你整理要点，还是只做个提醒？")
         }
 
         val options = buildList {
