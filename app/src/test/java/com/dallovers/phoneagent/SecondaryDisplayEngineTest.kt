@@ -18,6 +18,7 @@ import com.dallovers.phoneagent.secondary.SecondaryTouchMapper
 import com.dallovers.phoneagent.secondary.SecondaryTransportKind
 import com.dallovers.phoneagent.secondary.VelaWirelessAdbClient
 import com.dallovers.phoneagent.secondary.VirtualDisplayProfile
+import com.dallovers.phoneagent.secondary.WirelessTutorialBrand
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -374,6 +375,16 @@ class SecondaryDisplayEngineTest {
         assertThrowsIllegalArgument {
             SecondaryShellCommandPolicy.buildTapCommand(0, 10, 10)
         }
+    }
+
+    @Test
+    fun wirelessTutorialBrandDetectsVendorFamilies() {
+        assertEquals(WirelessTutorialBrand.OPPO_FAMILY, WirelessTutorialBrand.detect("OPPO", "OPPO"))
+        assertEquals(WirelessTutorialBrand.OPPO_FAMILY, WirelessTutorialBrand.detect("OnePlus", "OnePlus"))
+        assertEquals(WirelessTutorialBrand.XIAOMI_FAMILY, WirelessTutorialBrand.detect("Xiaomi", "Redmi"))
+        assertEquals(WirelessTutorialBrand.VIVO_FAMILY, WirelessTutorialBrand.detect("vivo", "iQOO"))
+        assertEquals(WirelessTutorialBrand.GENERIC, WirelessTutorialBrand.detect("Google", "Pixel"))
+        assertFalse(WirelessTutorialBrand.OPPO_FAMILY.specialSwitchDetail.contains("Shizuku", ignoreCase = true))
     }
 
     private fun assertThrowsIllegalArgument(block: () -> Unit) {

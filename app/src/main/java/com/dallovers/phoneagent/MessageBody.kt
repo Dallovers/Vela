@@ -56,20 +56,21 @@ internal fun narrativeText(text: String): String =
 @Composable
 internal fun MessageBody(text: String, modifier: Modifier = Modifier) {
     val colors = VelaThemeTokens.colors
+    val bodyColor = if (colors.isDark) Color(0xFFC2CDD9) else Color(0xFF334155)
     val blocks = remember(text) { VelaMarkdownParser.parseBlocks(text) }
 
     SelectionContainer {
         Column(
             modifier = modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp),
         ) {
             blocks.forEach { block ->
                 when (block) {
                     is MarkdownBlock.Heading -> MarkdownHeadingView(block, colors)
                     is MarkdownBlock.Paragraph -> Text(
                         text = rememberInlineAnnotated(block.text, colors),
-                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
-                        color = colors.textPrimary,
+                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
+                        color = bodyColor,
                     )
                     is MarkdownBlock.CodeBlock -> MarkdownCodeCard(block, colors)
                     is MarkdownBlock.Quote -> MarkdownQuoteCard(block, colors)
@@ -117,7 +118,8 @@ private fun MarkdownHeadingView(heading: MarkdownBlock.Heading, colors: VelaExte
 
 @Composable
 private fun MarkdownListGroupView(items: List<MarkdownListItem>, colors: VelaExtendedColors) {
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    val bodyColor = if (colors.isDark) Color(0xFFC2CDD9) else Color(0xFF334155)
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         items.forEach { item ->
             Row(
                 modifier = Modifier
@@ -166,8 +168,8 @@ private fun MarkdownListGroupView(items: List<MarkdownListItem>, colors: VelaExt
                 }
                 Text(
                     text = rememberInlineAnnotated(item.text, colors),
-                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 23.sp),
-                    color = if (item.checked == true) colors.textSecondary else colors.textPrimary,
+                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
+                    color = if (item.checked == true) colors.textSecondary else bodyColor,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -178,12 +180,12 @@ private fun MarkdownListGroupView(items: List<MarkdownListItem>, colors: VelaExt
 @Composable
 private fun MarkdownQuoteCard(quote: MarkdownBlock.Quote, colors: VelaExtendedColors) {
     val (accent, container) = when (quote.alert) {
-        MarkdownAlertKind.TIP -> colors.mintPulse to colors.mintContainer.copy(alpha = if (colors.isDark) 0.45f else 0.55f)
-        MarkdownAlertKind.WARNING -> colors.warning to colors.warningContainer.copy(alpha = if (colors.isDark) 0.5f else 0.7f)
-        MarkdownAlertKind.CAUTION -> colors.danger to colors.dangerContainer.copy(alpha = if (colors.isDark) 0.5f else 0.7f)
-        MarkdownAlertKind.IMPORTANT -> colors.brandPrimary to colors.skyContainer.copy(alpha = if (colors.isDark) 0.45f else 0.6f)
-        MarkdownAlertKind.NOTE -> colors.skyInfo to colors.skyContainer.copy(alpha = if (colors.isDark) 0.4f else 0.55f)
-        null -> colors.brandPrimary.copy(alpha = 0.7f) to colors.surfaceElevated.copy(alpha = if (colors.isDark) 0.65f else 0.75f)
+        MarkdownAlertKind.TIP -> colors.mintPulse to colors.mintContainer
+        MarkdownAlertKind.WARNING -> colors.warning to colors.warningContainer
+        MarkdownAlertKind.CAUTION -> colors.danger to colors.dangerContainer
+        MarkdownAlertKind.IMPORTANT -> colors.brandPrimary to colors.skyContainer
+        MarkdownAlertKind.NOTE -> colors.skyInfo to colors.skyContainer
+        null -> colors.brandPrimary to colors.surfaceElevated
     }
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -350,12 +352,12 @@ private fun MarkdownTableCard(table: MarkdownBlock.Table, colors: VelaExtendedCo
             // Table Data Rows
             table.rows.forEachIndexed { rowIndex, row ->
                 val stripeColor = if (rowIndex % 2 == 1) {
-                    colors.bgCanvas.copy(alpha = if (colors.isDark) 0.35f else 0.55f)
+                    colors.bgCanvas
                 } else {
-                    Color.Transparent
+                    colors.surfaceCard
                 }
                 if (rowIndex > 0) {
-                    HorizontalDivider(color = colors.outlineSubtle.copy(alpha = 0.65f))
+                    HorizontalDivider(color = colors.outlineSubtle)
                 }
                 Row(
                     modifier = Modifier.background(stripeColor),
@@ -394,7 +396,13 @@ private fun rememberInlineAnnotated(text: String, colors: VelaExtendedColors): A
                 when (token) {
                     is InlineMarkdownToken.Plain -> append(token.text)
                     is InlineMarkdownToken.Bold -> {
-                        pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.textPrimary))
+                        pushStyle(
+                            SpanStyle(
+                                fontWeight = FontWeight.Bold,
+                                color = if (colors.isDark) Color(0xFFFFFFFF) else Color(0xFF0F172A),
+                                background = if (colors.isDark) Color(0xFF1A302B) else Color(0xFFE7F5EF),
+                            )
+                        )
                         append(token.text)
                         pop()
                     }
