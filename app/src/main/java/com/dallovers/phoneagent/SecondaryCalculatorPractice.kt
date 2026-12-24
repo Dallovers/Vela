@@ -14,15 +14,19 @@ import android.hardware.display.DisplayManager
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.dallovers.phoneagent.secondary.SecondaryDisplayDetector
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.withTimeout
 
-/** The USB prototype targets one already provisioned scrcpy display and one known app. */
+/**
+ * Calculator verification trial on any active secondary virtual display
+ * (USB scrcpy, Shizuku wireless virtual display, or system overlay display).
+ */
 internal class SecondaryCalculatorPractice(
     private val service: AccessibilityService,
     private val reader: ScreenReader,
@@ -32,8 +36,21 @@ internal class SecondaryCalculatorPractice(
     private val keyguard = service.getSystemService(KeyguardManager::class.java)
 
     suspend fun run(calculation: SecondaryCalculation, onStep: (Int, Int) -> Unit): Int {
-        val display = displays.displays.singleOrNull { it.displayId != Display.DEFAULT_DISPLAY && it.name == "scrcpy" && it.isValid }
-            ?: error("请先通过 USB 打开一个 scrcpy 副屏，并在其中打开计算器。")
+        val status = SecondaryDisplayDetector.inspect(service)
+        val displayId = status.displayId
+        val display = displayId?.let { displays.getDisplay(it) }?.takeIf { it.isValid }
+            ?: error("未检测到可用的虚拟副屏。请先在「手机操控」通过 Vela 内置无线调试创建副屏，或通过 USB scrcpy 打开副屏。")
+
+        // If calculator is not currently in the secondary display, try launching it onto this display automatically.
+        val phoneService = service as? PhoneAccessibilityService
+        if (findCalculatorRoot(display) == null && phoneService != null) {
+            runCatching { phoneService.openApp(CALCULATOR, display.displayId) }
+            repeat(8) {
+                delay(250)
+                if (findCalculatorRoot(display) != null) return@repeat
+            }
+        }
+
         val window = calculatorRoot(display).windowId
         val keys = listOf(setOf("AC", "清除", "清空", "全部清除", "清除全部", "清除所有")) +
             calculation.expression.map { if (it == '+') setOf("+", "＋", "加", "加号") else setOf(it.toString()) } +
@@ -129,14 +146,20 @@ internal class SecondaryCalculatorPractice(
         return labels
     }
 
-    private fun calculatorRoot(display: Display, expectedWindow: Int? = null): AccessibilityNodeInfo {
-        check(!keyguard.isKeyguardLocked) { "手机已锁屏，副屏试运行已暂停。" }
-        check(display.isValid && displays.getDisplay(display.displayId)?.name == "scrcpy") { "副屏已断开，试运行已暂停。" }
+    private fun findCalculatorRoot(display: Display): AccessibilityNodeInfo? {
         val top = service.windowsOnAllDisplays.get(display.displayId).orEmpty().firstOrNull {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION
         }?.root
-        check(top != null && top.packageName?.toString() == CALCULATOR &&
-            (expectedWindow == null || top.windowId == expectedWindow)) { "副屏计算器窗口已切换，试运行已暂停。" }
+        return top?.takeIf { it.packageName?.toString() == CALCULATOR }
+    }
+
+    private fun calculatorRoot(display: Display, expectedWindow: Int? = null): AccessibilityNodeInfo {
+        check(!keyguard.isKeyguardLocked) { "手机已锁屏，副屏试运行已暂停。" }
+        check(display.isValid && displays.getDisplay(display.displayId)?.isValid == true) { "副屏已断开，试运行已暂停。" }
+        val top = findCalculatorRoot(display)
+        check(top != null && (expectedWindow == null || top.windowId == expectedWindow)) {
+            "副屏计算器窗口已切换或尚未打开，试运行已暂停。"
+        }
         return top
     }
 

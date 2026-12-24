@@ -42,7 +42,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.proactive.ProactiveStore
 import com.dallovers.phoneagent.secondary.ExecutionChannel
-import com.dallovers.phoneagent.secondary.SecondaryDisplayDetector
+import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
+import com.dallovers.phoneagent.secondary.SecondaryPeekBottomSheet
 import com.dallovers.phoneagent.ui.components.VelaBottomNavBar
 import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaNavDestination
@@ -83,6 +84,7 @@ class MainActivity : ComponentActivity() {
                 controller = app.controller,
                 proactiveStore = app.proactiveStore,
                 memoryStore = app.ownerMemoryStore,
+                secondaryEngine = app.secondaryEngine,
             )
         }
     }
@@ -137,10 +139,12 @@ private fun AgentScreen(
     controller: AgentController,
     proactiveStore: ProactiveStore,
     memoryStore: OwnerMemoryStore,
+    secondaryEngine: SecondaryDisplayEngine,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val proactiveSnapshot by proactiveStore.state.collectAsStateWithLifecycle()
     val ownerProfile by memoryStore.profile.collectAsStateWithLifecycle()
+    val secondarySnapshot by secondaryEngine.snapshot.collectAsStateWithLifecycle()
     val initial = remember { controller.loadSettings() }
     var endpoint by rememberSaveable { mutableStateOf(initial.endpoint) }
     var model by rememberSaveable { mutableStateOf(initial.model) }
@@ -185,9 +189,11 @@ private fun AgentScreen(
 
     val context = LocalContext.current
     var envTick by remember { mutableIntStateOf(0) }
-    val secondaryStatus = remember(envTick, state.connected, state.secondaryPracticeStatus) {
-        SecondaryDisplayDetector.inspect(context)
+    var showSecondaryPeek by remember { mutableStateOf(false) }
+    LaunchedEffect(envTick, state.connected) {
+        secondaryEngine.refreshEnvironment()
     }
+    val secondaryStatus = secondarySnapshot.displayStatus
 
     val useProfile: (ModelProfile) -> Unit = { profile ->
         if (!state.running && controller.saveSettings(profile.settings)) {
@@ -243,6 +249,15 @@ private fun AgentScreen(
             dismissButton = { TextButton(onClick = { deleteIds = emptySet() }) { Text("取消") } },
         )
         if (workspacePicker) WorkspacePickerSheet(controller, state, onDismiss = { workspacePicker = false })
+        if (showSecondaryPeek) {
+            SecondaryPeekBottomSheet(
+                engine = secondaryEngine,
+                controller = controller,
+                state = state,
+                onOpenControl = { navigateTo(VelaRoute.CONTROL); envTick++ },
+                onDismiss = { showSecondaryPeek = false },
+            )
+        }
         if (modelPicker) ModalBottomSheet(onDismissRequest = { modelPicker = false }, containerColor = colors.surfaceCard) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("选择模型", style = MaterialTheme.typography.titleLarge)
@@ -390,14 +405,18 @@ private fun AgentScreen(
                 }
 
                 // Live Secondary Display Banner in Chat when active/connected
-                if (route == VelaRoute.CHAT && (secondaryStatus.available || state.secondaryPracticeStatus.contains("正在"))) {
+                if (route == VelaRoute.CHAT && (secondaryStatus.available || secondarySnapshot.runningTask || state.secondaryPracticeStatus.contains("正在"))) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp)) {
                         VelaSecondaryBanner(
-                            text = if (state.running && state.secondaryPracticeStatus.isNotBlank()) state.secondaryPracticeStatus
-                            else "副屏通道就绪 · ${secondaryStatus.transport}",
-                            actionLabel = if (state.running) "暂停" else "管理",
+                            text = when {
+                                secondarySnapshot.runningTask && secondarySnapshot.stepSummary.isNotBlank() ->
+                                    "副屏 #${secondaryStatus.displayId} · ${secondarySnapshot.stepSummary}"
+                                state.running && state.secondaryPracticeStatus.isNotBlank() -> state.secondaryPracticeStatus
+                                else -> "副屏通道就绪 · ${secondaryStatus.transport}"
+                            },
+                            actionLabel = if (secondaryStatus.available) "偷看副屏" else "管理",
                             onAction = {
-                                if (state.running) controller.stop("已暂停")
+                                if (secondaryStatus.available) showSecondaryPeek = true
                                 else routeId = VelaRoute.CONTROL.id
                             },
                         )
@@ -454,6 +473,7 @@ private fun AgentScreen(
                             controller = controller,
                             state = state,
                             memoryStore = memoryStore,
+                            secondaryEngine = secondaryEngine,
                             secondaryStatus = secondaryStatus,
                             onRefreshEnvironment = { envTick++ },
                             onOpenLogs = { routeId = VelaRoute.LOGS.id },
