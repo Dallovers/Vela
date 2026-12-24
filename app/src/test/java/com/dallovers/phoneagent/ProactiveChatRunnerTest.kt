@@ -1,5 +1,6 @@
 package com.dallovers.phoneagent
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -426,7 +427,317 @@ class ProactiveChatRunnerTest {
     }
 
     @Test
-    fun accumulatorCapturesReasoningWithoutShowingInVisibleTextAndRunnerEchoesItOnToolTurn() = kotlinx.coroutines.runBlocking {
+    fun runPhoneTaskToolBridgesRealExecutionAndFeedsHonestResultBack() = runBlocking {
+        val tools = FakeTools()
+        val bodies = mutableListOf<JSONObject>()
+        val script = ArrayDeque(
+            listOf(
+                outcome(
+                    calls = listOf(call("run_phone_task", """{"goal":"打开设置看看 Wi-Fi 状态"}""", id = "ph1")),
+                    finish = "tool_calls",
+                ),
+                outcome(text = "已经去设置里帮你看过了，Wi-Fi 现在是连着的。"),
+            ),
+        )
+        val runner = ProactiveChatRunner { _, body, _ ->
+            bodies += JSONObject(body.toString())
+            script.removeFirst()
+        }
+        val steps = mutableListOf<ProactiveToolStep>()
+        val goals = mutableListOf<String>()
+        val executor = ProactivePhoneToolExecutor { goal, onProgress, onQuestion ->
+            goals += goal
+            onProgress("步骤 1 · 打开设置")
+            onQuestion("要帮你顺手打开 Wi-Fi 吗？")
+            ProactivePhoneOutcome.Done("已打开设置，Wi-Fi 已连接")
+        }
+        val answer = runner.run(
+            chatWithSystem("去打开设置看看 Wi-Fi"),
+            settings,
+            tools,
+            {},
+            { steps += it },
+            phoneExecutor = executor,
+        )
+        assertEquals("已经去设置里帮你看过了，Wi-Fi 现在是连着的。", answer)
+        assertEquals(listOf("打开设置看看 Wi-Fi 状态"), goals)
+        assertTrue(tools.calls.isEmpty())
+
+        // Schema: 5 file tools + run_phone_task with a required `goal`.
+        val toolArray = bodies[0].getJSONArray("tools")
+        assertEquals(6, toolArray.length())
+        val phoneFunction = toolArray.getJSONObject(5).getJSONObject("function")
+        assertEquals(PROACTIVE_PHONE_TOOL_NAME, phoneFunction.getString("name"))
+        val required = phoneFunction.getJSONObject("parameters").getJSONArray("required")
+        assertEquals(listOf("goal"), (0 until required.length()).map { required.getString(it) })
+        assertEquals("auto", bodies[0].getString("tool_choice"))
+        val system = bodies[0].getJSONArray("messages").getJSONObject(0).getString("content")
+        assertTrue(system.contains(PROACTIVE_PHONE_TOOL_NAME))
+        assertTrue(system.contains("严禁"))
+
+        // Progress steps: prepare -> progress/question steps -> final result; never done early.
+        assertEquals(4, steps.size)
+        assertFalse(steps[0].done)
+        assertTrue(steps[0].label.startsWith("准备操作手机"))
+        assertFalse(steps[1].done)
+        assertEquals("步骤 1 · 打开设置", steps[1].label)
+        assertFalse(steps[2].done)
+        assertTrue(steps[2].label.startsWith("需要你确认："))
+        assertTrue(steps[3].done && steps[3].ok)
+        assertTrue(steps[3].label.startsWith("手机操作完成"))
+
+        // The real outcome is fed back to the model as the tool message.
+        val toolMessage = bodies[1].getJSONArray("messages").getJSONObject(3)
+        assertEquals("tool", toolMessage.getString("role"))
+        assertEquals("ph1", toolMessage.getString("tool_call_id"))
+        val payload = JSONObject(toolMessage.getString("content"))
+        assertTrue(payload.getBoolean("ok"))
+        assertEquals("done", payload.getString("status"))
+        assertEquals("已打开设置，Wi-Fi 已连接", payload.getString("summary"))
+    }
+
+    @Test
+    fun phoneToolIsTheOnlySchemaWhenFileToolsAreNull() = runBlocking {
+        val bodies = mutableListOf<JSONObject>()
+        val script = ArrayDeque(
+            listOf(
+                outcome(
+                    calls = listOf(call("run_phone_task", """{"goal":"去学习通看看有没有作业"}""")),
+                    finish = "tool_calls",
+                ),
+                outcome(text = "学习通里暂时没有新作业。"),
+            ),
+        )
+        val runner = ProactiveChatRunner { _, body, _ ->
+            bodies += JSONObject(body.toString())
+            script.removeFirst()
+        }
+        val executor = ProactivePhoneToolExecutor { _, _, _ ->
+            ProactivePhoneOutcome.Done("已打开学习通，没有新作业")
+        }
+        val answer = runner.run(
+            chatWithSystem("去学习通看看有没有作业"),
+            settings,
+            null,
+            {},
+            {},
+            phoneExecutor = executor,
+        )
+        assertEquals("学习通里暂时没有新作业。", answer)
+        val toolArray = bodies[0].getJSONArray("tools")
+        assertEquals(1, toolArray.length())
+        assertEquals(
+            PROACTIVE_PHONE_TOOL_NAME,
+            toolArray.getJSONObject(0).getJSONObject("function").getString("name"),
+        )
+        assertEquals("auto", bodies[0].getString("tool_choice"))
+        assertTrue(
+            bodies[0].getJSONArray("messages").getJSONObject(0).getString("content")
+                .contains(PROACTIVE_PHONE_TOOL_NAME),
+        )
+        val toolMessage = bodies[1].getJSONArray("messages").getJSONObject(3)
+        assertTrue(JSONObject(toolMessage.getString("content")).getBoolean("ok"))
+    }
+
+    @Test
+    fun phoneToolFailureIsReportedAsCancelledOrFailedWithoutPretendingSuccess() = runBlocking {
+        data class Case(val outcome: ProactivePhoneOutcome, val status: String, val labelPrefix: String, val message: String)
+        val cases = listOf(
+            Case(ProactivePhoneOutcome.Failed("已停止手机操作"), "cancelled", "手机操作已停止", "已停止手机操作"),
+            Case(ProactivePhoneOutcome.Failed("副屏未连接，请先连接副屏"), "failed", "手机操作未完成：副屏未连接", "副屏未连接，请先连接副屏"),
+        )
+        cases.forEach { case ->
+            val bodies = mutableListOf<JSONObject>()
+            val script = ArrayDeque(
+                listOf(
+                    outcome(calls = listOf(call("run_phone_task", """{"goal":"去群里看下刚发了啥"}""")), finish = "tool_calls"),
+                    outcome(text = "没能帮你在手机上完成这一步。"),
+                ),
+            )
+            val runner = ProactiveChatRunner { _, body, _ ->
+                bodies += JSONObject(body.toString())
+                script.removeFirst()
+            }
+            val steps = mutableListOf<ProactiveToolStep>()
+            val executor = ProactivePhoneToolExecutor { _, _, _ -> case.outcome }
+            val answer = runner.run(
+                chatWithSystem("去群里看下刚发了啥"),
+                settings,
+                null,
+                {},
+                { steps += it },
+                phoneExecutor = executor,
+            )
+            assertEquals("没能帮你在手机上完成这一步。", answer)
+            val payload = JSONObject(bodies[1].getJSONArray("messages").getJSONObject(3).getString("content"))
+            assertFalse(payload.getBoolean("ok"))
+            assertEquals(case.status, payload.getString("status"))
+            assertEquals(case.message, payload.getString("message"))
+            val last = steps.last()
+            assertTrue(last.done)
+            assertFalse(last.ok)
+            assertTrue(last.label + " / " + case.labelPrefix, last.label.startsWith(case.labelPrefix))
+            assertTrue(steps.dropLast(1).none { it.done && it.ok })
+        }
+    }
+
+    @Test
+    fun phoneToolExceptionBecomesFailedResultInsteadOfCrashing() = runBlocking {
+        val bodies = mutableListOf<JSONObject>()
+        val script = ArrayDeque(
+            listOf(
+                outcome(calls = listOf(call("run_phone_task", """{"goal":"帮我查下美团订单"}""")), finish = "tool_calls"),
+                outcome(text = "手机操作服务断开了，没查到订单。"),
+            ),
+        )
+        val runner = ProactiveChatRunner { _, body, _ ->
+            bodies += JSONObject(body.toString())
+            script.removeFirst()
+        }
+        val executor = ProactivePhoneToolExecutor { _, _, _ -> throw IllegalStateException("手机操作服务断开") }
+        val steps = mutableListOf<ProactiveToolStep>()
+        val answer = runner.run(
+            chatWithSystem("帮我查下美团订单"),
+            settings,
+            null,
+            {},
+            { steps += it },
+            phoneExecutor = executor,
+        )
+        assertEquals("手机操作服务断开了，没查到订单。", answer)
+        val payload = JSONObject(bodies[1].getJSONArray("messages").getJSONObject(3).getString("content"))
+        assertFalse(payload.getBoolean("ok"))
+        assertEquals("failed", payload.getString("status"))
+        assertEquals("手机操作服务断开", payload.getString("message"))
+        assertFalse(steps.last().ok)
+    }
+
+    @Test
+    fun phoneToolEmptyGoalIsRejectedWithoutTouchingExecutor() = runBlocking {
+        val bodies = mutableListOf<JSONObject>()
+        val script = ArrayDeque(
+            listOf(
+                outcome(calls = listOf(call("run_phone_task", """{"goal":"   "}""")), finish = "tool_calls"),
+                outcome(text = "你想让我在手机上做什么呢？"),
+            ),
+        )
+        val runner = ProactiveChatRunner { _, body, _ ->
+            bodies += JSONObject(body.toString())
+            script.removeFirst()
+        }
+        var invoked = 0
+        val executor = ProactivePhoneToolExecutor { _, _, _ ->
+            invoked++
+            ProactivePhoneOutcome.Done("不应被调用")
+        }
+        val steps = mutableListOf<ProactiveToolStep>()
+        val answer = runner.run(
+            chatWithSystem("你帮我"),
+            settings,
+            null,
+            {},
+            { steps += it },
+            phoneExecutor = executor,
+        )
+        assertEquals("你想让我在手机上做什么呢？", answer)
+        assertEquals(0, invoked)
+        val step = steps.single()
+        assertEquals("手机操作目标为空", step.label)
+        assertTrue(step.done)
+        assertFalse(step.ok)
+        val payload = JSONObject(bodies[1].getJSONArray("messages").getJSONObject(3).getString("content"))
+        assertTrue(payload.getString("error").contains("goal"))
+        assertFalse(payload.has("ok"))
+    }
+
+    @Test
+    fun phoneToolCancellationStopsTheTurnAndPropagates() = runBlocking {
+        var requests = 0
+        val runner = ProactiveChatRunner { _, _, _ ->
+            requests++
+            outcome(calls = listOf(call("run_phone_task", """{"goal":"打开微信给张敬哲发消息"}""")), finish = "tool_calls")
+        }
+        val executor = ProactivePhoneToolExecutor { _, _, _ ->
+            throw CancellationException("已停止手机操作")
+        }
+        try {
+            runner.run(chatWithSystem("打开微信给张敬哲发消息"), settings, null, {}, {}, phoneExecutor = executor)
+            fail("取消应当向上传播")
+        } catch (cancelled: CancellationException) {
+            assertEquals("已停止手机操作", cancelled.message)
+        }
+        assertEquals(1, requests)
+    }
+
+    @Test
+    fun phoneToolCallWithoutExecutorReturnsErrorAndKeepsFileToolsWorking() = runBlocking {
+        val tools = FakeTools()
+        val bodies = mutableListOf<JSONObject>()
+        val script = ArrayDeque(
+            listOf(
+                outcome(calls = listOf(call("run_phone_task", """{"goal":"打开设置"}""")), finish = "tool_calls"),
+                outcome(text = "现在没法直接操作手机。"),
+            ),
+        )
+        val runner = ProactiveChatRunner { _, body, _ ->
+            bodies += JSONObject(body.toString())
+            script.removeFirst()
+        }
+        val steps = mutableListOf<ProactiveToolStep>()
+        val answer = runner.run(chatWithSystem(), settings, tools, {}, { steps += it })
+        assertEquals("现在没法直接操作手机。", answer)
+        assertTrue(tools.calls.isEmpty())
+        val payload = JSONObject(bodies[1].getJSONArray("messages").getJSONObject(3).getString("content"))
+        assertEquals("当前没有可用的手机操作通道", payload.getString("error"))
+        assertEquals(5, bodies[0].getJSONArray("tools").length())
+        assertFalse(steps.single().ok)
+    }
+
+    @Test
+    fun reasoningContentIsStillEchoedWhenThePhoneToolRuns() = runBlocking {
+        val requests = mutableListOf<JSONObject>()
+        var round = 0
+        val transport = ProactiveChatTransport { _, body, _ ->
+            requests += JSONObject(body.toString())
+            if (round++ == 0) {
+                ProactiveStreamOutcome(
+                    text = "",
+                    toolCalls = listOf(ProactiveStreamToolCall("call_p1", PROACTIVE_PHONE_TOOL_NAME, """{"goal":"帮我查下美团订单"}""")),
+                    finishReason = "tool_calls",
+                    reasoningContent = "主人要查美团订单，先调用手机操作",
+                )
+            } else {
+                ProactiveStreamOutcome(text = "美团上最近有一单待取餐。", toolCalls = emptyList(), finishReason = "stop")
+            }
+        }
+        val executor = ProactivePhoneToolExecutor { _, _, _ ->
+            ProactivePhoneOutcome.Done("美团最近订单：一份麻辣香锅待取餐")
+        }
+        val answer = ProactiveChatRunner(transport).run(
+            chatWithSystem("帮我查下美团订单"),
+            settings,
+            null,
+            {},
+            {},
+            phoneExecutor = executor,
+        )
+        assertEquals("美团上最近有一单待取餐。", answer)
+        assertEquals(2, requests.size)
+        val round2 = requests[1].getJSONArray("messages")
+        val assistant = round2.getJSONObject(2)
+        assertEquals("assistant", assistant.getString("role"))
+        assertEquals("主人要查美团订单，先调用手机操作", assistant.getString("reasoning_content"))
+        val toolMessage = round2.getJSONObject(3)
+        assertEquals("tool", toolMessage.getString("role"))
+        assertTrue(JSONObject(toolMessage.getString("content")).getBoolean("ok"))
+    }
+
+    private fun chatWithSystem(text: String = "帮我看看作业") = JSONArray()
+        .put(JSONObject().put("role", "system").put("content", "你是 Vela"))
+        .put(JSONObject().put("role", "user").put("content", text))
+
+    @Test
+    fun accumulatorCapturesReasoningWithoutShowingInVisibleTextAndRunnerEchoesItOnToolTurn() = runBlocking {
         val acc = ProactiveStreamAccumulator()
         assertFalse(acc.accept("""{"choices":[{"delta":{"reasoning_content":"先查目录"}}]}"""))
         assertEquals("", acc.text)

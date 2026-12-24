@@ -71,6 +71,31 @@ class ProactiveUiTextTest {
     }
 
     @Test
+    fun phoneOperationIntentMatchesSpokenDelegationAndLookups() {
+        // Spoken orders that used to slip through to the pure chat model.
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("好的你去办吧"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("好，你去学习通帮我看看"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("去学习通看看有没有作业"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("去群里看下刚发了啥"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("帮我查下美团订单"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("帮我查一下快递"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("你帮我查一下快递"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("去打开设置看看 Wi-Fi"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("你去看看"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("那你去操作一下吧"))
+    }
+
+    @Test
+    fun phoneOperationIntentDoesNotMistakeCasualPlansForCommands() {
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("今天下午去图书馆看看书"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("周末去公园看看吧"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("我去教学楼下拿个外卖"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("帮我看看这个句子翻译得对不对"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("去去年那件事我怎么处理的"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("明天会不会下雨吗？"))
+    }
+
+    @Test
     fun phoneContextKeepsLatestTurnsWithSpeakers() {
         val messages = listOf(
             ProactiveChatMessage(role = "assistant", text = "好的，**草稿**：高数作业一点没写", timestamp = 2),

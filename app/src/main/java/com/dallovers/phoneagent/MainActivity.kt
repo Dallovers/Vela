@@ -624,15 +624,17 @@ private fun AgentScreen(
                             onTestNotification = { proactiveNotifications.notifyTestMessage() },
                             pendingFileWrite = state.pendingFileWrite,
                             onResolveFileWrite = { id, approved -> controller.resolveFileWrite(id, approved) },
-                            phoneRunner = ProactivePhoneRunner { request, context, onQuestion, onStep ->
+                            phoneRunner = ProactivePhoneRunner { request, context, onQuestion, onStep, preferSecondary ->
                                 controller.executeProactivePhoneTask(
                                     request = request,
                                     context = context,
                                     onStep = onStep,
                                     onQuestion = onQuestion,
+                                    forceChannel = if (preferSecondary) ExecutionChannel.SECONDARY_DISPLAY else null,
                                 )
                             },
                             quietHours = ownerProfile.quietHours,
+                            preferredSecondary = ownerProfile.preferredChannel == ExecutionChannel.SECONDARY_DISPLAY,
                             onStopPhoneTask = { controller.stop("已停止手机操作") },
                             focusProposalId = requestedFocusProposal,
                             onFocusConsumed = { pendingProposal.value = null },

@@ -16,8 +16,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.res.painterResource
 import com.dallovers.phoneagent.R
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -72,6 +75,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -112,6 +116,8 @@ fun ProactiveHubScreen(
     phoneRunner: ProactivePhoneRunner? = null,
     /** Owner's editable quiet-hours window (e.g. "23:00 - 07:30"); items in it are archived, not pushed. */
     quietHours: String = "",
+    /** Owner's default channel: true when the memory profile prefers the secondary display. */
+    preferredSecondary: Boolean = false,
     /** Stops an in-progress in-place phone task (wired to `controller.stop`). */
     onStopPhoneTask: (() -> Unit)? = null,
     /** Proposal id from a tapped system notification: scroll to its bubble and highlight it. */
@@ -146,6 +152,8 @@ fun ProactiveHubScreen(
     var selectedCategoryWire by rememberSaveable { mutableStateOf(ProactiveCategory.ALL.wireName) }
     var draft by rememberSaveable { mutableStateOf("") }
     var toolMenu by remember { mutableStateOf(false) }
+    /** Explicit「操作手机」mode: every outgoing instruction skips intent guessing and runs as a phone task. */
+    var phoneMode by rememberSaveable { mutableStateOf(false) }
     var expandedMerges by remember { mutableStateOf(setOf<String>()) }
     var chipsDismissed by remember { mutableStateOf(setOf<String>()) }
     var replying by remember { mutableStateOf(false) }
@@ -396,6 +404,9 @@ fun ProactiveHubScreen(
                                     executionSteps = (executionSteps + line).takeLast(4)
                                 }
                             },
+                            // 「操作手机」pill lit → force the secondary display so it runs without
+                            // disturbing the main screen; otherwise honor the owner's channel choice.
+                            phoneMode || preferredSecondary,
                         )
                     } catch (cancelled: CancellationException) {
                         if (!executionStopping) throw cancelled
@@ -521,6 +532,9 @@ fun ProactiveHubScreen(
             draft = ""
             focus.clearFocus()
             when {
+                // Explicit「操作手机」mode: whatever the owner types is handed straight to the
+                // phone agent (secondary display preferred) — no intent guessing, no missed triggers.
+                phoneMode -> runPhoneTask(null, clean)
                 ProactiveChatIntents.wantsCalendarReminder(clean) -> {
                     val candidate = snapshot.proposals.firstOrNull {
                         it.status == ProposalStatus.PENDING && ProactiveActions.calendarDraftFor(it) != null
@@ -587,9 +601,10 @@ fun ProactiveHubScreen(
             total == 0 || (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= total - 2
         }
     }
-    // Opening the page / switching category lands on the latest message; afterwards only
-    // auto-follow when the owner is already near the newest row, so scrolling up through
-    // history is never yanked away by a new message or tool progress update.
+    // Opening the page / switching category lands on the true end of the stream — not on the
+    // top edge of the newest row, so a bubble taller than the viewport still shows its tail.
+    // Afterwards only auto-follow when the owner is already near the newest row, so scrolling
+    // up through history is never yanked away by a new message or tool progress update.
     LaunchedEffect(totalRows, focusProposalId, activeCategory) {
         if (totalRows <= 0) return@LaunchedEffect
         if (focusProposalId != null) return@LaunchedEffect
@@ -597,13 +612,17 @@ fun ProactiveHubScreen(
         lastCategory = activeCategory
         when {
             !initialScrollDone || categoryChanged -> {
-                runCatching { listState.scrollToItem(totalRows - 1) }
+                // Wait until this row set has been measured once, then pin the stream end.
+                runCatching {
+                    snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it == totalRows }
+                    listState.jumpToStreamEnd()
+                }
                 initialScrollDone = true
                 lastScrollRows = totalRows
             }
             totalRows != lastScrollRows -> {
                 lastScrollRows = totalRows
-                if (nearBottom) runCatching { listState.animateScrollToItem(totalRows - 1) }
+                if (nearBottom) runCatching { listState.animateToStreamEnd() }
             }
         }
     }
@@ -668,6 +687,20 @@ fun ProactiveHubScreen(
         if (visibleUnreadIds.isEmpty() || showSearch) return@LaunchedEffect
         delay(900L)
         store.markMessagesRead(visibleUnreadIds)
+    }
+    // 「↑ N 条未读」：oldest still-pending unread reminder in the current category. It is only
+    // surfaced while that first unread sits above the viewport (e.g. the list opened at the
+    // bottom), and disappears as soon as the bubble scrolls into view or everything is read.
+    val unreadIds = remember(snapshot.chatMessages, snapshot.proposals, activeCategory, quietHours) {
+        ProactiveStream.unreadMessages(snapshot.chatMessages, snapshot.proposals, activeCategory, quietHours)
+            .map { it.id }
+            .toSet()
+    }
+    val unreadAnchor by remember(streamItems, unreadIds, searchHit) {
+        derivedStateOf {
+            if (searchHit != null) null
+            else ProactiveStream.unreadJumpAnchor(streamItems, listState.firstVisibleItemIndex, unreadIds)
+        }
     }
     val showPermissionGuide = !guideDismissed && (!permissions.listenerReady || !permissions.postNotifyReady)
 
@@ -958,6 +991,38 @@ fun ProactiveHubScreen(
                 }
             }
             }
+            // WeChat-style「↑ N 条未读」: solid capsule at the top-right of the stream that jumps
+            // to the oldest unread reminder and flashes it via the existing highlight.
+            unreadAnchor?.let { anchor ->
+                Surface(
+                    onClick = {
+                        scope.launch {
+                            runCatching { listState.animateScrollToItem(anchor.index) }
+                            highlightedMessageId = anchor.messageId
+                        }
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.brandPrimary,
+                    border = if (colors.isDark) BorderStroke(1.dp, colors.outlineSubtle) else null,
+                    shadowElevation = if (colors.isDark) 0.dp else 3.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 10.dp, end = 14.dp)
+                        .semantics {
+                            contentDescription = "跳到第一条未读消息（共 ${anchor.count} 条未读）"
+                        },
+                ) {
+                    Text(
+                        text = "↑ ${anchor.count} 条未读",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onBrandPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                }
+            }
             if (!nearBottom && totalRows > 0) {
                 Surface(
                     onClick = {
@@ -1001,6 +1066,29 @@ fun ProactiveHubScreen(
                 shadowElevation = if (colors.isDark) 0.dp else 2.5.dp,
                 border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
             ) {
+                Column(Modifier.fillMaxWidth()) {
+                    // Explicit「操作手机」toggle: a slim solid pill above the input. Lit → every
+                    // outgoing instruction skips intent guessing and runs as a real phone task
+                    // (secondary display preferred, so it does not disturb the main screen).
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 8.dp, end = 8.dp, top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PhoneModePill(active = phoneMode, onClick = { phoneMode = !phoneMode })
+                        if (phoneMode) {
+                            Text(
+                                text = "下一条指令直接交给 Vela 在副屏执行",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1059,7 +1147,8 @@ fun ProactiveHubScreen(
                     ) {
                         if (draft.isEmpty()) {
                             Text(
-                                text = "回复 Vela，或让它帮你查文件、记日历…",
+                                text = if (phoneMode) "告诉 Vela 要操作什么，直接交给它去办…"
+                                else "回复 Vela，或让它帮你查文件、记日历…",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = colors.textSecondary.copy(alpha = 0.7f),
                                 maxLines = 1,
@@ -1097,6 +1186,7 @@ fun ProactiveHubScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -1162,6 +1252,90 @@ fun ProactiveHubScreen(
                 TextButton(onClick = { confirmArchive = false }) { Text("关闭") }
             },
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stream-end scrolling + composer helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Lands on the true end of the stream. `scrollToItem(last)` alone pins the final row's top
+ * edge to the viewport top, so a bubble taller than the viewport would only show its opening
+ * lines; we then consume whatever scroll range remains below the fold until its tail is in.
+ */
+private suspend fun LazyListState.jumpToStreamEnd() {
+    val total = layoutInfo.totalItemsCount
+    if (total <= 0) return
+    val last = total - 1
+    scrollToItem(last)
+    withFrameNanos { }
+    repeat(3) {
+        val tail = layoutInfo.visibleItemsInfo.lastOrNull { it.index == last } ?: return
+        val overflow = tail.offset + tail.size - (layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding)
+        if (overflow <= 0) return
+        scrollBy(overflow.toFloat() + 1f)
+        withFrameNanos { }
+    }
+}
+
+/** Smooth variant of [jumpToStreamEnd] used when a new message arrives while near the bottom. */
+private suspend fun LazyListState.animateToStreamEnd() {
+    val total = layoutInfo.totalItemsCount
+    if (total <= 0) return
+    val last = total - 1
+    animateScrollToItem(last)
+    withFrameNanos { }
+    repeat(3) {
+        val tail = layoutInfo.visibleItemsInfo.lastOrNull { it.index == last } ?: return
+        val overflow = tail.offset + tail.size - (layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding)
+        if (overflow <= 0) return
+        animateScrollBy(overflow.toFloat() + 1f)
+        withFrameNanos { }
+    }
+}
+
+/** Slim solid capsule toggling「操作手机」mode in the composer. */
+@Composable
+private fun PhoneModePill(
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = VelaThemeTokens.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = if (active) colors.brandPrimary else colors.surfaceElevated,
+        border = if (active) null else BorderStroke(1.dp, colors.outlineSubtle),
+        modifier = modifier.semantics {
+            contentDescription = if (active) {
+                "操作手机模式已开启，点击关闭"
+            } else {
+                "开启操作手机模式：发送的指令直接交给 Vela 操作手机"
+            }
+        },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (active) colors.onBrandPrimary else colors.mintPulse),
+            )
+            Text(
+                text = if (active) "操作手机 · 副屏优先" else "操作手机",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (active) colors.onBrandPrimary else colors.textSecondary,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }
 

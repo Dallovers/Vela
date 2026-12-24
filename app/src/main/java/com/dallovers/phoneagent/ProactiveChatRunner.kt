@@ -74,6 +74,21 @@ sealed interface ProactivePhoneOutcome {
     data class Failed(val message: String) : ProactivePhoneOutcome
 }
 
+/** Tool name exposed to the proactive chat model so spoken instructions really operate the phone. */
+internal const val PROACTIVE_PHONE_TOOL_NAME = "run_phone_task"
+
+/**
+ * Bridge behind the model's `run_phone_task` tool: executes a real phone task through
+ * [AgentController.executeProactivePhoneTask] and reports progress/questions back into the chat.
+ */
+internal fun interface ProactivePhoneToolExecutor {
+    suspend fun execute(
+        goal: String,
+        onProgress: (String) -> Unit,
+        onQuestion: (String) -> Unit,
+    ): ProactivePhoneOutcome
+}
+
 /**
  * Runs a phone task requested from the Proactive Chat with the same agent loop as the main
  * chat (`AgentController.executeProactivePhoneTask`), reporting steps and clarifications back
@@ -85,6 +100,7 @@ fun interface ProactivePhoneRunner {
         context: String,
         onQuestion: (String) -> Unit,
         onStep: (Int, String) -> Unit,
+        preferSecondary: Boolean,
     ): ProactivePhoneOutcome
 }
 
@@ -303,7 +319,9 @@ internal class ProactiveStreamingTransport(
  * One proactive chat turn with the same file tools as the main conversation:
  * streams text deltas immediately, runs `list_directory / read_text / read_file /
  * write_text / edit_text` through [FileTools] (writes go through the confirm card),
- * feeds results back to the model and repeats until a final answer arrives.
+ * plus the `run_phone_task` tool when [phoneExecutor] is wired so spoken instructions
+ * ("去学习通看看有没有作业", "帮我查下美团订单") really operate the phone; feeds results
+ * back to the model and repeats until a final answer arrives.
  */
 internal class ProactiveChatRunner(
     private val transport: ProactiveChatTransport = ProactiveStreamingTransport(),
@@ -314,14 +332,22 @@ internal class ProactiveChatRunner(
         tools: FileTools?,
         onDelta: (String) -> Unit,
         onStep: (ProactiveToolStep) -> Unit,
+        phoneExecutor: ProactivePhoneToolExecutor? = null,
     ): String {
         val conversation = JSONArray(messages.toString())
-        if (tools != null && tools.description.isNotBlank() && conversation.length() > 0) {
+        if (conversation.length() > 0) {
             val first = conversation.optJSONObject(0)
             if (first?.optString("role") == "system") {
                 val base = first.optString("content")
-                if (!base.contains(tools.description)) {
-                    first.put("content", "$base\n${tools.description}")
+                val additions = ArrayList<String>(2)
+                if (tools != null && tools.description.isNotBlank() && !base.contains(tools.description)) {
+                    additions += tools.description
+                }
+                if (phoneExecutor != null && !base.contains(PHONE_TOOL_GUIDE)) {
+                    additions += PHONE_TOOL_GUIDE
+                }
+                if (additions.isNotEmpty()) {
+                    first.put("content", base + additions.joinToString("") { "\n$it" })
                 }
             }
         }
@@ -337,8 +363,14 @@ internal class ProactiveChatRunner(
                 thinking = settings.thinking,
                 actionTool = null,
             )
+            val toolSchema = JSONArray()
             if (tools != null) {
-                body.put("tools", WorkspaceFileTools.schema())
+                val fileSchema = WorkspaceFileTools.schema()
+                for (i in 0 until fileSchema.length()) toolSchema.put(fileSchema.get(i))
+            }
+            if (phoneExecutor != null) toolSchema.put(phoneToolSchema())
+            if (toolSchema.length() > 0) {
+                body.put("tools", toolSchema)
                 body.put("tool_choice", "auto")
             }
             val outcome = transport.stream(settings, body, onDelta)
@@ -349,7 +381,7 @@ internal class ProactiveChatRunner(
                 require(outcome.finishReason == "stop" && text.isNotEmpty()) { "回复未完整结束，请重试" }
                 return text
             }
-            if (tools == null) {
+            if (tools == null && phoneExecutor == null) {
                 val text = outcome.text.trim()
                 if (text.isNotEmpty()) return text
                 error("模型返回了不可用的工具调用")
@@ -357,7 +389,7 @@ internal class ProactiveChatRunner(
             if (callsLeft <= 0) {
                 val text = outcome.text.trim()
                 if (text.isNotEmpty()) return text
-                error("本轮文件操作次数已用完")
+                error(if (tools == null) "本轮操作次数已用完" else "本轮文件操作次数已用完")
             }
             val assistantMsg = JSONObject()
                 .put("role", "assistant")
@@ -382,8 +414,13 @@ internal class ProactiveChatRunner(
             calls.forEach { call ->
                 callsLeft--
                 val args = runCatching { JSONObject(call.arguments.trim().ifEmpty { "{}" }) }.getOrNull()
+                val isPhoneCall = call.name == PROACTIVE_PHONE_TOOL_NAME
                 val result: JSONObject = when {
                     args == null -> JSONObject().put("error", "工具参数不是合法 JSON")
+                    isPhoneCall && phoneExecutor != null ->
+                        executePhoneTool(call, args, phoneExecutor, onStep)
+                    isPhoneCall -> JSONObject().put("error", "当前没有可用的手机操作通道")
+                    tools == null -> JSONObject().put("error", "文件工具未连接")
                     else -> try {
                         tools.executeAsync(call.name, args)
                     } catch (cancelled: CancellationException) {
@@ -392,7 +429,9 @@ internal class ProactiveChatRunner(
                         JSONObject().put("error", error.message?.take(200) ?: "文件操作失败，请检查路径、权限或文件格式")
                     }
                 }
-                onStep(describeProactiveToolStep(call.name, args, result))
+                if (!isPhoneCall || phoneExecutor == null) {
+                    onStep(describeProactiveToolStep(call.name, args, result))
+                }
                 conversation.put(
                     JSONObject()
                         .put("role", "tool")
@@ -403,8 +442,114 @@ internal class ProactiveChatRunner(
         }
     }
 
+    /** Runs `run_phone_task` against the real phone agent and returns an honest result payload. */
+    private suspend fun executePhoneTool(
+        call: ProactiveStreamToolCall,
+        args: JSONObject,
+        executor: ProactivePhoneToolExecutor,
+        onStep: (ProactiveToolStep) -> Unit,
+    ): JSONObject {
+        val goal = args.optString("goal").trim()
+        if (goal.isEmpty()) {
+            onStep(ProactiveToolStep(name = call.name, label = "手机操作目标为空", done = true, ok = false))
+            return JSONObject().put("error", "goal 不能为空：请写清要操作的完整目标")
+        }
+        val cleanGoal = goal.replace(Regex("\\s+"), " ").trim()
+        onStep(ProactiveToolStep(name = call.name, label = "准备操作手机：${cleanGoal.take(48)}", done = false, ok = true))
+        val outcome: ProactivePhoneOutcome = try {
+            executor.execute(
+                goal = goal,
+                onProgress = { line ->
+                    onStep(
+                        ProactiveToolStep(
+                            name = call.name,
+                            label = line.replace(Regex("\\s+"), " ").trim().take(80),
+                            done = false,
+                            ok = true,
+                        ),
+                    )
+                },
+                onQuestion = { prompt ->
+                    onStep(
+                        ProactiveToolStep(
+                            name = call.name,
+                            label = "需要你确认：${prompt.replace(Regex("\\s+"), " ").trim().take(72)}",
+                            done = false,
+                            ok = true,
+                        ),
+                    )
+                },
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            ProactivePhoneOutcome.Failed(error.message?.take(160) ?: "手机操作中断")
+        }
+        return when (outcome) {
+            is ProactivePhoneOutcome.Done -> {
+                val summary = outcome.summary.replace(Regex("\\s+"), " ").trim()
+                onStep(
+                    ProactiveToolStep(
+                        name = call.name,
+                        label = "手机操作完成：${summary.ifBlank { "已处理" }.take(56)}",
+                        done = true,
+                        ok = true,
+                    ),
+                )
+                JSONObject()
+                    .put("ok", true)
+                    .put("status", "done")
+                    .put("summary", outcome.summary.take(800))
+            }
+            is ProactivePhoneOutcome.Failed -> {
+                val stopped = STOP_HINT.containsMatchIn(outcome.message)
+                val message = outcome.message.replace(Regex("\\s+"), " ").trim()
+                onStep(
+                    ProactiveToolStep(
+                        name = call.name,
+                        label = if (stopped) "手机操作已停止" else "手机操作未完成：${message.take(48)}",
+                        done = true,
+                        ok = false,
+                    ),
+                )
+                JSONObject()
+                    .put("ok", false)
+                    .put("status", if (stopped) "cancelled" else "failed")
+                    .put("message", outcome.message.take(400))
+            }
+        }
+    }
+
+    private fun phoneToolSchema(): JSONObject = JSONObject().put("type", "function").put(
+        "function",
+        JSONObject()
+            .put("name", PROACTIVE_PHONE_TOOL_NAME)
+            .put("description", PHONE_TOOL_DESCRIPTION)
+            .put(
+                "parameters",
+                JSONObject()
+                    .put("type", "object")
+                    .put(
+                        "properties",
+                        JSONObject().put(
+                            "goal",
+                            JSONObject()
+                                .put("type", "string")
+                                .put("description", "完整、可执行的手机操作目标，带上必要的对象与上文指代，例如“打开学习通查看有没有新作业”“打开设置看看 Wi-Fi 状态”“打开微信给张敬哲发消息：高数作业一点没写”"),
+                        ),
+                    )
+                    .put("required", JSONArray().put("goal"))
+                    .put("additionalProperties", false),
+            ),
+    )
+
     companion object {
         private const val MAX_TOOL_CALLS = 12
+        private val STOP_HINT = Regex("停止|取消|中断|中止|撤回|已暂停")
+        private const val PHONE_TOOL_DESCRIPTION =
+            "真正去操作主人的手机或副屏：打开 App、查看屏幕内容、点击滑动、发消息回消息、签到打卡、下单付款、查订单/作业/通知等。主人用口语让你去做事时调用；纯聊天、只要建议、查文件或记日历不要调用。goal 写清完整目标和指代对象。调用后必须依据返回值：只有 ok=true 且 status=done 才能说已经操作成功，failed/cancelled/暂停要如实说明没办成及原因，严禁在没执行成功前谎称已操作。"
+        private const val PHONE_TOOL_GUIDE =
+            "你可以调用 run_phone_task 工具真正操作主人手机或副屏（打开 App、看屏幕、发消息、签到、查订单/作业等）：主人用口语或指代让你办事时要调用它，而不是只用文字答应。只有工具返回 ok=true/status=done 才能说操作成功；failed/cancelled/暂停必须如实说明原因，严禁谎称已操作。"
     }
 }
 
