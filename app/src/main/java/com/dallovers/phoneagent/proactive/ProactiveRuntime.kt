@@ -210,14 +210,15 @@ object ProactiveRuntime {
                         situation = nudge.proposal.title,
                         assistantPitch = nudge.proposal.summary,
                     )
+                    val demoted = app.feedbackLedger.isDemoted(draft.sourceApp, draft.conversationKey)
                     val proposal = when {
-                        quietNow -> draft.copy(category = ProactiveCategory.ARCHIVED)
+                        quietNow || demoted -> draft.copy(category = ProactiveCategory.ARCHIVED)
                         draft.category == ProactiveCategory.ALL ->
                             draft.copy(category = ProactiveCategoryClassifier.classify(draft))
                         else -> draft
                     }
                     app.proactiveStore.upsertProposal(proposal)
-                    if (!quietNow) runCatching { app.proactiveNotifications.notifyProposal(proposal) }
+                    if (!quietNow && !demoted) runCatching { app.proactiveNotifications.notifyProposal(proposal) }
                 }
             }
         }

@@ -55,12 +55,16 @@ object ScreenshotWatcher {
     private val recognizer by recognizerDelegate
 
     fun hasPermission(context: Context): Boolean {
-        val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            Manifest.permission.READ_MEDIA_IMAGES
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED) {
+                return true
+            }
+            // Android 14+ "选择部分照片" grants only READ_MEDIA_VISUAL_USER_SELECTED.
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+                PackageManager.PERMISSION_GRANTED
         }
-        return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        return context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     }
 
     /** Idempotent: registers the MediaStore observer as soon as read permission is available. */

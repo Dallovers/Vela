@@ -94,7 +94,8 @@ object ProactiveStream {
 
     /**
      * Unread badge per tab: still-pending proactive reminders grouped by their effective
-     * category (so badges shrink as soon as the owner replies, archives or dismisses).
+     * category (so badges shrink as soon as the owner replies, archives, dismisses or
+     * simply reads the bubble).
      */
     fun unreadCounts(
         messages: List<ProactiveChatMessage>,
@@ -108,7 +109,7 @@ object ProactiveStream {
         val byId = proposals.associateBy { it.id }
         val counts = HashMap<ProactiveCategory, Int>()
         messages.forEach { message ->
-            if (message.role != "assistant" || message.proposalId !in pending) return@forEach
+            if (message.role != "assistant" || message.read || message.proposalId !in pending) return@forEach
             val category = effectiveCategory(message, byId, quietHours)
             if (category == ProactiveCategory.ALL || category == ProactiveCategory.ARCHIVED) return@forEach
             counts[category] = (counts[category] ?: 0) + 1

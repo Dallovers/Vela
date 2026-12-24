@@ -106,6 +106,25 @@ internal fun formatPhoneContext(
     return if (breakIndex >= 0 && breakIndex < tail.lastIndex) tail.substring(breakIndex + 1) else tail
 }
 
+/**
+ * Owner-facing explanation of the outcome codes returned by
+ * `ProactiveNotifications.notifyProposal / notifyTestMessage` ("posted", "permission_denied",
+ * "notifications_disabled", "channel_disabled" ...).
+ */
+internal fun testNotificationOutcomeMessage(outcome: String): String = when (outcome.trim()) {
+    "posted" -> "已发送测试通知"
+    "permission_denied" -> "还没有通知权限：打开通知设置后允许 Vela 发送通知"
+    "notifications_disabled" -> "Vela 的通知总开关被关闭了：打开通知设置重新打开"
+    "channel_disabled" -> "「Vela 主动消息」渠道被静音了：打开通知设置把该渠道设为允许"
+    "no_handler" -> "当前环境没有接入通知发送"
+    "" -> "没拿到通知发送结果，请检查通知设置"
+    else -> "没能发出测试通知（$outcome）"
+}
+
+/** True when a failed test notification can be fixed in the per-app notification settings. */
+internal fun testNotificationFailureNeedsSettings(outcome: String): Boolean =
+    outcome.trim() in setOf("permission_denied", "notifications_disabled", "channel_disabled")
+
 /** Deterministic reply for "接下来有什么日程" once calendar permission is granted. */
 internal fun formatUpcomingCalendar(
     events: List<UpcomingEvent>,

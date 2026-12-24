@@ -1,6 +1,7 @@
 package com.dallovers.phoneagent.proactive
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -212,6 +213,90 @@ class ProactiveStoreMergeTest {
         assertTrue(assistant.mergedUpdates.isEmpty())
         assertEquals("", assistant.sourceApp)
         assertEquals(ProactiveCategory.STUDY, state.chatMessages.first { it.id == "old-u" }.category)
+    }
+
+    @Test
+    fun degradedReplyReasonAndRetryPromptSurviveReloadUntilCleared() {
+        val file = File(temp.root, "degraded.json")
+        val store = ProactiveStore(file)
+        store.appendChatMessage(ProactiveChatMessage(role = "user", text = "帮我发微信给张敬哲", timestamp = base))
+        store.appendChatMessage(
+            ProactiveChatMessage(
+                role = "assistant",
+                text = "收到！先用了本地回复\n\n（没连上模型：连接模型失败或超时，请检查网络，先用本地回复）",
+                timestamp = base + 1000,
+                fallbackReason = "连接模型失败或超时，请检查网络",
+                retryPrompt = "帮我发微信给张敬哲",
+            ),
+        )
+        val loaded = ProactiveStore(file).state.value.chatMessages.last { it.role == "assistant" }
+        assertEquals("连接模型失败或超时，请检查网络", loaded.fallbackReason)
+        assertEquals("帮我发微信给张敬哲", loaded.retryPrompt)
+
+        store.clearRetryPrompt(loaded.id)
+        val cleared = ProactiveStore(file).state.value.chatMessages.last { it.role == "assistant" }
+        assertEquals("", cleared.retryPrompt)
+        assertEquals("连接模型失败或超时，请检查网络", cleared.fallbackReason)
+    }
+
+    @Test
+    fun clearArchivedMessagesIncludesQuietHourArchivedBubbles() {
+        val zone = java.time.ZoneId.systemDefault()
+        val night = java.time.ZonedDateTime.of(2026, 12, 21, 23, 40, 0, 0, zone).toInstant().toEpochMilli()
+        val noon = java.time.ZonedDateTime.of(2026, 12, 21, 12, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val file = File(temp.root, "quiet-clear.json")
+        val store = ProactiveStore(file)
+        store.appendChatMessage(
+            ProactiveChatMessage(role = "assistant", text = "夜里提醒", timestamp = night, category = ProactiveCategory.STUDY),
+        )
+        store.appendChatMessage(
+            ProactiveChatMessage(role = "assistant", text = "白天提醒", timestamp = noon, category = ProactiveCategory.STUDY),
+        )
+        val removed = store.clearArchivedMessages("23:00 - 07:30")
+        assertEquals(1, removed)
+        assertEquals(listOf("白天提醒"), store.state.value.chatMessages.map { it.text })
+    }
+
+    @Test
+    fun readStatePersistsAndAllReadTogglesEveryBubble() {
+        val file = File(temp.root, "read.json")
+        val store = ProactiveStore(file)
+        store.addProposal(qqSignIn("p1", 1, conversationKey = "qq:group:1001"))
+        store.addProposal(qqSignIn("p2", 2, title = "高等数学作业", conversationKey = "qq:group:1002"))
+        val first = store.state.value.chatMessages.first { it.proposalId == "p1" }
+        assertFalse(first.read)
+
+        store.setMessageRead(first.id, true)
+        val reloaded = ProactiveStore(file).state.value
+        assertTrue(reloaded.chatMessages.first { it.proposalId == "p1" }.read)
+        assertFalse(reloaded.chatMessages.first { it.proposalId == "p2" }.read)
+
+        store.setMessageRead(first.id, false)
+        assertFalse(ProactiveStore(file).state.value.chatMessages.first { it.proposalId == "p1" }.read)
+        store.markMessagesRead(listOf(first.id))
+        assertTrue(ProactiveStore(file).state.value.chatMessages.first { it.proposalId == "p1" }.read)
+
+        store.markAllRead()
+        assertTrue(
+            ProactiveStore(file).state.value.chatMessages
+                .filter { it.role == "assistant" }
+                .all { it.read },
+        )
+    }
+
+    @Test
+    fun deletingMergedBubbleDropsAllItsPendingProposals() {
+        val file = File(temp.root, "delete.json")
+        val store = ProactiveStore(file)
+        (1..2).forEach { index -> store.addProposal(qqSignIn("merge-$index", index)) }
+        val bubble = store.state.value.chatMessages.single()
+        assertEquals(2, bubble.mergedUpdates.size)
+
+        assertTrue(store.deleteChatMessage(bubble.id))
+        val after = ProactiveStore(file).state.value
+        assertTrue(after.chatMessages.isEmpty())
+        assertTrue(after.proposals.isEmpty())
+        assertFalse(store.deleteChatMessage(bubble.id))
     }
 
     @Test

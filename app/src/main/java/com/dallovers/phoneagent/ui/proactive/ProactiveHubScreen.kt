@@ -4,12 +4,15 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.res.painterResource
 import com.dallovers.phoneagent.R
 import androidx.compose.foundation.horizontalScroll
@@ -31,14 +34,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -108,6 +114,9 @@ fun ProactiveHubScreen(
     quietHours: String = "",
     /** Stops an in-progress in-place phone task (wired to `controller.stop`). */
     onStopPhoneTask: (() -> Unit)? = null,
+    /** Proposal id from a tapped system notification: scroll to its bubble and highlight it. */
+    focusProposalId: String? = null,
+    onFocusConsumed: () -> Unit = {},
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val emptyRecords = remember { MutableStateFlow(emptyList<NotificationRecord>()) }
@@ -150,7 +159,11 @@ fun ProactiveHubScreen(
     var executionJob by remember { mutableStateOf<Job?>(null) }
     var executionStopping by remember { mutableStateOf(false) }
     var guideDismissed by rememberSaveable { mutableStateOf(false) }
-    var retryPrompts by remember { mutableStateOf(mapOf<String, String>()) }
+    var agendaExpanded by rememberSaveable { mutableStateOf(true) }
+    var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+    var initialScrollDone by remember { mutableStateOf(false) }
+    var lastScrollRows by remember { mutableIntStateOf(0) }
+    var lastCategory by remember { mutableStateOf(ProactiveCategory.ALL) }
 
     val quietNow = remember(now, quietHours) {
         ProactiveCategoryClassifier.inQuietHours(now, quietHours)
@@ -171,7 +184,7 @@ fun ProactiveHubScreen(
         else ProactiveStream.visibleMessages(snapshot.chatMessages, activeCategory, proposalsById, quietHours)
     }
     val streamItems = remember(streamMessages, now) { ProactiveStream.withDateCapsules(streamMessages, now) }
-    val archivableCount = remember(snapshot.chatMessages, snapshot.proposals) {
+    val archivableCount = remember(snapshot.chatMessages, snapshot.proposals, quietHours) {
         val decided = snapshot.proposals
             .filter {
                 it.status == ProposalStatus.COMPLETED ||
@@ -180,16 +193,18 @@ fun ProactiveHubScreen(
             }
             .map { it.id }
             .toSet()
-        snapshot.chatMessages.count { it.role == "assistant" && it.proposalId in decided && it.category != ProactiveCategory.ARCHIVED }
-    }
-    val archivedCount = remember(snapshot.chatMessages, snapshot.proposals) {
-        val decided = snapshot.proposals
-            .filter { it.status != ProposalStatus.PENDING || it.level == AutonomyLevel.L1_SILENT }
-            .map { it.id }
-            .toSet()
-        snapshot.chatMessages.count {
-            it.category == ProactiveCategory.ARCHIVED || (it.role == "assistant" && it.proposalId in decided)
+        snapshot.chatMessages.count { msg ->
+            msg.role == "assistant" && msg.proposalId in decided &&
+                ProactiveStream.effectiveCategory(msg, proposalsById, quietHours) != ProactiveCategory.ARCHIVED
         }
+    }
+    val archivedCount = remember(snapshot.chatMessages, snapshot.proposals, quietHours) {
+        snapshot.chatMessages.count { msg ->
+            ProactiveStream.effectiveCategory(msg, proposalsById, quietHours) == ProactiveCategory.ARCHIVED
+        }
+    }
+    val agendaItems = remember(snapshot.proposals, now) {
+        ProactiveAgenda.items(snapshot.proposals, now)
     }
 
     val appendVela: (String, String) -> Unit = { text, source ->
@@ -200,6 +215,62 @@ fun ProactiveHubScreen(
         feedback?.recordDismissal(proposal.sourceApp, proposal.conversationKey)
         if (store.hasProposal(proposal.id)) {
             store.markProposalStatus(proposal.id, ProposalStatus.DISMISSED, "主人点了不用管")
+        }
+    }
+
+    /** Long-press「以后少提醒这类」: mute the thread (or whole app when no thread key), archive its pending cards. */
+    val muteSource: (ProactiveChatMessage, ProactiveProposal?) -> Unit = { message, linked ->
+        val sourceApp = message.sourceApp.ifBlank { linked?.sourceApp.orEmpty() }.trim()
+        val convKey = message.conversationKey.ifBlank { linked?.conversationKey.orEmpty() }.trim()
+        if (sourceApp.isNotEmpty() || convKey.isNotEmpty()) {
+            val label = buildString {
+                val src = linked?.sourceLabel?.ifBlank { message.sourceLabel } ?: message.sourceLabel
+                if (src.isNotBlank()) append(src)
+                val title = linked?.title?.trim().orEmpty()
+                if (title.isNotBlank()) {
+                    if (isNotEmpty()) append(" · ")
+                    append(title.take(20))
+                }
+                if (isEmpty()) append(convKey.ifBlank { sourceApp })
+            }.take(60)
+            if (convKey.isNotBlank()) {
+                feedback?.muteThread(sourceApp, convKey, label)
+            } else {
+                feedback?.muteApp(sourceApp, label)
+            }
+            snapshot.proposals
+                .filter { p ->
+                    p.status == ProposalStatus.PENDING &&
+                        if (convKey.isNotBlank()) p.conversationKey == convKey
+                        else p.sourceApp == sourceApp
+                }
+                .forEach { p ->
+                    if (store.hasProposal(p.id)) {
+                        store.markProposalStatus(p.id, ProposalStatus.DISMISSED, "以后少提醒这类")
+                    }
+                }
+            appendVela(
+                "好的，以后这类提醒我会少打扰；想恢复的话，点右上角「＋ → 规则与权限 → 提醒偏好」里点「恢复」就行。",
+                "提醒偏好",
+            )
+        }
+    }
+
+    val deleteMessage: (ProactiveChatMessage) -> Unit = { message ->
+        if (store.deleteChatMessage(message.id)) {
+            expandedMerges = expandedMerges - message.id
+            Toast.makeText(context, "已删除这条消息", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Ticks / unticks an agenda row: completed rows stay visible ticked until the day ends. */
+    val markAgendaDone: (AgendaItem, Boolean) -> Unit = { item, done ->
+        if (store.hasProposal(item.proposalId)) {
+            if (done) {
+                store.markProposalStatus(item.proposalId, ProposalStatus.COMPLETED, "在今日要事里勾选完成")
+            } else {
+                store.markProposalStatus(item.proposalId, ProposalStatus.PENDING, "在今日要事里恢复为待办")
+            }
         }
     }
 
@@ -234,6 +305,57 @@ fun ProactiveHubScreen(
                     appendVela("没能直接写进系统日历（${write.message.take(60)}），已打开日历编辑器，你确认一下就行。", "系统日历")
                 }
             }
+        }
+    }
+
+    /** 「今日要事」一键全部写进日历：writes every unchecked item in one go and reports once. */
+    val writeAgendaToCalendar: () -> Unit = {
+        val targets = agendaItems.filter { !it.done }
+        if (targets.isNotEmpty()) {
+            var inserted = 0
+            val failures = ArrayList<CalendarWriteOutcome>()
+            var fallbackIntent: Intent? = null
+            targets.forEach { item ->
+                val proposal = proposalsById[item.proposalId] ?: return@forEach
+                val draft = ProactiveActions.calendarDraftFor(proposal) ?: return@forEach
+                when (val outcome = CalendarTool.write(context, draft)) {
+                    is CalendarWriteOutcome.Inserted -> {
+                        inserted++
+                        feedback?.recordAcceptance(proposal.sourceApp, proposal.conversationKey)
+                        if (store.hasProposal(proposal.id)) {
+                            store.markProposalStatus(proposal.id, ProposalStatus.COMPLETED, "从今日要事写入系统日历")
+                        }
+                    }
+                    else -> {
+                        failures += outcome
+                        if (fallbackIntent == null) {
+                            fallbackIntent = when (outcome) {
+                                is CalendarWriteOutcome.NeedPermission -> outcome.fallbackIntent
+                                is CalendarWriteOutcome.NoCalendar -> outcome.fallbackIntent
+                                is CalendarWriteOutcome.Failed -> outcome.fallbackIntent
+                                else -> null
+                            }
+                        }
+                    }
+                }
+            }
+            if (inserted == 0 && failures.isNotEmpty()) {
+                fallbackIntent?.let { launchCalendarEditor(context, it, "打开系统日历确认时间") }
+            }
+            val text = buildString {
+                if (inserted > 0) append("好嘞，已经帮你把 $inserted 件事写进系统日历啦 ✓ 到点前会提醒你。")
+                if (failures.isNotEmpty()) {
+                    if (isNotEmpty()) append("\n")
+                    val needPermission = failures.any { it is CalendarWriteOutcome.NeedPermission }
+                    if (needPermission) {
+                        append("还有 ${failures.size} 件没拿到日历权限，已帮你打开日历编辑器；想以后一键写入，可以在「＋ → 规则与权限」里授权日历读写。")
+                    } else {
+                        val reason = (failures.firstOrNull() as? CalendarWriteOutcome.Failed)?.message?.take(40) ?: "没有可写入的日历账户"
+                        append("还有 ${failures.size} 件没能直接写入（$reason），已经打开日历编辑器让你确认一下。")
+                    }
+                }
+            }
+            if (text.isNotBlank()) appendVela(text, "系统日历")
         }
     }
 
@@ -320,20 +442,18 @@ fun ProactiveHubScreen(
         val clean = rawText.trim()
         if (clean.isNotEmpty() && !replying && !executing) {
             val rawHistory = snapshot.chatMessages
-            val trimmedHistory = if (rawHistory.lastOrNull()?.let { it.role == "user" && it.text == clean } == true) {
+            val historySnapshot = if (retryOf != null) {
+                val degradedIndex = rawHistory.indexOfFirst { it.id == retryOf }
+                val userBeforeId = if (degradedIndex > 0 &&
+                    rawHistory[degradedIndex - 1].let { it.role == "user" && it.text == clean }
+                ) {
+                    rawHistory[degradedIndex - 1].id
+                } else null
+                rawHistory.filterNot { it.id == retryOf || it.id == userBeforeId }
+            } else if (rawHistory.lastOrNull()?.let { it.role == "user" && it.text == clean } == true) {
                 rawHistory.dropLast(1)
             } else {
                 rawHistory
-            }
-            val historySnapshot = if (retryOf != null) {
-                val withoutDegraded = if (trimmedHistory.lastOrNull()?.id == retryOf) trimmedHistory.dropLast(1) else trimmedHistory
-                if (withoutDegraded.lastOrNull()?.let { it.role == "user" && it.text == clean } == true) {
-                    withoutDegraded.dropLast(1)
-                } else {
-                    withoutDegraded
-                }
-            } else {
-                trimmedHistory
             }
             replying = true
             streamingText = ""
@@ -372,13 +492,17 @@ fun ProactiveHubScreen(
                         baseAnswer.isNotBlank() -> baseAnswer
                         else -> fallbackText
                     }
-                    store.appendChatMessage(ProactiveChatMessage(role = "assistant", text = text))
-                    if (failed) {
-                        val id = store.state.value.chatMessages.lastOrNull()?.id
-                        if (id != null) retryPrompts = retryPrompts + (id to clean)
-                    } else if (retryOf != null) {
-                        retryPrompts = retryPrompts - retryOf
-                    }
+                    // Degraded bubbles persist reason + original prompt so「重试」survives
+                    // leaving the page / process restarts and works on the stored message.
+                    store.appendChatMessage(
+                        ProactiveChatMessage(
+                            role = "assistant",
+                            text = text,
+                            fallbackReason = if (failed) failureReason.take(120) else "",
+                            retryPrompt = if (failed) clean.take(800) else "",
+                        ),
+                    )
+                    if (retryOf != null) store.clearRetryPrompt(retryOf)
                 }
                 if (replyTurn == turn) {
                     replying = false
@@ -463,8 +587,87 @@ fun ProactiveHubScreen(
             total == 0 || (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= total - 2
         }
     }
-    LaunchedEffect(totalRows) {
-        if (totalRows > 0 && nearBottom) runCatching { listState.animateScrollToItem(totalRows - 1) }
+    // Opening the page / switching category lands on the latest message; afterwards only
+    // auto-follow when the owner is already near the newest row, so scrolling up through
+    // history is never yanked away by a new message or tool progress update.
+    LaunchedEffect(totalRows, focusProposalId, activeCategory) {
+        if (totalRows <= 0) return@LaunchedEffect
+        if (focusProposalId != null) return@LaunchedEffect
+        val categoryChanged = activeCategory != lastCategory
+        lastCategory = activeCategory
+        when {
+            !initialScrollDone || categoryChanged -> {
+                runCatching { listState.scrollToItem(totalRows - 1) }
+                initialScrollDone = true
+                lastScrollRows = totalRows
+            }
+            totalRows != lastScrollRows -> {
+                lastScrollRows = totalRows
+                if (nearBottom) runCatching { listState.animateScrollToItem(totalRows - 1) }
+            }
+        }
+    }
+    // Tapped system notification: jump to the matching bubble (switching tab when it is
+    // hidden in 已归档 / another category) and highlight it briefly.
+    LaunchedEffect(focusProposalId, snapshot.chatMessages, activeCategory, showSearch, streamItems.size) {
+        val targetId = focusProposalId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val target = snapshot.chatMessages.lastOrNull { msg ->
+            msg.proposalId == targetId || msg.mergedUpdates.any { it.proposalId == targetId }
+        }
+        if (target == null) {
+            onFocusConsumed()
+            return@LaunchedEffect
+        }
+        val category = ProactiveStream.effectiveCategory(target, proposalsById, quietHours)
+        val visible = when (activeCategory) {
+            ProactiveCategory.ALL -> category != ProactiveCategory.ARCHIVED
+            ProactiveCategory.ARCHIVED -> category == ProactiveCategory.ARCHIVED
+            else -> category == activeCategory
+        }
+        if (!visible) {
+            selectedCategoryWire = category.wireName
+            showSearch = false
+            searchQuery = ""
+            return@LaunchedEffect
+        }
+        if (showSearch) {
+            showSearch = false
+            searchQuery = ""
+            return@LaunchedEffect
+        }
+        val index = streamItems.indexOfFirst { it is ProactiveStreamItem.Bubble && it.message.id == target.id }
+        if (index < 0) {
+            onFocusConsumed()
+            return@LaunchedEffect
+        }
+        highlightedMessageId = target.id
+        initialScrollDone = true
+        lastScrollRows = totalRows
+        lastCategory = activeCategory
+        runCatching { listState.animateScrollToItem(index) }
+        onFocusConsumed()
+    }
+    LaunchedEffect(highlightedMessageId) {
+        val id = highlightedMessageId ?: return@LaunchedEffect
+        delay(2800L)
+        if (highlightedMessageId == id) highlightedMessageId = null
+    }
+    // Bubbles the owner is actually looking at count as read after a short dwell, so the
+    // unread badges really go away without having to reply or dismiss every reminder.
+    val visibleUnreadIds by remember(streamItems) {
+        derivedStateOf {
+            listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                (streamItems.getOrNull(info.index) as? ProactiveStreamItem.Bubble)
+                    ?.message
+                    ?.takeIf { it.role == "assistant" && !it.read && it.proposalId.isNotBlank() }
+                    ?.id
+            }
+        }
+    }
+    LaunchedEffect(visibleUnreadIds, activeCategory, showSearch) {
+        if (visibleUnreadIds.isEmpty() || showSearch) return@LaunchedEffect
+        delay(900L)
+        store.markMessagesRead(visibleUnreadIds)
     }
     val showPermissionGuide = !guideDismissed && (!permissions.listenerReady || !permissions.postNotifyReady)
 
@@ -524,28 +727,57 @@ fun ProactiveHubScreen(
             )
         }
 
-        // Row 2 = Single-row solid category pills
+        // Row 2 = Single-row solid category pills + fixed compact「全部已读」at the right edge
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = VelaSpacing.lg, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ProactiveCategory.tabs.forEach { tab ->
-                CategoryPill(
-                    label = tab.label,
-                    selected = tab == activeCategory,
-                    badge = unread[tab] ?: 0,
-                    onClick = {
-                        selectedCategoryWire = tab.wireName
-                        if (showSearch) {
-                            showSearch = false
-                            searchQuery = ""
-                        }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ProactiveCategory.tabs.forEach { tab ->
+                    CategoryPill(
+                        label = tab.label,
+                        selected = tab == activeCategory,
+                        badge = unread[tab] ?: 0,
+                        onClick = {
+                            selectedCategoryWire = tab.wireName
+                            if (showSearch) {
+                                showSearch = false
+                                searchQuery = ""
+                            }
+                        },
+                    )
+                }
+            }
+            val unreadTotal = unread[ProactiveCategory.ALL] ?: 0
+            if (unreadTotal > 0) {
+                Surface(
+                    onClick = { store.markAllRead() },
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.mintContainer,
+                    border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.45f)),
+                    modifier = Modifier.semantics {
+                        contentDescription = "全部标为已读（$unreadTotal 条未读）"
                     },
-                )
+                ) {
+                    Text(
+                        text = "全部已读",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onMintContainer,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
 
@@ -584,6 +816,21 @@ fun ProactiveHubScreen(
             )
         }
 
+        // Pinned today/tomorrow deadlines: tick one off or write them all into the calendar.
+        if (agendaItems.isNotEmpty() &&
+            activeCategory != ProactiveCategory.ARCHIVED &&
+            searchHit == null
+        ) {
+            TodayAgendaCard(
+                items = agendaItems,
+                now = now,
+                expanded = agendaExpanded,
+                onToggleExpanded = { agendaExpanded = !agendaExpanded },
+                onToggleDone = { item, done -> markAgendaDone(item, done) },
+                onWriteAll = writeAgendaToCalendar,
+            )
+        }
+
         // Chat stream (oldest -> newest), with a "back to bottom" pill when reading older history
         Box(
             modifier = Modifier
@@ -614,7 +861,11 @@ fun ProactiveHubScreen(
                     is ProactiveStreamItem.Bubble -> {
                         val message = item.message
                         if (message.role == "user") {
-                            UserProactiveBubble(message, now)
+                            UserProactiveBubble(
+                                message = message,
+                                now = now,
+                                onDelete = { deleteMessage(message) },
+                            )
                         } else {
                             val linked = proposalsById[message.proposalId]
                             val showChips = linked != null &&
@@ -627,12 +878,24 @@ fun ProactiveHubScreen(
                                 }
                                 quickChipsFor(linked, hasDeadline)
                             } else emptyList()
-                            val retryPrompt = retryPrompts[message.id]
+                            val retryPrompt = message.retryPrompt.takeIf { it.isNotBlank() }
+                            val previousUserPrompt = remember(message.id, snapshot.chatMessages) {
+                                val index = snapshot.chatMessages.indexOfFirst { it.id == message.id }
+                                if (index > 0) {
+                                    snapshot.chatMessages.subList(0, index)
+                                        .lastOrNull { it.role == "user" }
+                                        ?.text?.trim()?.takeIf { it.isNotEmpty() }
+                                } else null
+                            }
+                            val regeneratePrompt = retryPrompt ?: previousUserPrompt
+                            val hasSource = message.sourceApp.ifBlank { linked?.sourceApp.orEmpty() }.isNotBlank() ||
+                                message.conversationKey.ifBlank { linked?.conversationKey.orEmpty() }.isNotBlank()
                             VelaProactiveBubble(
                                 message = message,
                                 linked = linked,
                                 now = now,
                                 expandedMerge = message.id in expandedMerges,
+                                highlighted = message.id == highlightedMessageId,
                                 chips = chips,
                                 onToggleMerge = {
                                     expandedMerges = if (message.id in expandedMerges) {
@@ -650,6 +913,20 @@ fun ProactiveHubScreen(
                                 },
                                 onRetry = retryPrompt?.let { prompt ->
                                     { startChatReply(prompt, message.id) }
+                                },
+                                onRegenerate = regeneratePrompt?.let { prompt ->
+                                    { startChatReply(prompt, message.id) }
+                                },
+                                onDelete = { deleteMessage(message) },
+                                onMute = if (hasSource) {
+                                    { muteSource(message, linked) }
+                                } else null,
+                                onToggleRead = { store.setMessageRead(message.id, !message.read) },
+                                isRead = message.read,
+                                onTap = {
+                                    if (!message.read && message.proposalId.isNotBlank()) {
+                                        store.setMessageRead(message.id, true)
+                                    }
                                 },
                             )
                         }
@@ -831,6 +1108,7 @@ fun ProactiveHubScreen(
             onTestNotification = onTestNotification,
             onDismiss = { showRules = false },
             quietHours = quietHours,
+            feedback = feedback,
         )
     }
     if (showHistory && history != null) {
@@ -861,7 +1139,7 @@ fun ProactiveHubScreen(
                     )
                     TextButton(
                         onClick = {
-                            store.clearArchivedMessages()
+                            store.clearArchivedMessages(quietHours)
                             confirmArchive = false
                         },
                         enabled = archivedCount > 0,
@@ -979,6 +1257,156 @@ private fun CategoryPill(label: String, selected: Boolean, badge: Int, onClick: 
                     fontWeight = FontWeight.SemiBold,
                     color = if (selected) selectedFg.copy(alpha = 0.85f) else colors.textSecondary,
                     maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/** Pinned「今日要事」bar: today/tomorrow deadlines with tick-off + one-tap calendar write. */
+@Composable
+private fun TodayAgendaCard(
+    items: List<AgendaItem>,
+    now: Long,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onToggleDone: (AgendaItem, Boolean) -> Unit,
+    onWriteAll: () -> Unit,
+) {
+    val colors = VelaThemeTokens.colors
+    val pendingCount = items.count { !it.done }
+    val shown = if (expanded) items.take(3) else items.take(1)
+    val remaining = items.size - shown.size
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceCard,
+        border = BorderStroke(1.dp, colors.outlineSubtle),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "今日要事",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = if (pendingCount > 0) "$pendingCount 件待办" else "都完成了",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                )
+                Spacer(Modifier.weight(1f))
+                if (pendingCount > 0) {
+                    Surface(
+                        onClick = onWriteAll,
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.mintPulse,
+                    ) {
+                        Text(
+                            text = "全部写进日历",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onMintPulse,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onToggleExpanded,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                ) {
+                    Text(
+                        text = if (expanded) "收起" else "展开",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                    )
+                }
+            }
+            shown.forEach { item ->
+                val urgent = !item.done && item.deadlineAt - now in 0..12L * 60L * 60L * 1000L
+                Surface(
+                    onClick = { onToggleDone(item, !item.done) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.bgCanvas,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(if (item.done) colors.mintPulse else colors.surfaceElevated),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (item.done) {
+                                Text(
+                                    text = "✓",
+                                    color = colors.onMintPulse,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (item.done) colors.textSecondary else colors.textPrimary,
+                                textDecoration = if (item.done) TextDecoration.LineThrough else null,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = item.deadlineLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = when {
+                                        item.done -> colors.textSecondary
+                                        urgent -> colors.danger
+                                        else -> colors.warning
+                                    },
+                                )
+                                if (item.sourceLabel.isNotBlank()) {
+                                    Text(
+                                        text = item.sourceLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (remaining > 0) {
+                Text(
+                    text = if (expanded) "还有 $remaining 件，到聊天流里看" else "还有 $remaining 件，点「展开」查看",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
                 )
             }
         }
@@ -1177,25 +1605,59 @@ private fun QuickPromptChip(text: String, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun UserProactiveBubble(message: ProactiveChatMessage, now: Long) {
+private fun UserProactiveBubble(
+    message: ProactiveChatMessage,
+    now: Long,
+    onDelete: (() -> Unit)? = null,
+) {
     val colors = VelaThemeTokens.colors
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var menuOpen by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp, 4.dp, 18.dp, 18.dp),
-            color = colors.userBubble,
-            modifier = Modifier.widthIn(max = 300.dp),
-        ) {
-            Text(
-                text = message.text,
-                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
-                color = colors.onUserBubble,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            )
+        Box {
+            Surface(
+                shape = RoundedCornerShape(18.dp, 4.dp, 18.dp, 18.dp),
+                color = colors.userBubble,
+                modifier = Modifier
+                    .widthIn(max = 300.dp)
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = { menuOpen = true },
+                    ),
+            ) {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
+                    color = colors.onUserBubble,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("复制") },
+                    onClick = {
+                        menuOpen = false
+                        clipboard.setText(AnnotatedString(message.text))
+                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                    },
+                )
+                if (onDelete != null) {
+                    DropdownMenuItem(
+                        text = { Text("删除这条", color = colors.danger) },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        },
+                    )
+                }
+            }
         }
         Text(
             text = relativeTime(message.timestamp, now),
@@ -1205,6 +1667,7 @@ private fun UserProactiveBubble(message: ProactiveChatMessage, now: Long) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VelaProactiveBubble(
     message: ProactiveChatMessage,
@@ -1217,8 +1680,18 @@ private fun VelaProactiveBubble(
     onDismiss: () -> Unit,
     onOpenChat: (() -> Unit)?,
     onRetry: (() -> Unit)? = null,
+    onRegenerate: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    onMute: (() -> Unit)? = null,
+    onToggleRead: (() -> Unit)? = null,
+    isRead: Boolean = false,
+    onTap: () -> Unit = {},
+    highlighted: Boolean = false,
 ) {
     val colors = VelaThemeTokens.colors
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var menuOpen by remember { mutableStateOf(false) }
     val zonedNow = remember(now) {
         java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(now), java.time.ZoneId.systemDefault())
     }
@@ -1266,7 +1739,7 @@ private fun VelaProactiveBubble(
             )
         }
 
-        // Bubble with vertical timeline accent bar + soft-shadow pure solid card
+        // Bubble with vertical timeline accent bar + soft-shadow pure solid card (UI 2.0)
         Row(
             modifier = Modifier.height(IntrinsicSize.Min).padding(start = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1283,89 +1756,151 @@ private fun VelaProactiveBubble(
                     .clip(RoundedCornerShape(999.dp))
                     .background(accentColor),
             )
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = colors.surfaceCard,
-                shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-                border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
-                modifier = Modifier.weight(1f, fill = false).widthIn(max = 332.dp),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            Box(modifier = Modifier.weight(1f, fill = false)) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (highlighted) colors.mintContainer else colors.surfaceCard,
+                    shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                    border = if (highlighted) {
+                        BorderStroke(1.5.dp, colors.brandPrimary)
+                    } else {
+                        BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle)
+                    },
+                    modifier = Modifier
+                        .widthIn(max = 332.dp)
+                        .combinedClickable(
+                            onClick = onTap,
+                            onLongClick = { menuOpen = true },
+                        ),
                 ) {
-                    // L2 bold headline (max 2 lines)
-                    val headline = linked?.title?.trim().orEmpty()
-                    if (headline.isNotBlank()) {
-                        Text(
-                            text = headline,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    // L3 highlight capsules
-                    if (deadline != null || attachment.isNotBlank()) {
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (deadline != null) DeadlineCapsule(deadline)
-                            if (attachment.isNotBlank()) AttachmentCapsule(attachment)
+                    Column(
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        // L2 bold headline (max 2 lines)
+                        val headline = linked?.title?.trim().orEmpty()
+                        if (headline.isNotBlank()) {
+                            Text(
+                                text = headline,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                    }
-                    // L4 rich text body
-                    ProactiveRichText(message.text)
-
-                    // Anti-flood merged updates fold bar
-                    if (message.mergedUpdates.isNotEmpty()) {
-                        MergedUpdatesPanel(
-                            message = message,
-                            expanded = expandedMerge,
-                            onToggle = onToggleMerge,
-                        )
-                    }
-
-                    // Inline compact action chips inside the card for crisp scannability
-                    if ((isPending && (chips.isNotEmpty() || linked != null)) || onRetry != null) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 2.dp)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (onRetry != null) {
-                                QuickReplyChip(label = "重试", emphasized = true, onClick = onRetry)
+                        // L3 highlight capsules
+                        if (deadline != null || attachment.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (deadline != null) DeadlineCapsule(deadline)
+                                if (attachment.isNotBlank()) AttachmentCapsule(attachment)
                             }
-                            chips.forEach { chip ->
-                                QuickReplyChip(
-                                    label = chip.label,
-                                    emphasized = chip.kind == QuickChipKind.CALENDAR,
-                                    onClick = { onChip(chip) },
-                                )
-                            }
-                            if (isPending) {
-                                if (onOpenChat != null) {
+                        }
+                        // L4 rich text body
+                        ProactiveRichText(message.text)
+
+                        // Anti-flood merged updates fold bar
+                        if (message.mergedUpdates.isNotEmpty()) {
+                            MergedUpdatesPanel(
+                                message = message,
+                                expanded = expandedMerge,
+                                onToggle = onToggleMerge,
+                            )
+                        }
+
+                        // Inline compact action chips inside the card for crisp scannability
+                        if ((isPending && (chips.isNotEmpty() || linked != null)) || onRetry != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (onRetry != null) {
+                                    QuickReplyChip(label = "重试", emphasized = true, onClick = onRetry)
+                                }
+                                chips.forEach { chip ->
+                                    QuickReplyChip(
+                                        label = chip.label,
+                                        emphasized = chip.kind == QuickChipKind.CALENDAR,
+                                        onClick = { onChip(chip) },
+                                    )
+                                }
+                                if (isPending) {
+                                    if (onOpenChat != null) {
+                                        TextButton(
+                                            onClick = onOpenChat,
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text("转到对话", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                                        }
+                                    }
                                     TextButton(
-                                        onClick = onOpenChat,
+                                        onClick = onDismiss,
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                     ) {
-                                        Text("转到对话", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                                        Text("忽略", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
                                     }
-                                }
-                                TextButton(
-                                    onClick = onDismiss,
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                ) {
-                                    Text("忽略", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
                                 }
                             }
                         }
+                    }
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(
+                        text = { Text("复制文字") },
+                        onClick = {
+                            menuOpen = false
+                            val copyText = buildString {
+                                val headline = linked?.title?.trim().orEmpty()
+                                if (headline.isNotBlank()) append(headline).append('\n')
+                                append(message.text)
+                            }
+                            clipboard.setText(AnnotatedString(copyText))
+                            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                    if (onRegenerate != null) {
+                        DropdownMenuItem(
+                            text = { Text("重新生成") },
+                            onClick = {
+                                menuOpen = false
+                                onRegenerate()
+                            },
+                        )
+                    }
+                    if (onToggleRead != null) {
+                        DropdownMenuItem(
+                            text = { Text(if (isRead) "标为未读" else "标为已读") },
+                            onClick = {
+                                menuOpen = false
+                                onToggleRead()
+                            },
+                        )
+                    }
+                    if (onMute != null) {
+                        DropdownMenuItem(
+                            text = { Text("以后少提醒这类") },
+                            onClick = {
+                                menuOpen = false
+                                onMute()
+                            },
+                        )
+                    }
+                    if (onDelete != null) {
+                        DropdownMenuItem(
+                            text = { Text("删除这条", color = colors.danger) },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            },
+                        )
                     }
                 }
             }
@@ -1984,6 +2519,7 @@ private data class ProactivePermissionState(
     val postNotifyReady: Boolean,
     val mediaReady: Boolean,
     val calendarReady: Boolean,
+    val batteryUnrestricted: Boolean,
 )
 
 private fun readProactivePermissionState(context: Context): ProactivePermissionState =
@@ -1993,6 +2529,8 @@ private fun readProactivePermissionState(context: Context): ProactivePermissionS
         postNotifyReady = ProactiveNotifications.hasPostPermission(context),
         mediaReady = ScreenshotWatcher.hasPermission(context),
         calendarReady = CalendarTool.hasPermission(context),
+        batteryUnrestricted = context.getSystemService(PowerManager::class.java)
+            ?.isIgnoringBatteryOptimizations(context.packageName) ?: true,
     )
 
 /** Permission snapshot refreshed every ON_RESUME so returning from system settings updates the UI. */
@@ -2089,10 +2627,16 @@ private fun ProactiveRulesSheet(
     onTestNotification: (() -> String)? = null,
     onDismiss: () -> Unit,
     quietHours: String = "",
+    feedback: ProactiveFeedbackLedger? = null,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
+    val feedbackEvents by (feedback?.events ?: remember { MutableStateFlow(emptyList<FeedbackEvent>()) })
+        .collectAsStateWithLifecycle()
+    val mutes = remember(feedbackEvents) {
+        feedbackEvents.filter { it.muted }.distinctBy { it.sourceApp to it.conversationKey }
+    }
     var adding by remember { mutableStateOf(false) }
     var newTitle by remember { mutableStateOf("") }
     var newDetail by remember { mutableStateOf("") }
@@ -2161,11 +2705,8 @@ private fun ProactiveRulesSheet(
                     onClick = {
                         if (postNotifyReady) {
                             val outcome = onTestNotification?.invoke() ?: "no_handler"
-                            Toast.makeText(
-                                context,
-                                if (outcome == "posted") "已发送测试通知" else "请在系统设置开启 Vela 通知开关",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                            Toast.makeText(context, testNotificationOutcomeMessage(outcome), Toast.LENGTH_SHORT).show()
+                            if (testNotificationFailureNeedsSettings(outcome)) openAppNotificationSettings(context)
                         } else if (Build.VERSION.SDK_INT >= 33) {
                             requestRuntimePermissions(context, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFY_PERMISSION)
                         }
@@ -2174,10 +2715,10 @@ private fun ProactiveRulesSheet(
                 HorizontalDivider(color = colors.outlineSubtle)
                 VelaPermissionRow(
                     title = "截屏识别（读取新截图）",
-                    subtitle = "本地 OCR 抽取截图里的截止时间、报名与链接，图片不上传",
+                    subtitle = "本地 OCR 抽取截图里的截止时间、报名与链接，图片不上传；Android 14+ 选「部分照片」也可用",
                     ready = mediaReady,
                     statusLabel = if (mediaReady) "已授权" else "去授权",
-                    onClick = { requestRuntimePermissions(context, arrayOf(screenshotPermission()), REQUEST_MEDIA_PERMISSION) },
+                    onClick = { requestRuntimePermissions(context, screenshotPermissions(), REQUEST_MEDIA_PERMISSION) },
                 )
                 HorizontalDivider(color = colors.outlineSubtle)
                 VelaPermissionRow(
@@ -2193,6 +2734,73 @@ private fun ProactiveRulesSheet(
                         )
                     },
                 )
+                HorizontalDivider(color = colors.outlineSubtle)
+                VelaPermissionRow(
+                    title = "后台运行（电池优化 / 自启动）",
+                    subtitle = "允许 Vela 后台常驻，通知监听与定时巡检才不会断",
+                    ready = permissions.batteryUnrestricted,
+                    statusLabel = if (permissions.batteryUnrestricted) "已允许" else "去设置",
+                    onClick = {
+                        if (permissions.batteryUnrestricted) {
+                            Toast.makeText(context, "已不受电池优化限制", Toast.LENGTH_SHORT).show()
+                        } else {
+                            requestIgnoreBatteryOptimization(context)
+                        }
+                    },
+                )
+            }
+            if (feedback != null) {
+                Text(
+                    text = "提醒偏好",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = "长按主动消息选「以后少提醒这类」后会列在这里：对应的会话或应用不再出现在推荐里，也不再弹系统通知。随时可以恢复。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+                VelaCard(containerColor = colors.bgCanvas) {
+                    if (mutes.isEmpty()) {
+                        Text(
+                            text = "还没有设置过「少提醒」；长按主动消息气泡就能选。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    mutes.forEachIndexed { index, event ->
+                        if (index > 0) HorizontalDivider(color = colors.outlineSubtle)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = event.label.ifBlank {
+                                        event.conversationKey.ifBlank { event.sourceApp }
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (event.conversationKey.isBlank()) {
+                                        "整个应用 · 少提醒" + event.sourceApp.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+                                    } else {
+                                        "这个会话 · 少提醒"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                            TextButton(onClick = { feedback.restoreMute(event.sourceApp, event.conversationKey) }) {
+                                Text("恢复", color = colors.mintPulse)
+                            }
+                        }
+                    }
+                }
             }
             if (adding) {
                 VelaCard(containerColor = colors.bgCanvas) {
@@ -2399,12 +3007,49 @@ private const val REQUEST_CALENDAR_PERMISSION = 44
 private const val REQUEST_NOTIFY_PERMISSION = 45
 private const val UPCOMING_WINDOW_MS = 48L * 60L * 60L * 1000L
 
-private fun screenshotPermission(): String =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        Manifest.permission.READ_MEDIA_IMAGES
-    } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
-    }
+private fun screenshotPermissions(): Array<String> = when {
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+    )
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+    else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+}
+
+/** Opens the per-app notification settings; false when neither notification nor app details opens. */
+private fun openAppNotificationSettings(context: Context): Boolean =
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+        )
+    }.isSuccess || runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()),
+        )
+    }.isSuccess
+
+/**
+ * One-tap battery-optimization allow dialog when the ROM supports it; falls back to the battery
+ * optimization list (and finally per-app details for 自启动 on aggressive ROMs).
+ */
+private fun requestIgnoreBatteryOptimization(context: Context) {
+    val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:${context.packageName}".toUri())
+    val list = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    val opened = runCatching { context.startActivity(direct) }.isSuccess ||
+        runCatching { context.startActivity(list) }.isSuccess ||
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()),
+            )
+        }.isSuccess
+    Toast.makeText(
+        context,
+        if (opened) "在电池优化里选「不优化 / 允许后台高耗电」，再把自启动设为允许"
+        else "无法自动打开，请在系统设置里搜索「电池优化 / 自启动」",
+        Toast.LENGTH_LONG,
+    ).show()
+}
 
 private fun requestRuntimePermissions(context: Context, permissions: Array<String>, requestCode: Int) {
     val activity = context as? ComponentActivity

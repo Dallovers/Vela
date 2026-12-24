@@ -18,6 +18,7 @@ import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.proactive.NotificationHistoryStore
 import com.dallovers.phoneagent.proactive.ProactiveActions
+import com.dallovers.phoneagent.proactive.ProactiveCategory
 import com.dallovers.phoneagent.proactive.ProactiveFeedbackLedger
 import com.dallovers.phoneagent.proactive.ProactiveNarrator
 import com.dallovers.phoneagent.proactive.ProactiveNotifications
@@ -174,9 +175,11 @@ class AgentApplication : Application() {
                     conversationKey = "${signal.sourceApp}|${signal.title.take(40)}",
                 )
                 // Owner's quiet hours (23:00 - 07:30 by default): record the reminder but skip the system push.
+                // Explicit 「少提醒这类 / 这个应用」 feedback archives it silently in the same way.
                 val quiet = QuietHours.contains(ownerMemoryStore.profile.value.quietHours, signal.createdAt)
-                if (!quiet) runCatching { proactiveNotifications.notifyProposal(finalProposal) }
-                finalProposal
+                val muted = feedbackLedger.isDemoted(finalProposal.sourceApp, finalProposal.conversationKey)
+                if (!quiet && !muted) runCatching { proactiveNotifications.notifyProposal(finalProposal) }
+                if (muted) finalProposal.copy(category = ProactiveCategory.ARCHIVED) else finalProposal
             },
             quietCheck = { timestamp -> QuietHours.contains(ownerMemoryStore.profile.value.quietHours, timestamp) },
         )
