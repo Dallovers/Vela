@@ -6,6 +6,8 @@ import com.dallovers.phoneagent.UserUploadedFilesRegistry
 import com.dallovers.phoneagent.WorkspacePaths
 import com.dallovers.phoneagent.autonomy.CalendarSlot
 import com.dallovers.phoneagent.autonomy.CrossSourceContext
+import com.dallovers.phoneagent.autonomy.DailyDigestContext
+import com.dallovers.phoneagent.autonomy.DigestKind
 import com.dallovers.phoneagent.autonomy.MemoryCandidate
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
 import com.dallovers.phoneagent.autonomy.applyCandidate
@@ -223,6 +225,50 @@ object ProactiveRuntime {
                     }
                     app.proactiveStore.upsertProposal(proposal)
                     if (!quietNow && !demoted) runCatching { app.proactiveNotifications.notifyProposal(proposal) }
+                }
+
+                // 3. Morning plan (07:30-10:30) / Evening wrap-up (20:00-22:30), at most once per day per kind.
+                val zoned = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault())
+                val minuteOfDay = zoned.hour * 60 + zoned.minute
+                val digestKind = when (minuteOfDay) {
+                    in (7 * 60 + 30)..(10 * 60 + 30) -> DigestKind.MORNING
+                    in (20 * 60)..(22 * 60 + 30) -> DigestKind.EVENING
+                    else -> null
+                }
+                if (digestKind != null && !quietNow) {
+                    val dayKey = "%04d%02d%02d".format(zoned.year, zoned.monthValue, zoned.dayOfMonth)
+                    val digestId = "daily-${digestKind.name.lowercase(Locale.ROOT)}-$dayKey"
+                    if (!app.proactiveStore.hasProposal(digestId)) {
+                        val todayDate = zoned.toLocalDate()
+                        val tomorrowDate = todayDate.plusDays(1)
+                        val todaySlots = upcomingEvents
+                            .filter { Instant.ofEpochMilli(it.beginAt).atZone(ZoneId.systemDefault()).toLocalDate() == todayDate }
+                            .map { CalendarSlot(it.title, it.beginAt, it.endAt, it.location) }
+                        val tomorrowSlots = upcomingEvents
+                            .filter { Instant.ofEpochMilli(it.beginAt).atZone(ZoneId.systemDefault()).toLocalDate() == tomorrowDate }
+                            .map { CalendarSlot(it.title, it.beginAt, it.endAt, it.location) }
+                        val digest = app.dailyOwnerDigestEngine.buildDigest(
+                            kind = digestKind,
+                            context = DailyDigestContext(
+                                todayEvents = todaySlots,
+                                tomorrowEvents = tomorrowSlots,
+                                signals = snapshot.signals.take(15),
+                                attachments = WorkspaceAttachmentIndex(app).list(),
+                                profile = app.ownerMemoryStore.profile.value,
+                                shortTermMemories = app.shortTermMemoryStore.all(now),
+                                completedTitles = snapshot.proposals
+                                    .filter { it.status == ProposalStatus.COMPLETED || it.status == ProposalStatus.APPROVED }
+                                    .map { it.title },
+                                pendingTitles = snapshot.pendingProposals.map { it.title },
+                                nowMillis = now,
+                            ),
+                        )
+                        if (digest != null) {
+                            val ready = digest.copy(id = digestId, category = ProactiveCategory.SCHEDULE)
+                            app.proactiveStore.upsertProposal(ready)
+                            runCatching { app.proactiveNotifications.notifyProposal(ready) }
+                        }
+                    }
                 }
             }
         }

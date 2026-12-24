@@ -7,7 +7,6 @@ import com.dallovers.phoneagent.proactive.ProactiveSignal
 import com.dallovers.phoneagent.proactive.ProposalStatus
 import com.dallovers.phoneagent.proactive.SignalSource
 import java.util.Calendar
-import java.util.Locale
 
 /** A calendar event used for conflict detection. */
 data class CalendarSlot(
@@ -270,63 +269,13 @@ class CrossSourcePlanner(
         conflict: CalendarSlot,
         signalStart: Long,
         signalEnd: Long,
-    ): List<FreeSlot> {
-        val base = Calendar.getInstance().apply { timeInMillis = conflict.startMillis }
-        val busy = ctx.calendarEvents.map { it.startMillis to it.endMillis } + (signalStart to signalEnd)
-        val out = mutableListOf<FreeSlot>()
-        for (offset in 0..1) {
-            val day = Calendar.getInstance().apply {
-                timeInMillis = base.timeInMillis
-                add(Calendar.DAY_OF_YEAR, offset)
-            }
-            val windowStart = at(day, 8, 0)
-            val windowEnd = at(day, 22, 0)
-            val intervals = busy.mapNotNull { (s, e) ->
-                val cs = s.coerceAtLeast(windowStart)
-                val ce = e.coerceAtMost(windowEnd)
-                if (ce > cs) cs to ce else null
-            }.sortedBy { it.first }
-            var cursor = windowStart
-            for ((s, e) in intervals) {
-                if (s - cursor >= MIN_FREE_SLOT_MS) out += makeSlot(cursor, s)
-                cursor = maxOf(cursor, e)
-            }
-            if (windowEnd - cursor >= MIN_FREE_SLOT_MS) out += makeSlot(cursor, windowEnd)
-            if (out.size >= 2) break
-        }
-        return out.sortedBy { it.startMillis }.take(2)
-    }
-
-    private fun makeSlot(start: Long, end: Long): FreeSlot {
-        val cal = Calendar.getInstance().apply { timeInMillis = start }
-        val dayName = when (cal.get(Calendar.DAY_OF_WEEK)) {
-            Calendar.MONDAY -> "周一"
-            Calendar.TUESDAY -> "周二"
-            Calendar.WEDNESDAY -> "周三"
-            Calendar.THURSDAY -> "周四"
-            Calendar.FRIDAY -> "周五"
-            Calendar.SATURDAY -> "周六"
-            else -> "周日"
-        }
-        val hh = cal.get(Calendar.HOUR_OF_DAY)
-        val mm = cal.get(Calendar.MINUTE)
-        val clock = "%02d:%02d".format(Locale.getDefault(), hh, mm)
-        val endCal = Calendar.getInstance().apply { timeInMillis = end }
-        val endHour = endCal.get(Calendar.HOUR_OF_DAY)
-        val endMinute = endCal.get(Calendar.MINUTE)
-        val label = if (endHour == 22 && endMinute == 0 && end - start >= 2L * 60L * 60L * 1000L) {
-            val period = if (hh < 12) "上午" else if (hh < 18) "下午" else "晚上"
-            "$dayName$period $clock 后"
-        } else {
-            "$dayName $clock–%02d:%02d".format(Locale.getDefault(), endHour, endMinute)
-        }
-        return FreeSlot(start, end, label)
-    }
-
-    private fun at(day: Calendar, hour: Int, minute: Int): Long = Calendar.getInstance().apply {
-        clear()
-        set(day.get(Calendar.YEAR), day.get(Calendar.MONTH), day.get(Calendar.DAY_OF_MONTH), hour, minute, 0)
-    }.timeInMillis
+    ): List<FreeSlot> = FreeSlotFinder.find(
+        events = ctx.calendarEvents,
+        baseMillis = conflict.startMillis,
+        dayOffsets = 0..1,
+        extraBusy = listOf(signalStart to signalEnd),
+        maxSlots = 2,
+    )
 
     /**
      * Deterministic event-time extraction from real notification wording.
@@ -480,12 +429,9 @@ class CrossSourcePlanner(
             tomorrow.get(Calendar.DAY_OF_MONTH) == event.get(Calendar.DAY_OF_MONTH)
     }
 
-    private data class FreeSlot(val startMillis: Long, val endMillis: Long, val label: String)
-
     private companion object {
         const val MAX_NUDGES = 2
         const val DEFAULT_EVENT_MS = 60L * 60L * 1000L
-        const val MIN_FREE_SLOT_MS = 60L * 60L * 1000L
         const val STALE_EVENT_MS = 2L * 60L * 60L * 1000L
         private const val DAY_TOKEN = """(今天|明天|后天|下(?:周|星期)[一二三四五六日天]|(?:周|星期)[一二三四五六日天]|\d{1,2}月\d{1,2}日)"""
         val RANGE_TIME = Regex("$DAY_TOKEN\\s*(\\d{1,2})[:：](\\d{2})\\s*[-–—~至]\\s*(\\d{1,2})[:：](\\d{2})")

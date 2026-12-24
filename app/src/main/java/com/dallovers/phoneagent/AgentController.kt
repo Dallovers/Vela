@@ -66,6 +66,7 @@ class AgentController(
     private val ownerMemoryStore: OwnerMemoryStore? = null,
     private val llmMemoryLearner: LlmMemoryLearner? = null,
     private val shortTermMemoryStore: ShortTermMemoryStore? = null,
+    private val safetyDecisionTracker: com.dallovers.phoneagent.autonomy.SafetyDecisionTracker? = null,
 ) {
     private val appContext = context.applicationContext
     private val settingsStore = SettingsStore(context)
@@ -116,6 +117,8 @@ class AgentController(
         val questionId: String,
         val fingerprint: String,
         val hardBlock: Boolean,
+        val appName: String = "",
+        val actionKind: com.dallovers.phoneagent.autonomy.ActionKind = com.dallovers.phoneagent.autonomy.ActionKind.OTHER,
     )
     private var pendingSafetyConfirmation: PendingSafetyConfirmation? = null
     private val oneShotSafetyApprovals = mutableMapOf<String, MutableSet<String>>()
@@ -787,8 +790,18 @@ class AgentController(
         }
         if (safetyPending != null) {
             pendingSafetyConfirmation = null
-            if (!safetyPending.hardBlock && ActionSafetyGate.isApprovalAnswer(answer)) {
+            val approved = !safetyPending.hardBlock && ActionSafetyGate.isApprovalAnswer(answer)
+            if (approved) {
                 oneShotSafetyApprovals.getOrPut(safetyPending.taskId) { mutableSetOf() }.add(safetyPending.fingerprint)
+            }
+            if (!safetyPending.hardBlock && (approved || cancelledBySafety)) {
+                runCatching {
+                    safetyDecisionTracker?.record(
+                        appName = safetyPending.appName,
+                        kind = safetyPending.actionKind,
+                        allowed = approved,
+                    )
+                }
             }
         }
         service?.hideQuestionControl()
@@ -1100,6 +1113,8 @@ class AgentController(
                                                 questionId = question.id,
                                                 fingerprint = gate.fingerprint,
                                                 hardBlock = gate.isHardBlock,
+                                                appName = gate.request.targetApp,
+                                                actionKind = gate.request.kind,
                                             )
                                             modelClient.recordOutcome("安全闸门已拦截动作（${gate.verdict.reason}），未执行手机操作，等待主人确认。")
                                             updateSession(sessionId) {

@@ -74,6 +74,13 @@ class ShortTermMemoryStore(private val storageFile: File) {
         persist()
     }
 
+    /** Replaces all active short-term items from a local backup. */
+    @Synchronized
+    fun replaceAll(restored: List<ShortTermMemoryItem>, nowMillis: Long = System.currentTimeMillis()) {
+        items = restored.filter { it.content.isNotBlank() && !it.isExpired(nowMillis) }.toMutableList()
+        persist()
+    }
+
     /** Compact lines for system-prompt injection; expired items never leak in. */
     @Synchronized
     fun promptLines(nowMillis: Long = System.currentTimeMillis(), maxItems: Int = 8): List<String> {

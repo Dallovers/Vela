@@ -151,6 +151,18 @@ class OwnerMemoryStore(private val storageFile: File) {
     }
 
     @Synchronized
+    fun setAppRulePolicy(ruleId: String, policy: AppRulePolicy) {
+        update { current ->
+            current.copy(appRules = current.appRules.map { if (it.id == ruleId) it.copy(policy = policy) else it })
+        }
+    }
+
+    @Synchronized
+    fun replaceFromBackup(backup: OwnerMemoryProfile) {
+        update { backup }
+    }
+
+    @Synchronized
     fun addAppRule(appName: String, packageHint: String, policy: AppRulePolicy) {
         val cleanName = appName.trim().take(40)
         if (cleanName.isEmpty()) return
