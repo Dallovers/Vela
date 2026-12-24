@@ -1291,8 +1291,8 @@ private fun VelaProactiveBubble(
                 modifier = Modifier.weight(1f, fill = false).widthIn(max = 332.dp),
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 15.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     // L2 bold headline (max 2 lines)
                     val headline = linked?.title?.trim().orEmpty()
@@ -1408,35 +1408,191 @@ private fun AttachmentCapsule(name: String) {
     }
 }
 
-/** L4 body: lineHeight 22sp, supports `**bold**`, bullets, `code` and highlighted file names. */
+/**
+ * L4 editorial body: airy line height (24sp), clear visual contrast between muted body text
+ * and highlighted **key points**, automatic section headers + hanging-indent bullet rows with
+ * leading label badges (e.g. "性质：" / "起因："), and smart folding for long multi-point replies.
+ */
 @Composable
 private fun ProactiveRichText(text: String, modifier: Modifier = Modifier) {
     val colors = VelaThemeTokens.colors
     val lines = remember(text) { ProactiveMarkup.parse(text) }
-    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp)
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        lines.forEach { line ->
-            val annotated = buildAnnotatedString {
-                if (line.bullet) {
-                    withStyle(SpanStyle(color = colors.brandPrimary, fontWeight = FontWeight.Bold)) { append("• ") }
-                }
-                line.spans.forEach { span ->
-                    val style = when {
-                        span.code || span.file -> SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = if (span.bold || span.file) FontWeight.Bold else FontWeight.Normal,
-                            color = if (span.file) colors.brandPrimary else colors.skyInfo,
-                            background = colors.surfaceElevated,
-                        )
-                        span.bold -> SpanStyle(fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                        else -> SpanStyle(color = colors.textPrimary)
+    val bodyColor = if (colors.isDark) Color(0xFFB8C4D0) else Color(0xFF3E4C59)
+    val emphasisColor = if (colors.isDark) Color(0xFFFFFFFF) else Color(0xFF0F172A)
+    val sectionColor = if (colors.isDark) colors.mintPulse else colors.brandPrimary
+    val bodyStyle = MaterialTheme.typography.bodyMedium.copy(
+        fontSize = 14.5.sp,
+        lineHeight = 24.sp,
+    )
+
+    val canFold = lines.size > 5 && text.length > 160
+    var expanded by remember(text) { mutableStateOf(false) }
+    val visibleLines = if (canFold && !expanded) lines.take(4) else lines
+    val hiddenCount = (lines.size - visibleLines.size).coerceAtLeast(0)
+
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        visibleLines.forEachIndexed { idx, line ->
+            val nextIsBullet = visibleLines.getOrNull(idx + 1)?.bullet == true
+            val plain = line.plainText.trim()
+            val isSectionHeader = !line.bullet &&
+                idx > 0 &&
+                nextIsBullet &&
+                plain.length in 2..24 &&
+                (plain.endsWith("：") || plain.endsWith(":"))
+            val isLeadIntro = !line.bullet && idx == 0 && nextIsBullet && plain.length <= 60
+
+            when {
+                isSectionHeader -> {
+                    Column(
+                        modifier = Modifier.padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(14.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(sectionColor),
+                            )
+                            Text(
+                                text = plain.trimEnd('：', ':'),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = sectionColor,
+                            )
+                        }
                     }
-                    withStyle(style) { append(span.text) }
+                }
+
+                isLeadIntro -> {
+                    Text(
+                        text = buildProactiveSpans(line.spans, bodyColor, emphasisColor, colors),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.5.sp,
+                            lineHeight = 21.sp,
+                        ),
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                }
+
+                line.bullet -> {
+                    val split = splitBulletLeadLabel(line.spans)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 9.dp)
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(colors.mintPulse),
+                        )
+                        val annotated = buildAnnotatedString {
+                            if (split != null) {
+                                withStyle(
+                                    SpanStyle(
+                                        fontWeight = FontWeight.Bold,
+                                        color = sectionColor,
+                                    ),
+                                ) {
+                                    append(split.first)
+                                    append("  ")
+                                }
+                                append(buildProactiveSpans(split.second, bodyColor, emphasisColor, colors))
+                            } else {
+                                append(buildProactiveSpans(line.spans, bodyColor, emphasisColor, colors))
+                            }
+                        }
+                        Text(
+                            text = annotated,
+                            style = bodyStyle,
+                            color = bodyColor,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                else -> {
+                    Text(
+                        text = buildProactiveSpans(line.spans, bodyColor, emphasisColor, colors),
+                        style = bodyStyle,
+                        color = bodyColor,
+                    )
                 }
             }
-            Text(text = annotated, style = bodyStyle, color = colors.textPrimary)
+        }
+
+        if (canFold) {
+            Surface(
+                onClick = { expanded = !expanded },
+                shape = RoundedCornerShape(10.dp),
+                color = colors.surfaceElevated,
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
+                Text(
+                    text = if (expanded) "收起详情 ⌃" else "展开其余 $hiddenCount 条要点 ⌄",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = sectionColor,
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                )
+            }
         }
     }
+}
+
+private fun buildProactiveSpans(
+    spans: List<ProactiveRichSpan>,
+    bodyColor: Color,
+    emphasisColor: Color,
+    colors: com.dallovers.phoneagent.ui.theme.VelaExtendedColors,
+) = buildAnnotatedString {
+    spans.forEach { span ->
+        val style = when {
+            span.code || span.file -> SpanStyle(
+                fontFamily = FontFamily.Monospace,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (span.file) colors.skyInfo else colors.textPrimary,
+                background = colors.surfaceElevated,
+            )
+            span.bold -> SpanStyle(
+                fontWeight = FontWeight.Bold,
+                color = emphasisColor,
+                background = if (colors.isDark) Color(0xFF1D3530) else Color(0xFFE7F5EF),
+            )
+            else -> SpanStyle(color = bodyColor)
+        }
+        withStyle(style) { append(span.text) }
+    }
+}
+
+/**
+ * Recognises a short leading label on a bullet line such as "性质：..." or "起因：..." (2-6 chars
+ * before the first colon) so it can be visually elevated above the body text.
+ */
+private fun splitBulletLeadLabel(spans: List<ProactiveRichSpan>): Pair<String, List<ProactiveRichSpan>>? {
+    val first = spans.firstOrNull() ?: return null
+    if (first.code || first.file) return null
+    val colonIdx = first.text.indexOfAny(charArrayOf('：', ':'))
+    if (colonIdx !in 2..6) return null
+    val label = first.text.substring(0, colonIdx).trim()
+    if (label.length < 2 || label.any { it.isWhitespace() }) return null
+    val remainder = first.text.substring(colonIdx + 1).trimStart()
+    val tail = buildList {
+        if (remainder.isNotEmpty()) add(first.copy(text = remainder))
+        addAll(spans.drop(1))
+    }
+    if (tail.isEmpty()) return null
+    return label to tail
 }
 
 @Composable

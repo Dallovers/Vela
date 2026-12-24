@@ -625,8 +625,8 @@ fun SecondaryPeekBottomSheet(
                         if (displayStatus.available) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = colors.surfaceCard.copy(alpha = 0.84f),
-                                border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.45f)),
+                                color = colors.surfaceCard,
+                                border = BorderStroke(1.dp, colors.mintPulse),
                                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                             ) {
                                 Text(
@@ -794,8 +794,8 @@ fun SecondaryWirelessTutorialSheet(
                 // Pre-flight checklist
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = colors.mintContainer.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.45f)),
+                    color = colors.mintContainer,
+                    border = BorderStroke(1.dp, colors.outlineSubtle),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
