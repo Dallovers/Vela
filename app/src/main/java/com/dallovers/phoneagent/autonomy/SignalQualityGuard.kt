@@ -20,6 +20,7 @@ object SignalQualityGuard {
 
     private val SELF_UI_TOKENS = listOf(
         "主动中心", "留意中", "田意中", "图意中", "回到底部", "副屏通道",
+        "副屏已就绪", "内置无线副屏", "先确认再决定", "不用急着动手",
         "vela 副屏", "vela副屏", "偷看副屏", "操作服务", "system:screenshot",
         "主动(", "主动（", "主人记忆", "记忆与边界", "安全与隐私边界",
     )
