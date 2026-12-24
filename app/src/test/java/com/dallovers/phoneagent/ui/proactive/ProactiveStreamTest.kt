@@ -8,6 +8,7 @@ import com.dallovers.phoneagent.proactive.ProactiveChatMessage
 import com.dallovers.phoneagent.proactive.ProactiveProposal
 import com.dallovers.phoneagent.proactive.SignalSource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.ZoneId
@@ -49,6 +50,7 @@ class ProactiveStreamTest {
         proposalId: String = "",
         category: ProactiveCategory = ProactiveCategory.ALL,
         sourceLabel: String = "",
+        read: Boolean = false,
     ) = ProactiveChatMessage(
         id = id,
         role = role,
@@ -57,6 +59,7 @@ class ProactiveStreamTest {
         sourceLabel = sourceLabel,
         proposalId = proposalId,
         category = category,
+        read = read,
     )
 
     private fun record(
@@ -221,6 +224,135 @@ class ProactiveStreamTest {
         assertEquals(0, counts[ProactiveCategory.SOCIAL])
         assertEquals(2, counts[ProactiveCategory.ALL])
         assertEquals(0, counts[ProactiveCategory.ARCHIVED])
+    }
+
+    @Test
+    fun unreadJumpAnchorOnlyPointsAtOldestUnreadAboveTheViewport() {
+        val proposals = listOf(
+            proposal("p1", ProactiveCategory.STUDY),
+            proposal("p2", ProactiveCategory.SOCIAL),
+        )
+        val messages = listOf(
+            message("m1", timestamp = at(2026, 12, 20, 9, 0), proposalId = "p1"),
+            message("m2", timestamp = at(2026, 12, 20, 18, 0), proposalId = "p2"),
+            message("m3", timestamp = at(2026, 12, 21, 9, 0), proposalId = "p1"),
+        )
+        // [date 昨天的胶囊, m1, m2, date 今天的胶囊, m3] -> bubbles at indexes 1, 2, 4
+        val items = ProactiveStream.withDateCapsules(messages, now, zone)
+        assertEquals(5, items.size)
+        val allUnread = setOf("m1", "m2", "m3")
+
+        // Nothing unread -> no button.
+        assertNull(ProactiveStream.unreadJumpAnchor(items, 4, emptySet()))
+
+        // All unread already inside the viewport (first visible is the oldest unread) -> hidden.
+        assertNull(ProactiveStream.unreadJumpAnchor(items, 1, allUnread))
+
+        // Page pinned at the bottom: only m3 visible, m1..m3 unread above -> count all 3, jump m1.
+        val above = ProactiveStream.unreadJumpAnchor(items, 4, allUnread)!!
+        assertEquals("m1", above.messageId)
+        assertEquals(1, above.index)
+        assertEquals(3, above.count)
+
+        // m1 was read: the oldest unread is the next bubble (m2), m3 still counts.
+        val nextUnread = ProactiveStream.unreadJumpAnchor(items, 4, setOf("m2", "m3"))!!
+        assertEquals("m2", nextUnread.messageId)
+        assertEquals(2, nextUnread.index)
+        assertEquals(2, nextUnread.count)
+
+        // Only the already-visible newest unread remains -> hidden even though unread exists above? no:
+        assertNull(ProactiveStream.unreadJumpAnchor(items, 4, setOf("m3")))
+        // ... and if the list scrolled up so m2 is first visible, m2 is no longer "above".
+        val middle = ProactiveStream.unreadJumpAnchor(items, 2, setOf("m1", "m2", "m3"))!!
+        assertEquals("m1", middle.messageId)
+        assertNull(ProactiveStream.unreadJumpAnchor(items, 2, setOf("m2", "m3")))
+    }
+
+    @Test
+    fun unreadMessagesFollowCurrentCategoryAndSkipReadOrArchived() {
+        val proposals = listOf(
+            proposal("p1", ProactiveCategory.STUDY),
+            proposal("p2", ProactiveCategory.SOCIAL),
+        )
+        val messages = listOf(
+            message("u1", timestamp = at(2026, 12, 21, 9, 0), proposalId = "p1", category = ProactiveCategory.STUDY),
+            message("u2", timestamp = at(2026, 12, 21, 9, 5), proposalId = "p2", category = ProactiveCategory.SOCIAL),
+            message("u3", timestamp = at(2026, 12, 21, 9, 6), proposalId = "p1", category = ProactiveCategory.STUDY, read = true),
+            message("u4", role = "user", timestamp = at(2026, 12, 21, 9, 7), proposalId = "p1", category = ProactiveCategory.STUDY),
+            message("u5", timestamp = at(2026, 12, 21, 9, 8), proposalId = "p1", category = ProactiveCategory.STUDY, read = true),
+        )
+
+        assertEquals(
+            listOf("u1"),
+            ProactiveStream.unreadMessages(messages, proposals, ProactiveCategory.STUDY).map { it.id },
+        )
+        assertEquals(
+            listOf("u2"),
+            ProactiveStream.unreadMessages(messages, proposals, ProactiveCategory.SOCIAL).map { it.id },
+        )
+        assertEquals(
+            listOf("u1", "u2"),
+            ProactiveStream.unreadMessages(messages, proposals, ProactiveCategory.ALL).map { it.id },
+        )
+        assertTrue(ProactiveStream.unreadMessages(messages, proposals, ProactiveCategory.SCHEDULE).isEmpty())
+        assertTrue(ProactiveStream.unreadMessages(messages, proposals, ProactiveCategory.ARCHIVED).isEmpty())
+
+        // Switching to 学习 switches both the unread set and the jump target.
+        val studyItems = ProactiveStream.withDateCapsules(
+            ProactiveStream.visibleMessages(messages, ProactiveCategory.STUDY, proposals.associateBy { it.id }),
+            now,
+            zone,
+        )
+        val studyUnread = ProactiveStream.unreadMessages(messages, proposals, ProactiveCategory.STUDY)
+            .map { it.id }
+            .toSet()
+        val anchor = ProactiveStream.unreadJumpAnchor(studyItems, studyItems.size - 1, studyUnread)!!
+        assertEquals("u1", anchor.messageId)
+        assertEquals(1, anchor.count)
+    }
+
+    @Test
+    fun unreadMessagesExcludeQuietHoursArchivedItemsEvenInArchivedTab() {
+        val localZone = ZoneId.systemDefault()
+        fun localAt(hour: Int, minute: Int): Long =
+            ZonedDateTime.of(2026, 12, 21, hour, minute, 0, 0, localZone).toInstant().toEpochMilli()
+        val proposals = listOf(
+            proposal("p1", ProactiveCategory.STUDY),
+            proposal("p2", ProactiveCategory.STUDY),
+        )
+        val messages = listOf(
+            message("night", timestamp = localAt(23, 30), proposalId = "p1", category = ProactiveCategory.STUDY),
+            message("day", timestamp = localAt(9, 0), proposalId = "p2", category = ProactiveCategory.STUDY),
+        )
+        val quiet = "23:00 - 07:30"
+        assertEquals(
+            listOf("day"),
+            ProactiveStream.unreadMessages(messages, proposals, ProactiveCategory.STUDY, quiet).map { it.id },
+        )
+        assertEquals(
+            listOf("day"),
+            ProactiveStream.unreadMessages(messages, proposals, ProactiveCategory.ALL, quiet).map { it.id },
+        )
+        assertTrue(
+            ProactiveStream.unreadMessages(messages, proposals, ProactiveCategory.ARCHIVED, quiet).isEmpty(),
+        )
+    }
+
+    @Test
+    fun readMessagesDropOutOfUnreadBadges() {
+        val proposals = listOf(
+            proposal("p1", ProactiveCategory.STUDY),
+            proposal("p2", ProactiveCategory.SOCIAL),
+        )
+        val messages = listOf(
+            message("m1", timestamp = at(2026, 12, 21, 9, 0), proposalId = "p1"),
+            message("m2", timestamp = at(2026, 12, 21, 9, 1), proposalId = "p2", read = true),
+            message("m3", timestamp = at(2026, 12, 21, 9, 2), proposalId = "p1", read = true),
+        )
+        val counts = ProactiveStream.unreadCounts(messages, proposals)
+        assertEquals(1, counts[ProactiveCategory.STUDY])
+        assertEquals(0, counts[ProactiveCategory.SOCIAL])
+        assertEquals(1, counts[ProactiveCategory.ALL])
     }
 
     @Test

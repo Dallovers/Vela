@@ -25,6 +25,13 @@ data class ProactiveSearchHit(
     val records: List<NotificationRecord>,
 )
 
+/** Floating「↑ N 条未读」anchor pointing at the oldest unread bubble above the viewport. */
+data class ProactiveUnreadAnchor(
+    val messageId: String,
+    val index: Int,
+    val count: Int,
+)
+
 /**
  * Pure stream logic for the Proactive Chat page: category filtering, day grouping,
  * unread badges and the keyword search over proactive messages + notification history.
@@ -40,6 +47,13 @@ object ProactiveStream {
         quietHours = ProactiveCategoryClassifier.inQuietHours(message.timestamp, quietHours),
     )
 
+    /** True when a message of [actual] category is shown under the selected [category] tab. */
+    fun visibleInCategory(actual: ProactiveCategory, category: ProactiveCategory): Boolean = when (category) {
+        ProactiveCategory.ALL -> actual != ProactiveCategory.ARCHIVED
+        ProactiveCategory.ARCHIVED -> actual == ProactiveCategory.ARCHIVED
+        else -> actual == category
+    }
+
     /** Messages visible under [category], newest last (merged bubbles jump to the newest update). */
     fun visibleMessages(
         messages: List<ProactiveChatMessage>,
@@ -47,15 +61,58 @@ object ProactiveStream {
         proposalsById: Map<String, ProactiveProposal>,
         quietHours: String = "",
     ): List<ProactiveChatMessage> = messages
-        .filter { message ->
-            val actual = effectiveCategory(message, proposalsById, quietHours)
-            when (category) {
-                ProactiveCategory.ALL -> actual != ProactiveCategory.ARCHIVED
-                ProactiveCategory.ARCHIVED -> actual == ProactiveCategory.ARCHIVED
-                else -> actual == category
-            }
-        }
+        .filter { message -> visibleInCategory(effectiveCategory(message, proposalsById, quietHours), category) }
         .sortedBy { it.timestamp }
+
+    /**
+     * Still-pending, unread reminders visible under [category], oldest first — the「↑ N 条未读」
+     * jump button counts these.
+     */
+    fun unreadMessages(
+        messages: List<ProactiveChatMessage>,
+        proposals: List<ProactiveProposal>,
+        category: ProactiveCategory,
+        quietHours: String = "",
+    ): List<ProactiveChatMessage> {
+        val pending = proposals
+            .filter { it.status == ProposalStatus.PENDING && it.level != AutonomyLevel.L1_SILENT }
+            .map { it.id }
+            .toSet()
+        val byId = proposals.associateBy { it.id }
+        return messages
+            .filter { message ->
+                if (message.role != "assistant" || message.read || message.proposalId !in pending) return@filter false
+                val actual = effectiveCategory(message, byId, quietHours)
+                // Quiet-hours / processed items sit in 已归档 and never count as unread.
+                actual != ProactiveCategory.ARCHIVED && visibleInCategory(actual, category)
+            }
+            .sortedBy { it.timestamp }
+    }
+
+    /**
+     * Computes the floating「↑ N 条未读」anchor from the rendered [streamItems] (date capsules +
+     * bubbles): only when the oldest unread bubble sits above [firstVisibleIndex] (so it is not
+     * already in the viewport). Returns null when there is nothing unread or it is already seen.
+     */
+    fun unreadJumpAnchor(
+        streamItems: List<ProactiveStreamItem>,
+        firstVisibleIndex: Int,
+        unreadIds: Set<String>,
+    ): ProactiveUnreadAnchor? {
+        if (unreadIds.isEmpty()) return null
+        val bubbles = streamItems.mapIndexedNotNull { index, item ->
+            val message = (item as? ProactiveStreamItem.Bubble)?.message
+            if (message != null && message.id in unreadIds) index to message else null
+        }
+        if (bubbles.isEmpty()) return null
+        val firstIndex = bubbles.minOf { it.first }
+        if (firstIndex >= firstVisibleIndex) return null
+        return ProactiveUnreadAnchor(
+            messageId = bubbles.first { it.first == firstIndex }.second.id,
+            index = firstIndex,
+            count = bubbles.size,
+        )
+    }
 
     /** "今天" / "昨天" / "12月19日" / "2025年12月19日". */
     fun dayLabel(
@@ -94,7 +151,8 @@ object ProactiveStream {
 
     /**
      * Unread badge per tab: still-pending proactive reminders grouped by their effective
-     * category (so badges shrink as soon as the owner replies, archives or dismisses).
+     * category (so badges shrink as soon as the owner replies, archives, dismisses or
+     * simply reads the bubble).
      */
     fun unreadCounts(
         messages: List<ProactiveChatMessage>,
@@ -108,7 +166,7 @@ object ProactiveStream {
         val byId = proposals.associateBy { it.id }
         val counts = HashMap<ProactiveCategory, Int>()
         messages.forEach { message ->
-            if (message.role != "assistant" || message.proposalId !in pending) return@forEach
+            if (message.role != "assistant" || message.read || message.proposalId !in pending) return@forEach
             val category = effectiveCategory(message, byId, quietHours)
             if (category == ProactiveCategory.ALL || category == ProactiveCategory.ARCHIVED) return@forEach
             counts[category] = (counts[category] ?: 0) + 1

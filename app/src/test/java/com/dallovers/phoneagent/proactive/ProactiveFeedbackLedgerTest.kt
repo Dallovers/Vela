@@ -60,6 +60,48 @@ class ProactiveFeedbackLedgerTest {
     }
 
     @Test
+    fun explicitMuteKeepsThreadOrAppSilentBeyondWindowsUntilRestored() {
+        val ledger = ProactiveFeedbackLedger()
+        ledger.muteThread(app, thread, "学习通 · 作业提醒", now)
+        assertTrue(ledger.isDemoted(app, thread, now + 30 * ProactiveFeedbackLedger.APP_WINDOW_MS))
+        assertFalse(ledger.isDemoted(app, "com.chaoxing.mobile|签到提醒", now))
+        assertEquals("学习通 · 作业提醒", ledger.mutePreferences().single().label)
+
+        ledger.muteApp("com.tencent.mm", "微信", now)
+        assertTrue(ledger.isDemoted("com.tencent.mm", "com.tencent.mm|妈妈", now + 1_000L))
+        assertEquals(2, ledger.mutePreferences().size)
+
+        // Restoring one target leaves the other mute in place.
+        ledger.restoreMute(app, thread)
+        assertFalse(ledger.isDemoted(app, thread, now + 1_000L))
+        assertTrue(ledger.isDemoted("com.tencent.mm", "com.tencent.mm|妈妈", now + 1_000L))
+        ledger.restoreMute("com.tencent.mm", "")
+        assertFalse(ledger.isDemoted("com.tencent.mm", "com.tencent.mm|妈妈", now + 1_000L))
+        assertTrue(ledger.mutePreferences().isEmpty())
+    }
+
+    @Test
+    fun mutesSurviveReloadAndRestoreAlsoClearsOldDismissals() {
+        val file = File(temp.root, "mutes.json")
+        val ledger = ProactiveFeedbackLedger(file)
+        ledger.recordDismissal(app, thread, now)
+        ledger.muteThread(app, thread, "学习通 · 作业提醒", now + 1_000L)
+
+        val reloaded = ProactiveFeedbackLedger(file)
+        assertTrue(reloaded.isDemoted(app, thread, now + 30 * ProactiveFeedbackLedger.APP_WINDOW_MS))
+        val pref = reloaded.mutePreferences().single()
+        assertEquals(app, pref.sourceApp)
+        assertEquals(thread, pref.conversationKey)
+        assertFalse(pref.appOnly)
+
+        reloaded.restoreMute(pref.sourceApp, pref.conversationKey)
+        val after = ProactiveFeedbackLedger(file)
+        assertTrue(after.mutePreferences().isEmpty())
+        assertFalse(after.isDemoted(app, thread, now + 2_000L))
+        assertEquals(0, after.events.value.count { it.kind == FeedbackEvent.KIND_MUTE })
+    }
+
+    @Test
     fun feedbackSurvivesReloadFromDisk() {
         val file = File(temp.root, "feedback.json")
         val ledger = ProactiveFeedbackLedger(file)

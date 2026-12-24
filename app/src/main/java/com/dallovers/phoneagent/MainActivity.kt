@@ -79,6 +79,7 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val pendingRoute = MutableStateFlow<String?>(null)
+    private val pendingProposal = MutableStateFlow<String?>(null)
 
     override fun onResume() {
         super.onResume()
@@ -121,6 +122,7 @@ class MainActivity : ComponentActivity() {
                 narrator = app.proactiveNarrator,
                 proactiveNotifications = app.proactiveNotifications,
                 pendingRoute = pendingRoute,
+                pendingProposal = pendingProposal,
             )
         }
     }
@@ -129,6 +131,8 @@ class MainActivity : ComponentActivity() {
         val targetRoute = intent.getStringExtra(ProactiveNotifications.EXTRA_OPEN_ROUTE)
         if (targetRoute == ProactiveNotifications.ROUTE_PROACTIVE) {
             pendingRoute.value = VelaRoute.PROACTIVE.id
+            pendingProposal.value = intent.getStringExtra(ProactiveNotifications.EXTRA_PROPOSAL_ID)
+                ?.takeIf { it.isNotBlank() }
             return
         }
         intent.getStringExtra("questionSessionId")?.let(controller::openQuestionSession)
@@ -188,6 +192,7 @@ private fun AgentScreen(
     narrator: ProactiveNarrator,
     proactiveNotifications: ProactiveNotifications,
     pendingRoute: MutableStateFlow<String?>,
+    pendingProposal: MutableStateFlow<String?>,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val proactiveSnapshot by proactiveStore.state.collectAsStateWithLifecycle()
@@ -331,6 +336,7 @@ private fun AgentScreen(
         }
     }
     val requestedRoute by pendingRoute.collectAsStateWithLifecycle()
+    val requestedFocusProposal by pendingProposal.collectAsStateWithLifecycle()
     LaunchedEffect(requestedRoute) {
         if (requestedRoute != null) {
             routeId = requestedRoute!!
@@ -618,16 +624,20 @@ private fun AgentScreen(
                             onTestNotification = { proactiveNotifications.notifyTestMessage() },
                             pendingFileWrite = state.pendingFileWrite,
                             onResolveFileWrite = { id, approved -> controller.resolveFileWrite(id, approved) },
-                            phoneRunner = ProactivePhoneRunner { request, context, onQuestion, onStep ->
+                            phoneRunner = ProactivePhoneRunner { request, context, onQuestion, onStep, preferSecondary ->
                                 controller.executeProactivePhoneTask(
                                     request = request,
                                     context = context,
                                     onStep = onStep,
                                     onQuestion = onQuestion,
+                                    forceChannel = if (preferSecondary) ExecutionChannel.SECONDARY_DISPLAY else null,
                                 )
                             },
                             quietHours = ownerProfile.quietHours,
+                            preferredSecondary = ownerProfile.preferredChannel == ExecutionChannel.SECONDARY_DISPLAY,
                             onStopPhoneTask = { controller.stop("已停止手机操作") },
+                            focusProposalId = requestedFocusProposal,
+                            onFocusConsumed = { pendingProposal.value = null },
                         )
 
                         VelaRoute.CONTROL -> PhoneControlScreen(

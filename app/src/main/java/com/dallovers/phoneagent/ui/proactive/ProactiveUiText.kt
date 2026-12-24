@@ -62,6 +62,28 @@ internal object ProactiveChatIntents {
         "workspace|工作区|\\.(txt|md|pdf|docx?|pptx?|xlsx?|csv|zip)\\b",
         RegexOption.IGNORE_CASE,
     )
+    // "好的你去办吧" / "那你去操作一下吧" / "帮我去搞定" — explicit delegation to act now.
+    private val PHONE_DELEGATE = Regex(
+        "(好的|好|嗯|行|那)?[，,]?\\s*(你帮我|帮我|你)?\\s*去(办|弄|搞|做|操作|处理|搞定|执行)(一下|吧|了|就行|的)*[。！!~\\s]*$",
+    )
+    // "去学习通看看有没有作业" / "去群里看下刚发了啥" / "帮我去查一下快递" / "你去看看".
+    // The object between 去 and the look verb must be an app / chat / phone-domain target, so
+    // casual plans ("去图书馆看看书") are not mistaken for phone commands.
+    private const val PHONE_TARGETS =
+        "微信|qq|QQ|学习通|钉钉|设置|相册|短信|美团|淘宝|支付宝|拼多多|抖音|b站|网易云|高德|地图|" +
+            "日历|闹钟|群里|群聊|群|朋友圈|聊天|订单|作业|通知|消息|快递|课表|日程|余额|天气|浏览器|应用商店"
+    private val PHONE_GO_LOOK = Regex(
+        "(^|[，。！!,]\\s*)(帮我|替我|你帮我|麻烦|你|请)?(你)?去(?!年|哪|掉|世|旅|玩|过)" +
+            "($PHONE_TARGETS)?(看看|看下|看一下|查查|查一下|查下|找找|找一下|找下|搜一下|搜下|瞧瞧|翻翻|问问)" +
+            "|(^|[，。！!,]\\s*)(帮我|替我|你帮我|麻烦|你|请)?(你)?去($PHONE_TARGETS)" +
+            ".{0,8}?(看看|看下|看一下|查查|查一下|查下|找找|找一下|找下|搜一下|搜下|瞧瞧|翻翻|问问)",
+    )    // "帮我查下美团订单" / "帮我查一下快递单号" / "帮我看看作业通知".
+    private val PHONE_ASK_LOOK = Regex(
+        "(帮我|帮忙|你帮我|替我|麻烦).{0,6}(查一下|查下|查一查|查询|找一下|找下|搜一下|搜下)" +
+            "|(帮我|帮忙|替我).{0,4}(看看|看下|看一下).{0,8}" +
+            "(订单|作业|通知|消息|快递|物流|课表|日程|余额|天气|聊天|群里|学习通|微信|qq|美团|淘宝)",
+        RegexOption.IGNORE_CASE,
+    )
     private val QUESTION_TAIL = Regex("[?？]\\s*$|(吗|呢)\\s*[?？]?\\s*$")
 
     /**
@@ -80,7 +102,10 @@ internal object ProactiveChatIntents {
         ) return false
         return PHONE_ACTION.containsMatchIn(clean) ||
             PHONE_MESSAGE.containsMatchIn(clean) ||
-            PHONE_APP.containsMatchIn(clean)
+            PHONE_APP.containsMatchIn(clean) ||
+            PHONE_DELEGATE.containsMatchIn(clean) ||
+            PHONE_GO_LOOK.containsMatchIn(clean) ||
+            PHONE_ASK_LOOK.containsMatchIn(clean)
     }
 }
 
@@ -105,6 +130,25 @@ internal fun formatPhoneContext(
     val breakIndex = tail.indexOf('\n')
     return if (breakIndex >= 0 && breakIndex < tail.lastIndex) tail.substring(breakIndex + 1) else tail
 }
+
+/**
+ * Owner-facing explanation of the outcome codes returned by
+ * `ProactiveNotifications.notifyProposal / notifyTestMessage` ("posted", "permission_denied",
+ * "notifications_disabled", "channel_disabled" ...).
+ */
+internal fun testNotificationOutcomeMessage(outcome: String): String = when (outcome.trim()) {
+    "posted" -> "已发送测试通知"
+    "permission_denied" -> "还没有通知权限：打开通知设置后允许 Vela 发送通知"
+    "notifications_disabled" -> "Vela 的通知总开关被关闭了：打开通知设置重新打开"
+    "channel_disabled" -> "「Vela 主动消息」渠道被静音了：打开通知设置把该渠道设为允许"
+    "no_handler" -> "当前环境没有接入通知发送"
+    "" -> "没拿到通知发送结果，请检查通知设置"
+    else -> "没能发出测试通知（$outcome）"
+}
+
+/** True when a failed test notification can be fixed in the per-app notification settings. */
+internal fun testNotificationFailureNeedsSettings(outcome: String): Boolean =
+    outcome.trim() in setOf("permission_denied", "notifications_disabled", "channel_disabled")
 
 /** Deterministic reply for "接下来有什么日程" once calendar permission is granted. */
 internal fun formatUpcomingCalendar(

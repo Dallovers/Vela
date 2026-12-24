@@ -71,6 +71,31 @@ class ProactiveUiTextTest {
     }
 
     @Test
+    fun phoneOperationIntentMatchesSpokenDelegationAndLookups() {
+        // Spoken orders that used to slip through to the pure chat model.
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("好的你去办吧"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("好，你去学习通帮我看看"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("去学习通看看有没有作业"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("去群里看下刚发了啥"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("帮我查下美团订单"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("帮我查一下快递"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("你帮我查一下快递"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("去打开设置看看 Wi-Fi"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("你去看看"))
+        assertTrue(ProactiveChatIntents.wantsPhoneOperation("那你去操作一下吧"))
+    }
+
+    @Test
+    fun phoneOperationIntentDoesNotMistakeCasualPlansForCommands() {
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("今天下午去图书馆看看书"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("周末去公园看看吧"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("我去教学楼下拿个外卖"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("帮我看看这个句子翻译得对不对"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("去去年那件事我怎么处理的"))
+        assertFalse(ProactiveChatIntents.wantsPhoneOperation("明天会不会下雨吗？"))
+    }
+
+    @Test
     fun phoneContextKeepsLatestTurnsWithSpeakers() {
         val messages = listOf(
             ProactiveChatMessage(role = "assistant", text = "好的，**草稿**：高数作业一点没写", timestamp = 2),
@@ -102,6 +127,20 @@ class ProactiveUiTextTest {
             ProactiveChatMessage(role = "assistant", text = "长".repeat(400), timestamp = it.toLong())
         }
         assertTrue(formatPhoneContext(long, maxTotalChars = 300).length <= 300)
+    }
+
+    @Test
+    fun testNotificationOutcomesExplainRealReason() {
+        assertEquals("已发送测试通知", testNotificationOutcomeMessage("posted"))
+        assertTrue(testNotificationOutcomeMessage("permission_denied").contains("权限"))
+        assertTrue(testNotificationOutcomeMessage("notifications_disabled").contains("总开关"))
+        assertTrue(testNotificationOutcomeMessage("channel_disabled").contains("渠道"))
+        assertTrue(testNotificationOutcomeMessage("weird").contains("weird"))
+        assertTrue(testNotificationFailureNeedsSettings("permission_denied"))
+        assertTrue(testNotificationFailureNeedsSettings("notifications_disabled"))
+        assertTrue(testNotificationFailureNeedsSettings("channel_disabled"))
+        assertFalse(testNotificationFailureNeedsSettings("posted"))
+        assertFalse(testNotificationFailureNeedsSettings("no_handler"))
     }
 
     @Test

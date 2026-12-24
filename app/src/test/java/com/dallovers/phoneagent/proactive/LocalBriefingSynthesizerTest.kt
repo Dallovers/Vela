@@ -126,6 +126,20 @@ class LocalBriefingSynthesizerTest {
     }
 
     @Test
+    fun explicitlyMutedThreadStaysOutOfFocusDigestAndCandidates() {
+        val records = listOf(
+            record(pkg = "com.chaoxing.mobile", app = "学习通", thread = "作业提醒", text = "实验三 12月25日 23:59 截止", at = now - 60_000L),
+        )
+        val feedback = ProactiveFeedbackLedger()
+        feedback.muteThread("com.chaoxing.mobile", "com.chaoxing.mobile|作业提醒", "学习通 · 作业提醒", now)
+        val briefing = synthesizer.synthesize(records, emptyList(), feedback, now)
+        assertTrue(briefing.focus.isEmpty())
+        assertTrue(briefing.digestGroups.isEmpty())
+        assertEquals(0, briefing.quietCount)
+        assertTrue(synthesizer.threadProposals(records, emptyList(), feedback, now).isEmpty())
+    }
+
+    @Test
     fun silentPendingProposalIsFoldedNotSurfaced() {
         val silent = ProactiveProposal(
             id = "silent-1",

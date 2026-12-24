@@ -108,6 +108,8 @@ object ProactiveMergePolicy {
             conversationKey = incoming.conversationKey.ifBlank { existing.conversationKey },
             attachmentHint = incoming.attachmentHint.ifBlank { existing.attachmentHint },
             mergedUpdates = folded,
+            // A newly folded update is news again: surface it as unread.
+            read = false,
         )
     }
 

@@ -1441,6 +1441,7 @@ class AgentController(
         context: String = "",
         onStep: (Int, String) -> Unit = { _, _ -> },
         onQuestion: (String) -> Unit = {},
+        forceChannel: ExecutionChannel? = null,
     ): ProactivePhoneOutcome {
         val cleanRequest = request.trim()
         if (cleanRequest.isEmpty()) return ProactivePhoneOutcome.Failed("没说要我做什么")
@@ -1469,6 +1470,7 @@ class AgentController(
             settings = settings,
             fromHome = false,
             onStep = onStep,
+            forceChannel = forceChannel,
         )
         return awaitProactivePhoneTask(session.id, task.id, onQuestion)
     }

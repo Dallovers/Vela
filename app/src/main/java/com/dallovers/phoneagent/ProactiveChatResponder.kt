@@ -59,7 +59,32 @@ internal class ProactiveChatResponder(
                             )
                         },
                     )
-                    runner.run(messages, settings, tools, onDelta, onStep)
+                    // Spoken instructions ("去学习通看看有没有作业", "帮我查下美团订单") go through
+                    // the model's run_phone_task tool, which really drives the phone agent.
+                    val phoneContext = phoneContext(history, userMessage)
+                    val phoneExecutor = ProactivePhoneToolExecutor { goal, onProgress, onQuestion ->
+                        try {
+                            controller.executeProactivePhoneTask(
+                                request = goal,
+                                context = phoneContext,
+                                onStep = { step, summary ->
+                                    onProgress("步骤 $step · ${summary.trim().take(60)}")
+                                },
+                                onQuestion = onQuestion,
+                            )
+                        } catch (cancelled: CancellationException) {
+                            runCatching { controller.stop("已停止手机操作") }
+                            throw cancelled
+                        }
+                    }
+                    runner.run(
+                        messages = messages,
+                        settings = settings,
+                        tools = tools,
+                        onDelta = onDelta,
+                        onStep = onStep,
+                        phoneExecutor = phoneExecutor,
+                    )
                 }
             }
             attempt.onSuccess { answer ->
@@ -76,6 +101,20 @@ internal class ProactiveChatResponder(
         }
         return ProactiveChatReply(text = localReply(userMessage), fallbackReason = notConfigured)
     }
+
+    /** Recent turns + the current request handed to the phone agent for pronoun resolution. */
+    private fun phoneContext(history: List<ProactiveChatMessage>, userMessage: String): String = buildString {
+        history.filter { it.text.isNotBlank() }.takeLast(6).forEach { msg ->
+            if (isNotEmpty()) append('\n')
+            append(if (msg.role == "user") "主人：" else "Vela：")
+            append(msg.text.replace(Regex("\\s+"), " ").trim().take(200))
+        }
+        val clean = userMessage.replace(Regex("\\s+"), " ").trim()
+        if (clean.isNotEmpty()) {
+            if (isNotEmpty()) append('\n')
+            append("主人：").append(clean.take(280))
+        }
+    }.takeLast(1200)
 
     private fun localReply(userMessage: String): String = ProactiveNarration.localChatReply(
         userMessage = userMessage,
