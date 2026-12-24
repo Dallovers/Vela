@@ -68,6 +68,7 @@ import com.dallovers.phoneagent.proactive.*
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
 import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaPermissionRow
+import com.dallovers.phoneagent.ui.components.VelaQuickUnlockBlock
 import com.dallovers.phoneagent.ui.components.VelaStatusPill
 import com.dallovers.phoneagent.ui.theme.VelaSpacing
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
@@ -170,6 +171,10 @@ fun ProactiveHubScreen(
     var agendaExpanded by rememberSaveable { mutableStateOf(true) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
     var initialScrollDone by remember { mutableStateOf(false) }
+    /** Bumped whenever the owner sends something: the stream must always follow their own turn. */
+    var followTick by remember { mutableIntStateOf(0) }
+    /** Key of the last streamed row, so a progress card turning into a reply still counts as news. */
+    var lastTailKey by remember { mutableStateOf("") }
     var lastScrollRows by remember { mutableIntStateOf(0) }
     var lastCategory by remember { mutableStateOf(ProactiveCategory.ALL) }
 
@@ -386,6 +391,7 @@ fun ProactiveHubScreen(
                 executionStopping = false
                 executionTitle = cleanGoal.take(48)
                 executionSteps = emptyList()
+                followTick++
                 executionJob = scope.launch {
                     var thrown: Throwable? = null
                     val outcome: ProactivePhoneOutcome? = try {
@@ -469,6 +475,7 @@ fun ProactiveHubScreen(
             replying = true
             streamingText = ""
             replySteps = emptyList()
+            followTick++
             val turn = ++replyTurn
             val delegate = chatDelegate
             replyJob = scope.launch {
@@ -531,6 +538,7 @@ fun ProactiveHubScreen(
             store.appendChatMessage(ProactiveChatMessage(role = "user", text = clean))
             draft = ""
             focus.clearFocus()
+            followTick++
             when {
                 // Explicit「操作手机」mode: whatever the owner types is handed straight to the
                 // phone agent (secondary display preferred) — no intent guessing, no missed triggers.
@@ -605,7 +613,8 @@ fun ProactiveHubScreen(
     // top edge of the newest row, so a bubble taller than the viewport still shows its tail.
     // Afterwards only auto-follow when the owner is already near the newest row, so scrolling
     // up through history is never yanked away by a new message or tool progress update.
-    LaunchedEffect(totalRows, focusProposalId, activeCategory) {
+    val tailKey = streamItems.lastOrNull()?.key ?: ""
+    LaunchedEffect(totalRows, tailKey, focusProposalId, activeCategory) {
         if (totalRows <= 0) return@LaunchedEffect
         if (focusProposalId != null) return@LaunchedEffect
         val categoryChanged = activeCategory != lastCategory
@@ -619,12 +628,28 @@ fun ProactiveHubScreen(
                 }
                 initialScrollDone = true
                 lastScrollRows = totalRows
+                lastTailKey = tailKey
             }
-            totalRows != lastScrollRows -> {
+            totalRows != lastScrollRows || tailKey != lastTailKey -> {
                 lastScrollRows = totalRows
+                lastTailKey = tailKey
+                // A progress/typing card swapped for the final reply keeps the row count but
+                // changes the tail key; following it when near the bottom keeps the tail in view.
                 if (nearBottom) runCatching { listState.animateToStreamEnd() }
             }
         }
+    }
+    // The owner's own turn always lands at the end, even when several rows (user bubble,
+    // progress card / reply card) appear at once and the list was pinned right at the bottom.
+    LaunchedEffect(followTick) {
+        if (followTick == 0) return@LaunchedEffect
+        if (focusProposalId != null) return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        runCatching { listState.jumpToStreamEnd() }
+        initialScrollDone = true
+        lastScrollRows = listState.layoutInfo.totalItemsCount
+        lastTailKey = streamItems.lastOrNull()?.key ?: ""
     }
     // Tapped system notification: jump to the matching bubble (switching tab when it is
     // hidden in 已归档 / another category) and highlight it briefly.
@@ -663,6 +688,7 @@ fun ProactiveHubScreen(
         initialScrollDone = true
         lastScrollRows = totalRows
         lastCategory = activeCategory
+        lastTailKey = streamItems.lastOrNull()?.key ?: ""
         runCatching { listState.animateScrollToItem(index) }
         onFocusConsumed()
     }
@@ -2990,7 +3016,7 @@ private fun PermissionGuideCard(
                     )
                 }
                 TextButton(onClick = onOpenRules, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text("全部权限", style = MaterialTheme.typography.labelMedium, color = colors.onMintContainer)
+                    Text("一键全部解锁", style = MaterialTheme.typography.labelMedium, color = colors.onMintContainer)
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
@@ -3059,6 +3085,8 @@ private fun ProactiveRulesSheet(
                     color = colors.textSecondary,
                 )
             }
+            // One-tap「默认权限」: unlock everything Vela needs without walking each row by hand.
+            VelaQuickUnlockBlock()
             VelaCard(containerColor = colors.bgCanvas) {
                 Text(
                     text = "监听与授权状态",
