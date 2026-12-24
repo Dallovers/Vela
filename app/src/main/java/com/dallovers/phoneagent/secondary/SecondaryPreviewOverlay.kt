@@ -71,7 +71,7 @@ internal class SecondaryPreviewOverlay(
     private var takeoverDockView: LinearLayout? = null
 
     private var currentWidthDp: Int = SecondaryResizeCalculator.COMPACT_WIDTH_DP
-    private var currentHeightDp: Int = 312
+    private var currentHeightDp: Int = 318
     private var manualFeedback: String = ""
     private var pollingJob: Job? = null
     private var boundDisplayId: Int? = null
@@ -212,7 +212,7 @@ internal class SecondaryPreviewOverlay(
 
         val card = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(10), dp(10), dp(6))
+            setPadding(dp(8), dp(8), dp(8), dp(4))
             elevation = dp(12).toFloat()
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -243,14 +243,14 @@ internal class SecondaryPreviewOverlay(
             ImageView(service).apply {
                 contentDescription = description
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setPadding(dp(6), dp(6), dp(6), dp(6))
+                setPadding(dp(5), dp(5), dp(5), dp(5))
                 setImageDrawable(drawable)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(Color.rgb(30, 48, 68))
                     setStroke(dp(1), Color.argb(105, 130, 165, 196))
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
                 setOnClickListener { onClick() }
             }
 
@@ -284,7 +284,7 @@ internal class SecondaryPreviewOverlay(
         header.addView(closeBtn)
         card.addView(header)
 
-        // Rounded 14dp inner preview viewport (full-frame FIT_XY so non-proportional resize never crops)
+        // Rounded 14dp inner preview viewport (FIT_CENTER preserves true screen proportions without distortion)
         val viewportRadius = dp(14).toFloat()
         val viewport = FrameLayout(service).apply {
             setBackgroundColor(Color.rgb(8, 12, 18))
@@ -295,7 +295,7 @@ internal class SecondaryPreviewOverlay(
                 }
             }
             layoutParams = LinearLayout.LayoutParams(initialW, initialH).apply {
-                topMargin = dp(8)
+                topMargin = dp(6)
                 bottomMargin = dp(6)
             }
         }
@@ -329,7 +329,7 @@ internal class SecondaryPreviewOverlay(
                         viewportHeight = view.height,
                         displayWidth = dispW,
                         displayHeight = dispH,
-                        fillViewport = true,
+                        fillViewport = false,
                     )
                     if (gesture != null) {
                         scope.launch {
@@ -355,22 +355,23 @@ internal class SecondaryPreviewOverlay(
         }
 
         val iv = ImageView(service).apply {
-            scaleType = ImageView.ScaleType.FIT_XY
+            scaleType = ImageView.ScaleType.FIT_CENTER
             visibility = View.VISIBLE
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         }
         viewport.addView(iv)
         card.addView(viewport)
 
-        // Subtle centered status caption
+        // Subtle centered status caption (shown only during active resize/manual feedback to keep card compact)
         val caption = TextView(service).apply {
-            textSize = 11f
+            textSize = 10.5f
             setTextColor(Color.rgb(162, 184, 206))
             gravity = Gravity.CENTER
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(initialW, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(4)
             }
         }
         card.addView(caption)
@@ -393,35 +394,35 @@ internal class SecondaryPreviewOverlay(
         }
         val takeoverStartBtn = TextView(service).apply {
             text = "接管操控"
-            textSize = 12.5f
+            textSize = 12f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(248, 206, 124))
-            minHeight = dp(40)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            minHeight = dp(34)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(46, 39, 28))
                 cornerRadius = dp(999).toFloat()
                 setStroke(dp(1), Color.argb(170, 212, 155, 68))
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f)
             setOnClickListener { toggleTakeover(true) }
         }
         val watchSwitchMainBtn = TextView(service).apply {
             text = "切到主屏"
-            textSize = 12.5f
+            textSize = 12f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(122, 245, 200))
-            minHeight = dp(40)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            minHeight = dp(34)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(21, 56, 54))
                 cornerRadius = dp(999).toFloat()
                 setStroke(dp(1), Color.argb(160, 46, 229, 165))
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
-                marginStart = dp(8)
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                marginStart = dp(6)
             }
             setOnClickListener { triggerSwitchToMainScreen() }
         }
@@ -432,18 +433,18 @@ internal class SecondaryPreviewOverlay(
         // Slim secondary row shown only while AI is running in Watch mode so "切到主屏" stays ALWAYS visible
         val pauseBtn = TextView(service).apply {
             text = "暂停 AI 任务"
-            textSize = 12f
+            textSize = 11.5f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            minHeight = dp(34)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            minHeight = dp(30)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(184, 58, 58))
                 cornerRadius = dp(999).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(initialW, dp(34)).apply {
-                topMargin = dp(6)
+            layoutParams = LinearLayout.LayoutParams(initialW, dp(30)).apply {
+                topMargin = dp(5)
             }
             visibility = View.GONE
             setOnClickListener { controller.stop("已从副屏小窗暂停任务") }
@@ -459,52 +460,52 @@ internal class SecondaryPreviewOverlay(
         }
         val switchMainBtn = TextView(service).apply {
             text = "切到主屏"
-            textSize = 12.5f
+            textSize = 12f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(122, 245, 200))
-            minHeight = dp(40)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            minHeight = dp(34)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(21, 56, 54))
                 cornerRadius = dp(999).toFloat()
                 setStroke(dp(1), Color.argb(165, 46, 229, 165))
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
-                marginEnd = dp(8)
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                marginEnd = dp(6)
             }
             setOnClickListener { triggerSwitchToMainScreen() }
         }
         val cancelTakeoverBtn = TextView(service).apply {
             text = "取消接管"
-            textSize = 12.5f
+            textSize = 12f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(22, 18, 10))
-            minHeight = dp(40)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+            minHeight = dp(34)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(245, 166, 35))
                 cornerRadius = dp(999).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1.05f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(34), 1.05f)
             setOnClickListener { toggleTakeover(false) }
         }
         takeoverDock.addView(switchMainBtn)
         takeoverDock.addView(cancelTakeoverBtn)
         card.addView(takeoverDock)
 
-        // Dedicated bottom resize bar with dual bottom-left & bottom-right glowing corner grips
+        // Dedicated compact bottom resize bar with dual bottom-left & bottom-right glowing corner grips
         val resizeFooter = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(initialW, dp(26)).apply {
-                topMargin = dp(4)
+            layoutParams = LinearLayout.LayoutParams(initialW, dp(20)).apply {
+                topMargin = dp(2)
             }
         }
         val leftGrip = View(service).apply {
             contentDescription = "拖动左下角自由调节大小"
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(26))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(20))
         }
         val resizeHint = TextView(service).apply {
             text = "拖两角调大小"
@@ -516,7 +517,7 @@ internal class SecondaryPreviewOverlay(
         }
         val rightGrip = View(service).apply {
             contentDescription = "拖动右下角自由调节大小"
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(26))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(20))
         }
         resizeFooter.addView(leftGrip)
         resizeFooter.addView(resizeHint)
@@ -595,6 +596,7 @@ internal class SecondaryPreviewOverlay(
                                 params.x = (rStartParamsX - deltaPx).coerceAtLeast(0)
                             }
                             applySizeDp(newW, newH, persist = false)
+                            captionView?.visibility = View.VISIBLE
                             captionView?.text = "自由尺寸 ${newW}×${newH}dp"
                         }
                         true
@@ -704,13 +706,15 @@ internal class SecondaryPreviewOverlay(
 
     private fun updateViews(snapshot: SecondaryEngineSnapshot) {
         val displayId = snapshot.displayStatus.displayId
-        statusPillView?.text = if (takeoverActive) "● 接管中" else "● 副屏预览"
-        captionView?.text = when {
-            takeoverActive && manualFeedback.isNotBlank() -> manualFeedback
-            takeoverActive -> "点/滑画面控副屏 · 拖底角调大小"
-            snapshot.stepSummary.isNotBlank() -> snapshot.stepSummary
-            snapshot.activePackage.isNotBlank() -> "副屏 #$displayId · ${snapshot.activePackage.substringAfterLast('.')}"
-            else -> "副屏 #$displayId · 轻量预览中"
+        statusPillView?.text = if (takeoverActive) "● 接管中" else "● 副屏 #$displayId"
+        val feedback = when {
+            manualFeedback.isNotBlank() -> manualFeedback
+            takeoverActive -> "点/滑画面控副屏"
+            else -> ""
+        }
+        captionView?.apply {
+            text = feedback
+            visibility = if (feedback.isNotBlank()) View.VISIBLE else View.GONE
         }
         val bitmap = snapshot.previewBitmap
         if (bitmap != null && !bitmap.isRecycled) {

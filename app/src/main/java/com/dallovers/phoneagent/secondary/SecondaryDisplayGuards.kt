@@ -324,12 +324,13 @@ object SecondaryStreamModeSelector {
 
 /** Pure free-resize math for the floating secondary live window (supports both proportional snap and independent W×H drag). */
 object SecondaryResizeCalculator {
-    const val MIN_WIDTH_DP = 156
-    const val MAX_WIDTH_DP = 320
-    const val MIN_HEIGHT_DP = 160
-    const val MAX_HEIGHT_DP = 520
-    const val COMPACT_WIDTH_DP = 176
-    const val EXPANDED_WIDTH_DP = 240
+    const val MIN_WIDTH_DP = 188
+    const val MAX_WIDTH_DP = 336
+    const val MIN_HEIGHT_DP = 180
+    const val MAX_HEIGHT_DP = 460
+    const val COMPACT_WIDTH_DP = 216
+    const val EXPANDED_WIDTH_DP = 272
+    private const val MAX_SNAP_ASPECT = 1.48f
 
     fun clampWidthDp(widthDp: Int): Int = widthDp.coerceIn(MIN_WIDTH_DP, MAX_WIDTH_DP)
     fun clampHeightDp(heightDp: Int): Int = heightDp.coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP)
@@ -342,9 +343,9 @@ object SecondaryResizeCalculator {
     ): Pair<Int, Int> {
         val clampedW = clampWidthDp(widthDp)
         val aspect = if (displayWidth > 0 && displayHeight > 0) {
-            (displayHeight.toFloat() / displayWidth.toFloat()).coerceIn(1.25f, 2.25f)
+            (displayHeight.toFloat() / displayWidth.toFloat()).coerceIn(1.20f, MAX_SNAP_ASPECT)
         } else {
-            16f / 9f
+            MAX_SNAP_ASPECT
         }
         val heightDp = (clampedW * aspect).toInt().coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP)
         return clampedW to heightDp
