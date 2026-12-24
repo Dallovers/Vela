@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.res.painterResource
 import com.dallovers.phoneagent.R
@@ -168,7 +169,7 @@ fun ProactiveHubScreen(
     var executionJob by remember { mutableStateOf<Job?>(null) }
     var executionStopping by remember { mutableStateOf(false) }
     var guideDismissed by rememberSaveable { mutableStateOf(false) }
-    var agendaExpanded by rememberSaveable { mutableStateOf(true) }
+    var agendaExpanded by rememberSaveable { mutableStateOf(false) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
     var initialScrollDone by remember { mutableStateOf(false) }
     /** Bumped whenever the owner sends something: the stream must always follow their own turn. */
@@ -769,6 +770,28 @@ fun ProactiveHubScreen(
                 onClick = { showRules = true },
             )
             Spacer(Modifier.weight(1f))
+            val unreadTotal = unread[ProactiveCategory.ALL] ?: 0
+            if (unreadTotal > 0) {
+                Surface(
+                    onClick = { store.markAllRead() },
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.outlineSubtle),
+                    modifier = Modifier.semantics {
+                        contentDescription = "全部标为已读（$unreadTotal 条未读）"
+                    },
+                ) {
+                    Text(
+                        text = "全已读",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
+                }
+            }
             HeaderGlyphButton(
                 glyph = "search",
                 description = if (showSearch) "关闭搜索" else "搜索主动消息和通知历史",
@@ -786,57 +809,28 @@ fun ProactiveHubScreen(
             )
         }
 
-        // Row 2 = Single-row solid category pills + fixed compact「全部已读」at the right edge
+        // Row 2 = Full-width single-row solid category pills (never clips "日程")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = VelaSpacing.lg, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ProactiveCategory.tabs.forEach { tab ->
-                    CategoryPill(
-                        label = tab.label,
-                        selected = tab == activeCategory,
-                        badge = unread[tab] ?: 0,
-                        onClick = {
-                            selectedCategoryWire = tab.wireName
-                            if (showSearch) {
-                                showSearch = false
-                                searchQuery = ""
-                            }
-                        },
-                    )
-                }
-            }
-            val unreadTotal = unread[ProactiveCategory.ALL] ?: 0
-            if (unreadTotal > 0) {
-                Surface(
-                    onClick = { store.markAllRead() },
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.mintContainer,
-                    border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.45f)),
-                    modifier = Modifier.semantics {
-                        contentDescription = "全部标为已读（$unreadTotal 条未读）"
+            ProactiveCategory.tabs.forEach { tab ->
+                CategoryPill(
+                    label = tab.label,
+                    selected = tab == activeCategory,
+                    badge = unread[tab] ?: 0,
+                    onClick = {
+                        selectedCategoryWire = tab.wireName
+                        if (showSearch) {
+                            showSearch = false
+                            searchQuery = ""
+                        }
                     },
-                ) {
-                    Text(
-                        text = "全部已读",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onMintContainer,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
+                )
             }
         }
 
@@ -1463,7 +1457,7 @@ private fun CategoryPill(label: String, selected: Boolean, badge: Int, onClick: 
     }
 }
 
-/** Pinned「今日要事」bar: today/tomorrow deadlines with tick-off + one-tap calendar write. */
+/** Compact「今日要事」bar: collapsed to a slim 1-line strip by default so chat stays spacious. */
 @Composable
 private fun TodayAgendaCard(
     items: List<AgendaItem>,
@@ -1475,62 +1469,75 @@ private fun TodayAgendaCard(
 ) {
     val colors = VelaThemeTokens.colors
     val pendingCount = items.count { !it.done }
-    val shown = if (expanded) items.take(3) else items.take(1)
-    val remaining = items.size - shown.size
+    val shown = if (expanded) items.take(3) else emptyList()
+    val remaining = if (expanded) (items.size - shown.size).coerceAtLeast(0) else 0
+    val firstPending = items.firstOrNull { !it.done } ?: items.firstOrNull()
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = colors.surfaceCard,
-        border = BorderStroke(1.dp, colors.outlineSubtle),
+        border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
+        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = VelaSpacing.lg, vertical = 3.dp),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = if (expanded) 10.dp else 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (pendingCount > 0) colors.warning else colors.mintPulse),
+                )
                 Text(
                     text = "今日要事",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = if (pendingCount > 0) "$pendingCount 件待办" else "都完成了",
+                    text = when {
+                        expanded -> if (pendingCount > 0) "$pendingCount 件待办" else "全部完成"
+                        firstPending != null && pendingCount > 0 ->
+                            "$pendingCount 件 · ${firstPending.deadlineLabel} ${firstPending.title}"
+                        else -> "今日待办已全部完成"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.weight(1f))
-                if (pendingCount > 0) {
+                if (expanded && pendingCount > 0) {
                     Surface(
                         onClick = onWriteAll,
                         shape = RoundedCornerShape(999.dp),
                         color = colors.mintPulse,
                     ) {
                         Text(
-                            text = "全部写进日历",
+                            text = "写进日历",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.onMintPulse,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
                 }
-                TextButton(
-                    onClick = onToggleExpanded,
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                ) {
-                    Text(
-                        text = if (expanded) "收起" else "展开",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary,
-                    )
-                }
+                Text(
+                    text = if (expanded) "收起 ⌃" else "展开 ⌄",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.mintPulse,
+                )
             }
             shown.forEach { item ->
                 val urgent = !item.done && item.deadlineAt - now in 0..12L * 60L * 60L * 1000L

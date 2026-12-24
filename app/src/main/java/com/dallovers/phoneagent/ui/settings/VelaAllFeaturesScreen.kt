@@ -1,12 +1,11 @@
 package com.dallovers.phoneagent.ui.settings
 
-import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -14,12 +13,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.dallovers.phoneagent.AgentGlyph
-import com.dallovers.phoneagent.PracticeActivity
 import com.dallovers.phoneagent.TaskSession
 import com.dallovers.phoneagent.ui.theme.VelaSpacing
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
@@ -28,10 +25,16 @@ private data class FeatureTile(
     val glyph: String,
     val title: String,
     val subtitle: String,
-    val accent: Color,
+    val badgeBg: Color,
+    val badgeFg: Color,
+    val statusText: String = "",
     val onClick: () -> Unit,
 )
 
+/**
+ * Focused quick-tools hub: removes redundant bottom-tab duplicates and engineering debug tools,
+ * keeping only high-frequency shortcuts in a clean solid-surface UI 2.0 layout.
+ */
 @Composable
 fun VelaAllFeaturesScreen(
     currentSession: TaskSession?,
@@ -51,7 +54,10 @@ fun VelaAllFeaturesScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = VelaThemeTokens.colors
-    val context = LocalContext.current
+
+    // Keep unused callbacks referenced gracefully so MainActivity's signature stays intact.
+    @Suppress("UNUSED_EXPRESSION")
+    listOf(onOpenSessionDetail, onOpenProactive, onOpenFiles, onOpenLogs, onOpenSettings)
 
     Column(
         modifier = modifier
@@ -61,151 +67,142 @@ fun VelaAllFeaturesScreen(
         verticalArrangement = Arrangement.spacedBy(VelaSpacing.lg),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("全部功能", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
-            Text("Vela 的核心能力与系统入口，都在这里", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            Text(
+                text = "快捷工具",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = "高频能力一键直达，底部四页已有的入口不再重复堆叠",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+            )
         }
 
-        // Current session banner (DSH 12-features style)
-        Surface(
-            onClick = onOpenCurrentChat,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            color = colors.surfaceCard,
-            border = BorderStroke(1.dp, colors.outlineSubtle),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+        // Current conversation resume pill (only when an active session exists)
+        if (currentSession != null) {
+            Surface(
+                onClick = onOpenCurrentChat,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = colors.surfaceCard,
+                shadowElevation = if (colors.isDark) 0.dp else 1.5.dp,
+                border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.mintContainer,
-                    modifier = Modifier.size(42.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        AgentGlyph("chat", color = colors.mintPulse, modifier = Modifier.size(20.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.mintContainer,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AgentGlyph("chat", color = colors.mintPulse, modifier = Modifier.size(20.dp))
+                        }
                     }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = currentSession.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "继续刚才的对话",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    Text("›", style = MaterialTheme.typography.titleLarge, color = colors.textSecondary)
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = currentSession?.title ?: "开始新对话",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = if (currentSession != null) "当前打开的对话" else "直接发送消息或语音交代任务",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                    )
-                }
-                Text("›", style = MaterialTheme.typography.titleLarge, color = colors.textSecondary)
             }
         }
 
         FeatureSection(
-            title = "自主与手机操控",
+            title = "核心能力",
             tiles = listOf(
                 FeatureTile(
-                    glyph = "spark",
-                    title = "主动中心",
-                    subtitle = if (pendingProactiveCount > 0) "$pendingProactiveCount 项待你确认的发现" else "简报、感知规则与账本",
-                    accent = colors.mintPulse,
-                    onClick = onOpenProactive,
-                ),
-                FeatureTile(
                     glyph = "display",
-                    title = "副屏不打扰",
-                    subtitle = if (secondaryAvailable) "虚拟副屏已就绪" else "后台虚拟屏与通道检测",
-                    accent = colors.mintPulse,
+                    title = "无线副屏通道",
+                    subtitle = if (secondaryAvailable) "后台不打扰虚拟副屏已就绪" else "配对、开启与偷看后台副屏",
+                    badgeBg = colors.mintContainer,
+                    badgeFg = colors.mintPulse,
+                    statusText = if (secondaryAvailable) "已就绪" else "去连接",
                     onClick = onOpenControl,
                 ),
                 FeatureTile(
                     glyph = "shield",
-                    title = "权限与安全",
-                    subtitle = "权限体检、确认策略与名单",
-                    accent = colors.brandPrimary,
+                    title = "一键权限体检",
+                    subtitle = "无障碍、通知监听与文件授权",
+                    badgeBg = colors.skyContainer,
+                    badgeFg = colors.skyInfo,
                     onClick = onOpenControl,
                 ),
                 FeatureTile(
-                    glyph = "phone",
-                    title = "本地安全练习",
-                    subtitle = "无副作用演练点击与输入",
-                    accent = colors.skyInfo,
-                    onClick = { context.startActivity(Intent(context, PracticeActivity::class.java)) },
-                ),
-            ),
-        )
-
-        FeatureSection(
-            title = "文档、记忆与对话",
-            tiles = listOf(
-                FeatureTile(
-                    glyph = "folder",
-                    title = "本机文件工作区",
-                    subtitle = "50MB PDF / Office 解析",
-                    accent = colors.brandPrimary,
-                    onClick = onOpenFiles,
-                ),
-                FeatureTile(
                     glyph = "chat",
-                    title = "主人记忆库",
-                    subtitle = "课程、目录、免打扰与习惯",
-                    accent = colors.skyInfo,
+                    title = "主人记忆档案",
+                    subtitle = "课程偏好、近况与本地备份",
+                    badgeBg = colors.warningContainer,
+                    badgeFg = colors.warning,
                     onClick = onOpenMemory,
                 ),
                 FeatureTile(
-                    glyph = "control",
-                    title = "对话进度详情",
-                    subtitle = if (currentSession != null) "步骤、记住的信息与产物" else "打开对话后可查看轨迹",
-                    accent = colors.brandPrimary,
-                    onClick = if (currentSession != null) onOpenSessionDetail else onOpenCurrentChat,
-                ),
-                FeatureTile(
-                    glyph = "file",
-                    title = "运行诊断日志",
-                    subtitle = "查看本地记录与导出 JSONL",
-                    accent = colors.textSecondary,
-                    onClick = onOpenLogs,
+                    glyph = "spark",
+                    title = "模型与思考",
+                    subtitle = "切换接口、模型与深度思考",
+                    badgeBg = colors.surfaceElevated,
+                    badgeFg = colors.brandPrimary,
+                    onClick = onOpenModels,
                 ),
             ),
         )
 
-        FeatureSection(
-            title = "模型与系统设置",
-            tiles = listOf(
-                FeatureTile(
-                    glyph = "spark",
-                    title = "模型配置",
-                    subtitle = "接口地址、多套配置与思考",
-                    accent = colors.brandPrimary,
-                    onClick = onOpenModels,
-                ),
-                FeatureTile(
-                    glyph = "settings",
-                    title = "全部设置",
-                    subtitle = "外观主题、模型与权限总览",
-                    accent = colors.textPrimary,
-                    onClick = onOpenSettings,
-                ),
-                FeatureTile(
-                    glyph = "image",
-                    title = "外观主题",
-                    subtitle = "极净瓷白浅色 / 黑曜深墨",
-                    accent = colors.mintPulse,
-                    onClick = onOpenAppearance,
-                ),
-                FeatureTile(
-                    glyph = "play",
-                    title = "比赛 3 分钟演示台",
-                    subtitle = "一键演练课件、主动卡与悬浮窗",
-                    accent = colors.mintPulse,
-                    onClick = onOpenDemoStudio,
-                ),
-            ),
-        )
+        // Secondary clean solid list card: Appearance + Demo Studio
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "个性与演练",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = colors.surfaceCard,
+                shadowElevation = if (colors.isDark) 0.dp else 1.5.dp,
+                border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    CompactFeatureRow(
+                        glyph = "image",
+                        title = "外观主题",
+                        subtitle = "极净瓷白浅色 / 黑曜深墨",
+                        badgeBg = colors.surfaceElevated,
+                        badgeFg = colors.brandPrimary,
+                        onClick = onOpenAppearance,
+                    )
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = colors.outlineSubtle,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    CompactFeatureRow(
+                        glyph = "play",
+                        title = "演示台",
+                        subtitle = if (pendingProactiveCount > 0) "一键演练核心闭环（当前有 $pendingProactiveCount 条主动线索）" else "一键预置样例演练全流程",
+                        badgeBg = colors.mintContainer,
+                        badgeFg = colors.mintPulse,
+                        onClick = onOpenDemoStudio,
+                    )
+                }
+            }
+        }
 
         Spacer(Modifier.height(16.dp))
     }
@@ -234,15 +231,35 @@ private fun FeatureSection(title: String, tiles: List<FeatureTile>) {
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp),
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = tile.accent.copy(alpha = if (colors.isDark) 0.18f else 0.12f),
-                                modifier = Modifier.size(38.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    AgentGlyph(tile.glyph, color = tile.accent, modifier = Modifier.size(19.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = tile.badgeBg,
+                                    modifier = Modifier.size(38.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        AgentGlyph(tile.glyph, color = tile.badgeFg, modifier = Modifier.size(19.dp))
+                                    }
+                                }
+                                if (tile.statusText.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = tile.badgeBg,
+                                    ) {
+                                        Text(
+                                            text = tile.statusText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tile.badgeFg,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
                                 }
                             }
                             Text(
@@ -266,6 +283,53 @@ private fun FeatureSection(title: String, tiles: List<FeatureTile>) {
                 }
                 if (rowTiles.size == 1) Spacer(Modifier.weight(1f))
             }
+        }
+    }
+}
+
+@Composable
+private fun CompactFeatureRow(
+    glyph: String,
+    title: String,
+    subtitle: String,
+    badgeBg: Color,
+    badgeFg: Color,
+    onClick: () -> Unit,
+) {
+    val colors = VelaThemeTokens.colors
+    Surface(onClick = onClick, color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = badgeBg,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    AgentGlyph(glyph, color = badgeFg, modifier = Modifier.size(17.dp))
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text("›", style = MaterialTheme.typography.titleLarge, color = colors.textSecondary)
         }
     }
 }
