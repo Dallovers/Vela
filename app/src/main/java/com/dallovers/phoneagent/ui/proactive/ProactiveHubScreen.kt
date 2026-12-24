@@ -1482,7 +1482,8 @@ private fun ProactiveRichText(text: String, modifier: Modifier = Modifier) {
                 }
 
                 line.bullet -> {
-                    val split = splitBulletLeadLabel(line.spans)
+                    val cleanedSpans = stripStiffBulletPrefix(line.spans)
+                    val split = splitNaturalBulletLabel(cleanedSpans)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1508,7 +1509,7 @@ private fun ProactiveRichText(text: String, modifier: Modifier = Modifier) {
                                 }
                                 append(buildProactiveSpans(split.second, bodyColor, emphasisColor, colors))
                             } else {
-                                append(buildProactiveSpans(line.spans, bodyColor, emphasisColor, colors))
+                                append(buildProactiveSpans(cleanedSpans, bodyColor, emphasisColor, colors))
                             }
                         }
                         Text(
@@ -1522,7 +1523,7 @@ private fun ProactiveRichText(text: String, modifier: Modifier = Modifier) {
 
                 else -> {
                     Text(
-                        text = buildProactiveSpans(line.spans, bodyColor, emphasisColor, colors),
+                        text = buildProactiveSpans(stripStiffBulletPrefix(line.spans), bodyColor, emphasisColor, colors),
                         style = bodyStyle,
                         color = bodyColor,
                     )
@@ -1549,43 +1550,93 @@ private fun ProactiveRichText(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+private val AUTO_HIGHLIGHT_REGEX = Regex(
+    "(?:\\d{1,2}月\\d{1,2}[日号](?:\\s*\\d{1,2}[:：]\\d{2})?|" +
+        "(?:今天|今晚|今早|明天|明早|明晚|后天|本周|下周[一二三四五六日天]?)(?:\\s*\\d{1,2}[:：]\\d{2}|\\s*(?:上午|下午|晚上)?\\d{1,2}点半?)?|" +
+        "\\b\\d{1,2}[:：]\\d{2}\\b|" +
+        "\\d+\\s*(?:分钟|小时|天)(?:后|内)?|" +
+        "《[^》]{1,20}》|「[^」]{1,20}」)",
+)
+
+private val STIFF_PREFIX_LABELS = setOf(
+    "性质", "起因", "背景", "原因", "情况", "说明", "状态", "概述", "原由", "事由", "提示",
+)
+
 private fun buildProactiveSpans(
     spans: List<ProactiveRichSpan>,
     bodyColor: Color,
     emphasisColor: Color,
     colors: com.dallovers.phoneagent.ui.theme.VelaExtendedColors,
 ) = buildAnnotatedString {
+    val autoHighlightStyle = SpanStyle(
+        fontWeight = FontWeight.SemiBold,
+        color = emphasisColor,
+    )
     spans.forEach { span ->
-        val style = when {
-            span.code || span.file -> SpanStyle(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (span.file) colors.skyInfo else colors.textPrimary,
-                background = colors.surfaceElevated,
-            )
-            span.bold -> SpanStyle(
-                fontWeight = FontWeight.Bold,
-                color = emphasisColor,
-                background = if (colors.isDark) Color(0xFF1D3530) else Color(0xFFE7F5EF),
-            )
-            else -> SpanStyle(color = bodyColor)
+        when {
+            span.code || span.file -> withStyle(
+                SpanStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (span.file) colors.skyInfo else colors.textPrimary,
+                    background = colors.surfaceElevated,
+                ),
+            ) { append(span.text) }
+
+            span.bold -> withStyle(
+                SpanStyle(
+                    fontWeight = FontWeight.Bold,
+                    color = emphasisColor,
+                    background = if (colors.isDark) Color(0xFF1D3530) else Color(0xFFE7F5EF),
+                ),
+            ) { append(span.text) }
+
+            else -> {
+                var pos = 0
+                AUTO_HIGHLIGHT_REGEX.findAll(span.text).forEach { match ->
+                    if (match.range.first > pos) {
+                        withStyle(SpanStyle(color = bodyColor)) {
+                            append(span.text.substring(pos, match.range.first))
+                        }
+                    }
+                    withStyle(autoHighlightStyle) { append(match.value) }
+                    pos = match.range.last + 1
+                }
+                if (pos < span.text.length) {
+                    withStyle(SpanStyle(color = bodyColor)) {
+                        append(span.text.substring(pos))
+                    }
+                }
+            }
         }
-        withStyle(style) { append(span.text) }
     }
 }
 
-/**
- * Recognises a short leading label on a bullet line such as "性质：..." or "起因：..." (2-6 chars
- * before the first colon) so it can be visually elevated above the body text.
- */
-private fun splitBulletLeadLabel(spans: List<ProactiveRichSpan>): Pair<String, List<ProactiveRichSpan>>? {
+/** Strips stiff bureaucratic lead-ins like "性质：" or "起因：" at display time so messages read naturally. */
+private fun stripStiffBulletPrefix(spans: List<ProactiveRichSpan>): List<ProactiveRichSpan> {
+    val first = spans.firstOrNull() ?: return spans
+    if (first.code || first.file) return spans
+    val colonIdx = first.text.indexOfAny(charArrayOf('：', ':'))
+    if (colonIdx !in 2..4) return spans
+    val label = first.text.substring(0, colonIdx).trim()
+    if (label !in STIFF_PREFIX_LABELS) return spans
+    val remainder = first.text.substring(colonIdx + 1).trimStart()
+    val tail = buildList {
+        if (remainder.isNotEmpty()) add(first.copy(text = remainder))
+        addAll(spans.drop(1))
+    }
+    return if (tail.isEmpty()) spans else tail
+}
+
+/** Highlights natural concise action/subject prefixes (excluding stiff boilerplate words). */
+private fun splitNaturalBulletLabel(spans: List<ProactiveRichSpan>): Pair<String, List<ProactiveRichSpan>>? {
     val first = spans.firstOrNull() ?: return null
     if (first.code || first.file) return null
     val colonIdx = first.text.indexOfAny(charArrayOf('：', ':'))
     if (colonIdx !in 2..6) return null
     val label = first.text.substring(0, colonIdx).trim()
-    if (label.length < 2 || label.any { it.isWhitespace() }) return null
+    if (label.length < 2 || label in STIFF_PREFIX_LABELS || label.any { it.isWhitespace() }) return null
     val remainder = first.text.substring(colonIdx + 1).trimStart()
     val tail = buildList {
         if (remainder.isNotEmpty()) add(first.copy(text = remainder))
