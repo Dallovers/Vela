@@ -1181,7 +1181,7 @@ fun ProactiveHubScreen(
                         )
                         if (phoneMode) {
                             Text(
-                                text = "下一条指令直接交给 Vela 在副屏执行",
+                                text = "下一条指令直接交给 Vela 在后台副屏执行",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary,
                                 maxLines = 1,
@@ -1322,7 +1322,7 @@ fun ProactiveHubScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "已处理的提醒（已加日历、已执行或点了不用管）会被收进「已归档」，不再出现在「全部」里。",
+                        text = "处理完的提醒（加过日历、已执行或点了不用管）会悄悄收进「已归档」，不再占着「全部」。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary,
                     )
@@ -2248,7 +2248,7 @@ private fun DirectLookupCapsule() {
     val colors = VelaThemeTokens.colors
     Surface(shape = RoundedCornerShape(10.dp), color = colors.mintContainer) {
         Text(
-            text = "直连已补全",
+            text = "已帮你查过",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             color = colors.onMintContainer,
@@ -2264,7 +2264,7 @@ private fun ReconLookupCapsule(steps: Int) {
     val colors = VelaThemeTokens.colors
     Surface(shape = RoundedCornerShape(10.dp), color = colors.skyContainer) {
         Text(
-            text = "已后台预查 · ${steps}步",
+            text = "已先帮你看过 · ${steps} 步",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
             color = colors.skyInfo,
@@ -2280,7 +2280,7 @@ private fun OriginUnreadCapsule() {
     val colors = VelaThemeTokens.colors
     Surface(shape = RoundedCornerShape(10.dp), color = colors.warningContainer) {
         Text(
-            text = "Vela 已代你查看 · 原红点可能已消",
+            text = "Vela 已帮你看过 · 原红点可能已消",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
             color = colors.warning,
@@ -2637,7 +2637,7 @@ private fun PendingFileWriteCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = if (pending.isPhoneStorage) "请求${pending.operation}（手机存储）" else "请求${pending.operation}（工作区）",
+                    text = if (pending.isPhoneStorage) "请求${pending.operation}（手机存储）" else "请求${pending.operation}（我的文件）",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary,
@@ -2725,7 +2725,7 @@ private fun TypingOrProgressCard(streamingText: String, steps: List<ProactiveToo
                             )
                         }
                         Text(
-                            text = if (streamingText.isBlank()) "Vela 正在处理" else "Vela 正在调用工具",
+                            text = if (streamingText.isBlank()) "Vela 正在处理" else "Vela 正在翻看资料",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary,
                         )
@@ -3182,7 +3182,7 @@ private fun ProactiveRulesSheet(
     onDismiss: () -> Unit,
     quietHours: String = "",
     feedback: ProactiveFeedbackLedger? = null,
-    /** "立即巡检一次": runs one direct-lookup pass (SMS / announcement pages); returns false when disabled. */
+    /** "现在帮我看一次": runs one direct-lookup pass (SMS / announcement pages); returns false when disabled. */
     onRunRecon: (() -> Boolean)? = null,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
@@ -3217,20 +3217,20 @@ private fun ProactiveRulesSheet(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "主动感知与巡检规则",
+                    text = "主动帮忙的规则",
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = { adding = !adding }) { Text(if (adding) "收起" else "+ 新增") }
             }
             Text(
-                text = "规则由本地触发器消费（通知监听 / 截屏检测 / 定时调度 / 日历临近）。开启后仅在授权范围内运行，所有主动建议都只提议、不擅自执行。",
+                text = "开启后，Vela 会在手机本地留意通知、截屏、日程和定时变化；有事会先跟你商量，不会擅自动手。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
             if (quietHours.isNotBlank()) {
                 Text(
-                    text = "免打扰时段：${quietHours.trim()}（这个时段来的提醒只收进「已归档」，不弹系统通知；可在「记忆与边界」修改）",
+                    text = "免打扰时段：${quietHours.trim()}（这段时间里的提醒会悄悄收进「已归档」，不响铃打扰；可在「记忆与边界」修改）",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -3240,12 +3240,12 @@ private fun ProactiveRulesSheet(
             // v5「后台自主检索与预查」: SMS / announcement direct lookup + secondary-display read-only recon.
             VelaCard(containerColor = colors.bgCanvas) {
                 Text(
-                    text = "后台自主检索与预查",
+                    text = "后台先帮你看看",
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = "直连读取短信 / 公开公告网页补全信息，必要时在虚拟副屏只读预查；全程不点通知栏、不抢主屏，摘要只进 Vela 主动建议。",
+                    text = "只帮你看短信和公开网页里的最新消息，必要时在后台副屏先看一眼（不动任何内容）；不抢当前屏幕，结果只留在 Vela 的主动建议里。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -3255,7 +3255,7 @@ private fun ProactiveRulesSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("开启后台自主检索", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                        Text("开启后台帮看", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                         Text("总开关（默认关闭）", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
                     }
                     Switch(
@@ -3270,9 +3270,9 @@ private fun ProactiveRulesSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("短信只读直查", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                        Text("帮你看短信", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                         Text(
-                            "只读系统短信近 7 天，不改已读、不消红点；跳过验证码与营销短信，需先授权读取短信",
+                            "只看最近 7 天的短信，不会标成已读、不消红点；验证码和营销短信自动跳过，需要先允许读取短信",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary,
                         )
@@ -3284,7 +3284,7 @@ private fun ProactiveRulesSheet(
                 }
                 HorizontalDivider(color = colors.outlineSubtle)
                 Text(
-                    text = "公告网页订阅（${snapshot.recon.webSources.size}/${ReconConfig.MAX_WEB_SOURCES}，仅抓公网 http/https 页面）",
+                    text = "公告网页订阅（${snapshot.recon.webSources.size}/${ReconConfig.MAX_WEB_SOURCES}，只读公开网页）",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textPrimary,
                 )
@@ -3311,12 +3311,12 @@ private fun ProactiveRulesSheet(
                 OutlinedTextField(
                     value = newWebUrl,
                     onValueChange = { newWebUrl = it.trim().take(300) },
-                    label = { Text("添加公告网页 URL") },
+                    label = { Text("添加公告网页链接") },
                     placeholder = { Text("https://jwc.example.edu.cn/notice") },
                     singleLine = true,
                     isError = newWebUrl.isNotBlank() && !webUrlSafe,
                     supportingText = if (newWebUrl.isNotBlank() && !webUrlSafe) {
-                        { Text("只支持公网 http/https 页面（内网、回环地址会被拦截）") }
+                        { Text("只支持公开的网页链接（局域网地址会被拦截）") }
                     } else {
                         null
                     },
@@ -3347,7 +3347,7 @@ private fun ProactiveRulesSheet(
                         shape = RoundedCornerShape(999.dp),
                     ) { Text("添加订阅") }
                     Text(
-                        text = "只读抓取标题与正文摘要，不上传、不执行脚本",
+                        text = "只读取标题和正文摘要，不上传，也不会运行网页里的脚本",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary,
                         modifier = Modifier.weight(1f),
@@ -3355,12 +3355,12 @@ private fun ProactiveRulesSheet(
                 }
                 HorizontalDivider(color = colors.outlineSubtle)
                 Text(
-                    text = "副屏只读预查白名单",
+                    text = "可以先帮你看一眼的应用",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = "只对信息残缺的通知（如“发布了新作业 / 点击查看详情”）触发；副屏未就绪、免打扰、电量低于 20% 或 30 分钟冷却内自动跳过，绝不抢主屏。微信/QQ 默认关闭，防止预查消掉原 App 红点。",
+                    text = "只在通知没说清时（比如“发布了新作业 / 点击查看详情”）去后台看一眼；后台副屏没准备好、免打扰、电量低于 20% 或刚查过还在冷却时会自动跳过，不抢你当前屏幕。微信/QQ 默认关闭，免得把原 App 的红点弄消。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -3398,23 +3398,23 @@ private fun ProactiveRulesSheet(
                         val started = onRunRecon?.invoke() ?: false
                         Toast.makeText(
                             context,
-                            if (started) "已开始巡检：短信直查与公告网页抓取" else "先开启「后台自主检索」总开关",
+                            if (started) "已开始帮你看：短信和公告网页" else "先开启「后台帮看」总开关",
                             Toast.LENGTH_SHORT,
                         ).show()
                     },
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("立即巡检一次") }
+                ) { Text("现在帮我看一次") }
             }
             VelaCard(containerColor = colors.bgCanvas) {
                 Text(
-                    text = "监听与授权状态",
+                    text = "权限与运行状态",
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.textPrimary,
                 )
                 VelaPermissionRow(
                     title = "通知使用权",
-                    subtitle = "静默记录白名单应用的通知历史，并实时捕获重要提醒",
+                    subtitle = "安静记下你允许的应用通知，遇到重要提醒第一时间告诉你",
                     ready = listenerReady,
                     statusLabel = if (listenerReady) "已开启" else "去开启",
                     onClick = {
@@ -3443,7 +3443,7 @@ private fun ProactiveRulesSheet(
                 HorizontalDivider(color = colors.outlineSubtle)
                 VelaPermissionRow(
                     title = "截屏识别（读取新截图）",
-                    subtitle = "本地 OCR 抽取截图里的截止时间、报名与链接，图片不上传；Android 14+ 选「部分照片」也可用",
+                    subtitle = "在本机识别截图里的截止时间、报名和链接，图片不会上传；Android 14 以上选「部分照片」也能用",
                     ready = mediaReady,
                     statusLabel = if (mediaReady) "已授权" else "去授权",
                     onClick = { requestRuntimePermissions(context, screenshotPermissions(), REQUEST_MEDIA_PERMISSION) },
@@ -3465,7 +3465,7 @@ private fun ProactiveRulesSheet(
                 HorizontalDivider(color = colors.outlineSubtle)
                 VelaPermissionRow(
                     title = "后台运行（电池优化 / 自启动）",
-                    subtitle = "允许 Vela 后台常驻，通知监听与定时巡检才不会断",
+                    subtitle = "允许 Vela 一直在后台待命，提醒和定时帮看才不会断",
                     ready = permissions.batteryUnrestricted,
                     statusLabel = if (permissions.batteryUnrestricted) "已允许" else "去设置",
                     onClick = {
@@ -3484,7 +3484,7 @@ private fun ProactiveRulesSheet(
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = "长按主动消息选「以后少提醒这类」后会列在这里：对应的会话或应用不再出现在推荐里，也不再弹系统通知。随时可以恢复。",
+                    text = "长按主动消息选「以后少提醒这类」后会记在这里：对应的对话或应用不再打扰你，也不再弹系统通知。随时可以恢复。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -3594,19 +3594,19 @@ private fun ProactiveRulesSheet(
             }
 
             Text(
-                text = "监听白名单",
+                text = "允许留意的应用",
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.textPrimary,
             )
             Text(
-                text = "只有这些应用的通知会被静默记入通知历史并触发实时规则。默认包含学习通、短信、微信、QQ，可自行增删。",
+                text = "只留意这些应用的通知，安静记下并在遇到要紧事时提醒你。默认包含学习通、短信、微信、QQ，可以自己加减。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
             VelaCard(containerColor = colors.bgCanvas) {
                 if (snapshot.whitelist.isEmpty()) {
                     Text(
-                        text = "白名单为空：目前不会记录任何通知。",
+                        text = "列表是空的：目前不会记录任何通知。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -3647,12 +3647,12 @@ private fun ProactiveRulesSheet(
                     OutlinedTextField(
                         value = newPkg,
                         onValueChange = { newPkg = it.trim().take(120) },
-                        label = { Text("应用包名") },
+                        label = { Text("应用包名（可在应用信息里看到）") },
                         placeholder = { Text("例如 com.tencent.mm") },
                         singleLine = true,
                         isError = pkgInvalid,
                         supportingText = if (pkgInvalid) {
-                            { Text("包名格式应类似 com.example.app") }
+                            { Text("要填类似 com.example.app 的应用包名") }
                         } else {
                             null
                         },
@@ -3677,7 +3677,7 @@ private fun ProactiveRulesSheet(
                             newPkg != ProactiveSignalPolicy.SELF_PACKAGE,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(999.dp),
-                    ) { Text("加入监听白名单") }
+                    ) { Text("加入允许列表") }
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -3697,9 +3697,9 @@ private fun ProactiveLedgerSheet(logs: List<ProactiveActionLog>, onDismiss: () -
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("自主行动账本（Why & What）", style = MaterialTheme.typography.titleLarge)
+            Text("Vela 替你做过的事", style = MaterialTheme.typography.titleLarge)
             Text(
-                text = "按时间倒序记录每一次触发信号、主人决策与执行结果，确保透明可追溯。",
+                text = "按时间记下每次为什么提醒你、你做了什么决定、最后办成没有，随时都能翻。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )

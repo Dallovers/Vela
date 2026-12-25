@@ -78,7 +78,7 @@ object SafetyPolicyEvaluator {
         if (rule?.policy == AppRulePolicy.BLOCK_AUTO) {
             return SafetyVerdict(
                 Verdict.BLOCK,
-                "应用规则禁止自动执行：${rule.appName}",
+                "${rule.appName}被设为不允许自动操作",
                 RULE_APP_BLOCK,
             )
         }
@@ -87,7 +87,7 @@ object SafetyPolicyEvaluator {
         if (action.kind in ActionKind.HIGH_RISK) {
             return SafetyVerdict(
                 Verdict.REQUIRE_CONFIRM,
-                "${humanAction(action.kind)}涉及关键操作，任何模式下都必须先由你确认",
+                "${humanAction(action.kind)}这一步很重要，无论哪种模式都要先请你确认",
                 RULE_HIGH_RISK,
             )
         }
@@ -95,7 +95,7 @@ object SafetyPolicyEvaluator {
         if (rule?.policy == AppRulePolicy.ASK_BEFORE_ACTION) {
             return SafetyVerdict(
                 Verdict.REQUIRE_CONFIRM,
-                "应用规则要求操作前询问：${rule.appName}",
+                "你给${rule.appName}设的是「操作前先问我」",
                 RULE_APP_ASK,
             )
         }
@@ -103,21 +103,21 @@ object SafetyPolicyEvaluator {
         when (profile.approvalMode) {
             ApprovalPolicyMode.ALWAYS_ASK -> return SafetyVerdict(
                 Verdict.REQUIRE_CONFIRM,
-                "主人设置为每次动作前询问",
+                "你设置的是「每次操作前都问我」",
                 RULE_ALWAYS_ASK,
             )
             ApprovalPolicyMode.WHITELIST_SECONDARY_ONLY -> {
                 if (rule?.policy != AppRulePolicy.ALLOW_SECONDARY) {
                     return SafetyVerdict(
                         Verdict.REQUIRE_CONFIRM,
-                        "仅白名单应用可静默执行：当前应用未在允许列表",
+                        "只有你允许的应用才能悄悄帮你办，当前应用不在名单里",
                         RULE_UNKNOWN_APP,
                     )
                 }
                 if (!runtime.secondaryReady || !action.onSecondary) {
                     return SafetyVerdict(
                         Verdict.REQUIRE_CONFIRM,
-                        "仅白名单应用在副屏静默执行：副屏未就绪或本任务不在副屏",
+                        "当前模式只在后台副屏悄悄执行，但副屏还没就绪或这次不在副屏",
                         RULE_WHITELIST,
                     )
                 }
@@ -125,7 +125,7 @@ object SafetyPolicyEvaluator {
             ApprovalPolicyMode.AUTO_SAFE_ASK_HIGH_RISK -> Unit
         }
 
-        return SafetyVerdict(Verdict.ALLOW, "已通过安全策略校验")
+        return SafetyVerdict(Verdict.ALLOW, "已通过安全检查")
     }
 
     /**
@@ -151,14 +151,14 @@ object SafetyPolicyEvaluator {
         if (blockedWrite) {
             return SafetyVerdict(
                 Verdict.BLOCK,
-                "后台只读预查禁止输入文字或点击发送、提交、付款、删除这类操作",
+                "后台先看一眼时不能输入文字，也不能发送、提交、付款或删除",
                 RULE_READ_ONLY_RECON,
             )
         }
         if (whitelist.isNotEmpty() && action.targetPackage.isNotBlank() && !inWhitelist) {
             return SafetyVerdict(
                 Verdict.BLOCK,
-                "后台只读预查不允许打开白名单以外的应用",
+                "后台先看一眼时只能打开你允许的应用",
                 RULE_READ_ONLY_RECON,
             )
         }
@@ -168,11 +168,11 @@ object SafetyPolicyEvaluator {
             else -> false
         }
         return if (isBrowsing) {
-            SafetyVerdict(Verdict.ALLOW_SILENT, "后台只读预查，仅浏览不改动任何内容", RULE_READ_ONLY_RECON)
+            SafetyVerdict(Verdict.ALLOW_SILENT, "后台先看一眼，只看不改任何内容", RULE_READ_ONLY_RECON)
         } else {
             SafetyVerdict(
                 Verdict.BLOCK,
-                "后台只读预查只允许浏览，这一步会改动内容，已直接拦下",
+                "后台先看一眼时只看不改，这一步会改动内容，已直接拦下",
                 RULE_READ_ONLY_RECON,
             )
         }
@@ -214,12 +214,12 @@ object SafetyPolicyEvaluator {
         val lower = path.trim().lowercase(Locale.getDefault())
         // DELETE is the strongest rule: always BLOCK, even for sensitive paths.
         if (operation == FileOperation.DELETE) {
-            return SafetyVerdict(Verdict.BLOCK, "文件删除操作一律禁止自动执行", RULE_FILE_DELETE)
+            return SafetyVerdict(Verdict.BLOCK, "删除文件不会自动执行", RULE_FILE_DELETE)
         }
         if (SENSITIVE_PATH_TOKENS.any { lower.contains(it) }) {
             return SafetyVerdict(
                 Verdict.REQUIRE_CONFIRM,
-                "涉及密码、证件或密钥等敏感隐私文件，即使只是读取也要先由你确认，防止隐私内容被发给在线模型",
+                "涉及密码、证件或密钥的文件，就算只是看一下也要先问你，免得隐私被发给在线模型",
                 RULE_PRIVACY_FILE,
             )
         }
@@ -227,7 +227,7 @@ object SafetyPolicyEvaluator {
         if (inPhone && (operation == FileOperation.MODIFY || operation == FileOperation.CREATE)) {
             return SafetyVerdict(
                 Verdict.REQUIRE_CONFIRM,
-                "手机共享存储下的写入必须先经主人确认",
+                "写入手机里的文件前，必须先问你",
                 RULE_PHONE_WRITE,
             )
         }
@@ -236,15 +236,15 @@ object SafetyPolicyEvaluator {
         if (operation == FileOperation.CREATE && inWorkspace) {
             return when (profile.approvalMode) {
                 ApprovalPolicyMode.ALWAYS_ASK -> SafetyVerdict(
-                    Verdict.REQUIRE_CONFIRM, "主人设置为每次动作前询问（工作区新建文件）", RULE_ALWAYS_ASK,
+                    Verdict.REQUIRE_CONFIRM, "你设置的是「每次操作前都问我」（新建文件）", RULE_ALWAYS_ASK,
                 )
-                else -> SafetyVerdict(Verdict.ALLOW, "工作区新建文件已放行（请调用方保留日志）", RULE_WORKSPACE_CREATE)
+                else -> SafetyVerdict(Verdict.ALLOW, "新建文件已放行（请保留记录）", RULE_WORKSPACE_CREATE)
             }
         }
         if (operation == FileOperation.MODIFY && profile.approvalMode == ApprovalPolicyMode.ALWAYS_ASK) {
-            return SafetyVerdict(Verdict.REQUIRE_CONFIRM, "主人设置为每次动作前询问（修改文件）", RULE_ALWAYS_ASK)
+            return SafetyVerdict(Verdict.REQUIRE_CONFIRM, "你设置的是「每次操作前都问我」（修改文件）", RULE_ALWAYS_ASK)
         }
-        return SafetyVerdict(Verdict.ALLOW, "文件访问已通过安全策略校验")
+        return SafetyVerdict(Verdict.ALLOW, "文件访问已通过安全检查")
     }
 
     /**

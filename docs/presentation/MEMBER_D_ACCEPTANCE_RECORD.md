@@ -87,3 +87,35 @@
 - **系统字体缩放实测**：`MarkdownTableLayoutTest` 只验证列宽随 `fontScale` 的取值规则（1.0 / 1.35 / 1.75 / 2.4），未在系统设置为 1.3× / 1.5× / 2.0× 的真实渲染环境截图比对。
 - **TalkBack 朗读**：`Role.Tab`、`stateDescription` 语义已接入，但未在开启 TalkBack 的设备上核听实际播报顺序。
 - **截图/录屏与正式升版报告**：本轮未产出新的去敏截图；四线正式发布升版 PR 时仍需按 `reports/acceptance/验收报告模板.md` 迁入正式 `reports/acceptance/v<versionName>/验收报告.md` 并更新 `reports/acceptance/README.md`。
+
+---
+
+## 2026-12-25 全应用文案自然化与亲和度改造（基于 integration/v04-abc-sync@2ef77da）
+
+目标：把「程序员视角 / 工程术语」的用户可见文案统一改成自然、简短、温和的日常中文；不改任何协议与数据契约（JSON 字段、文件名、Prefs/Intent key、枚举名与 wireName、日志事件码），不改模型 System Prompt / 工具定义 / 权限意图正则，不改配色与布局。
+
+### 主要改动对照（按页面）
+
+| 页面 / 位置 | 修改前 → 修改后（节选） |
+| --- | --- |
+| 主动中心 · 规则与监听页（`ProactiveHubScreen.kt`） | 「规则由本地触发器消费（通知监听 / 截屏检测 / 定时调度 / 日历临近）…」→「开启后，Vela 会在手机本地留意通知、截屏、日程和定时变化；有事会先跟你商量，不会擅自动手。」；「主动感知与巡检规则」→「主动帮忙的规则」；「后台自主检索与预查」→「后台先帮你看看」；「开启后台自主检索」→「开启后台帮看」；「短信只读直查」→「帮你看短信」；「副屏只读预查白名单」→「可以先帮你看一眼的应用」；「立即巡检一次」→「现在帮我看一次」；「监听与授权状态」→「权限与运行状态」；「监听白名单 / 加入监听白名单」→「允许留意的应用 / 加入允许列表」；「自主行动账本（Why & What）」→「Vela 替你做过的事」；「直连已补全」→「已帮你查过」；「已后台预查 · N 步」→「已先帮你看过 · N 步」；「Vela 正在调用工具」→「Vela 正在翻看资料」；「已归档」解释改为「悄悄收进『已归档』，不再占着『全部』」 |
+| 文件与主人记忆页（`FilesAndMemoryScreen.kt`、`OwnerMemoryBackupCodec.kt`、`ImapMailReader.kt`） | 「编辑长期画像」→「修改我的资料」；「导出记忆备份（复制 JSON）」→「导出记忆备份」；「从备份恢复（粘贴 JSON 导入）」→「从备份恢复」；导出说明改为「复制下面这段备份文字保存好，换手机时粘贴回来就能恢复…」；「恢复全部静默来源」→「重新开启被我静音的提醒」；「清空全部近期记忆」→「清空『近期在忙』」；「邮箱只读直连（不消红点）」→「连接邮箱（只看不消红点）」；「开启只读直连」→「开启邮箱提醒」；「测试只读连接」→「测试连接」；「收件服务器」→「收件服务器地址」；「邮箱授权码」→「邮箱授权码（不是登录密码）」；「备份里缺少长期画像」→「备份里缺少你的资料」；邮箱错误改为「连接邮箱超时/中断/失败，没有改动任何邮件状态」 |
+| 对话页 · 悬浮窗 · 权限与错误提示（`AgentController.kt`、`QuestionOverlay.kt`、`SessionWorkspace.kt`、`ActionSafetyGate.kt`、`SafetyPolicyEvaluator.kt`、`VelaQuickPermissions.kt`、`AgentNotifications.kt`） | 「模型回复格式有误，请检查模型是否支持按 JSON 返回动作」→「AI 这次没按约定格式回复，可以重试一下，或在设置里换一个支持的模型」；「会话已删除」→「这条对话已删除」；「正在准备副屏通道 / 正在恢复会话」→「正在打开后台副屏 / 正在继续刚才的对话」；「待答会话 / 待答浮层 / 待答问题」→「等你回复的对话 / 确认浮层 / 等你回答的问题」；「安全闸门已拦截 · 等待你的确认」→「已拦下这一步 · 等你确认」；「已通过安全策略校验」→「已通过安全检查」；「执行器尚未输入或点击」→「还没动手输入或点击」；安全确认按钮：「确认执行这一步 / 允许本次执行 / 取消这一步 / 停止当前任务 / 我已手动完成，继续核对」→「确认，继续这一步 / 只允许这一次 / 不做这一步 / 停止这个任务 / 我手动做好了，继续核对」；确认弹窗：「高危操作确认…即将执行…」→「需要你确认…准备执行…要让它继续吗？」；快捷权限面板：「一键解锁」→「一键开启」、「权限已就绪」→「权限已开好」，并为 6 项权限各加一句人话说明（如无障碍操作服务 →「让 Vela 能看懂屏幕并帮你点按钮」、后台运行（忽略电池优化）→「防止手机锁屏后把 Vela 关掉」） |
+| 手机操控 / 设置 / 模型 / 外观 / 日志（`PhoneControlScreen.kt`、`VelaSettingsScreen.kt`、`VelaAllFeaturesScreen.kt`、`VelaNavigationDrawer.kt`、`VelaDemoStudio.kt`、`MainActivity.kt`、`SecondaryControlPanel.kt`、`SecondaryDisplayContracts.kt`） | 「副屏后台通道 · 支持 Vela 内置无线调试副屏与 USB scrcpy」→「后台副屏 · 配对一次，就能脱离电脑在后台多一块自己的小屏」；「USB scrcpy 副屏 / 无线调试虚拟副屏」→「电脑连接副屏 / 内置无线副屏」；「副屏通道就绪」→「后台副屏已就绪」；「文件存储权限 · 支持后台直接读取 50MB 课件 PDF / Office 与文档工作区」→「所有文件访问权限 · 允许后可以直接帮你读课件、PDF 和 Word 文档（最大 50MB）」；「通知监听权限」→「通知使用权（读取通知）」；「开发者诊断与练习」→「高级功能与练习」；「副屏试运行（USB 原型）」→「副屏试运行（需要电脑）」；「模型与 API 配置」→「模型与接口配置」；「API 基础地址 / API key」→「接口地址 / 访问密钥（API Key）」；「操控与无线副屏」→「手机操控与副屏」；「运行日志与诊断 / 诊断日志已导出」→「运行记录与诊断 / 运行记录已导出」；外观说明与模型说明改为日常口吻；演示台脱敏演练提示改为「等你回复 / 确认浮窗」说法 |
+| 主动信号与安全判定说明（`ProactiveStore.kt`、`ProactiveSignalHub.kt`、`ProactiveRuntime.kt`、`ProactiveBriefing.kt`、`ProactiveReconRunner.kt`、`ReconPolicyEngine.kt`、`SmsInboxReader.kt`、`PatrolPlanner.kt`、`ShizukuSecondaryBridge.kt`、`SecondaryDisplayEngine.kt` 等） | 「定时巡检 / 静默巡检」→「定时帮看 / 后台帮看」；「L1 静默 / L2 建议 / L3 授权自动」→「L1 悄悄收好 / L2 等你确认 / L3 授权后自动」；「活动/课表截屏自动抽 DDL」→「…自动找截止时间」；「我在后台预查」类跳过原因改为口语（如「这个应用刚查过，半小时内先不重复打开」「这个应用一点开就会消掉未读红点，默认不自动进去，需要你先允许」）；「短信只读直查 · 未改动原短信」→「已帮你看过短信 · 没动原消息」；「API key 中含有无效字符」→「访问密钥里有无法识别的字符，请检查后再填」；「其余已静默收好」→「其余都悄悄收好了」 |
+
+### 红线自查
+
+- 未改动：`ProactiveStore` / `SignalSource` 等枚举的 `wireName`，`ProactiveProposal` 等数据类字段名，JSON key，Prefs 文件名与 key，Intent extra，`journal.record` 事件码，`ActionSafetyGate` 选项常量符号名（测试仍按常量引用），`VelaQuickPermissions` 权限意图正则，`AgentController` 模型 System Prompt / 历史指令 / 工具定义与 `recordOutcome` 模型侧反馈。
+- 同步调整了 7 个单测文件里与新文案直接绑定的断言：`SecondaryDisplayEngineTest`（后台副屏状态）、`ReadOnlyReconSafetyTest`（「拦下」措辞）、`ReconPolicyEngineTest`（完整通知跳过原因）、`SignalToProposalEngineTest`（「已归档」措辞）、`PatrolPlannerTest`（离线延迟说明）、`ProactiveStorePhaseTwoTest`（允许列表动作名）、`ProactiveUiTextTest`（通知被静音的提示）；其余 665 项单测逻辑未动。
+
+### 验证
+
+| 检查项 | 环境或操作 | 实测结果 |
+| --- | --- | --- |
+| 构建 + 单测 + lint | `D://WorkBuddy_workspace//Vela//repo//build.ps1 -Tasks @('assembleDebug','testDebugUnitTest','lintDebug')`（JDK 21.0.13 / Gradle 8.11.1 / Android SDK 35，基于 `origin/integration/v04-abc-sync@2ef77da`） | 通过；`BUILD SUCCESSFUL`，**81 个测试类 / 665 项 JVM 单元测试全部通过**（0 失败 / 0 错误 / 0 跳过，与基线 665 项一致），`lintDebug` **0 error** / 60 warning（与基线持平）；APK 383,083,424 字节，SHA-256 `0F5D477A3EAC5FDDD8753995A083CD828550B8FFFB6B7D30BF6E8A7B7693A85F` |
+
+### 未验范围
+
+- 真机双主题回归、系统字体缩放与 TalkBack 实际播报仍未连机验证；文案改动虽未触碰布局，但更长的自然语句（如权限说明、安全确认弹窗）在真机窄屏上的换行效果需连机复核。
+- `ProactiveChatRunner`、`ExecutionContext`、`ChatClient` 等模型提示词与工具说明属红线范围，本轮未改；其中技术向措辞如未来需要调整，应与模型侧联调后单独评估。

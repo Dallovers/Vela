@@ -326,7 +326,7 @@ internal fun WorkspaceFilesPage(
                             onOpenExternal = {
                                 runCatching { WorkspaceViewerProvider.open(context, WorkspacePaths.DEFAULT, path) }
                                     .onFailure {
-                                        statusMessage = "手机上没有可用的外部查看器"
+                                        statusMessage = "手机上暂时没有能打开它的应用"
                                         isError = true
                                     }
                             },

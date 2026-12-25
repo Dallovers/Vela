@@ -172,13 +172,13 @@ object DefaultSignalProposalEngine : SignalProposalEngine {
         val pitch = buildString {
             append("我可以帮你打开$app 看清具体要求")
             append(if (deadline != null) "，把 ${deadline.dateLabel} 记进日历" else "")
-            append("，或者结合你工作区里的课件先列一份要点清单。")
+            append("，或者结合你文件里的课件先列一份要点清单。")
         }
         val actions = buildList {
             add(
                 ProposalActionOption(
                     label = "帮我理一理",
-                    prompt = "帮我看看${app}这条通知「$headline」：${body.take(200)}。判断要不要马上处理，并结合工作区资料列出下一步清单。",
+                    prompt = "帮我看看${app}这条通知「$headline」：${body.take(200)}。判断要不要马上处理，并结合我文件里的资料列出下一步清单。",
                     kind = ProposalActionOption.KIND_CHAT,
                 ),
             )
@@ -206,8 +206,8 @@ object DefaultSignalProposalEngine : SignalProposalEngine {
             summary = situation.take(220),
             recommendedPrompt = "帮我处理${app}的这条通知：「$headline」。先核对要求和截止时间" +
                 (deadline?.let { "（${it.dateLabel}）" } ?: "") +
-                "，结合当前工作区里的学习资料给出下一步行动清单，涉及发送或提交前先问我确认。",
-            relatedAttachmentHint = if (deadline != null) "可一键写入系统日历 · 可联动工作区课件" else "可联动工作区课件",
+                "，结合我文件里的学习资料给出下一步行动清单，涉及发送或提交前先问我确认。",
+            relatedAttachmentHint = if (deadline != null) "可一键写入系统日历 · 可联动我文件里的课件" else "可联动我文件里的课件",
             level = AutonomyLevel.L2_PROPOSE,
             preferSecondaryDisplay = true,
             situation = situation.take(240),
@@ -276,7 +276,7 @@ object DefaultSignalProposalEngine : SignalProposalEngine {
             summary = situation.take(220),
             recommendedPrompt = "我刚截了一张图，识别到的信息是：${body.take(400)}。帮我整理成待办，" +
                 (deadline?.let { "并把 ${it.dateLabel} 的截止时间记进日历或提醒。" } ?: "如果有截止时间请提醒我。"),
-            relatedAttachmentHint = if (deadline != null) "可一键写入系统日历" else if (link != null) "包含可打开的链接" else "可归档到工作区",
+            relatedAttachmentHint = if (deadline != null) "可一键写入系统日历" else if (link != null) "包含可打开的链接" else "可收进我的文件",
             level = AutonomyLevel.L2_PROPOSE,
             preferSecondaryDisplay = true,
             situation = situation.take(240),
@@ -293,23 +293,23 @@ object DefaultSignalProposalEngine : SignalProposalEngine {
         val content = signal.content.replace('\n', ' ').trim()
         return ProactiveProposal(
             source = SignalSource.SCHEDULE,
-            sourceLabel = "定时巡检",
-            title = signal.title.take(60).ifBlank { "今晚定时巡检简报" },
+            sourceLabel = "定时帮看",
+            title = signal.title.take(60).ifBlank { "今晚定时帮看简报" },
             summary = content.take(220),
-            recommendedPrompt = "根据最近一次定时巡检汇总，帮我整理明天的学习待办，先列出 3 件最重要的事。",
-            relatedAttachmentHint = "静默巡检 · 不抢主屏",
+            recommendedPrompt = "根据最近一次帮看汇总，帮我整理明天的学习待办，先列出 3 件最重要的事。",
+            relatedAttachmentHint = "后台帮看 · 不抢屏幕",
             level = AutonomyLevel.L1_SILENT,
             preferSecondaryDisplay = true,
-            situation = content.take(220).ifBlank { "今晚的定时巡检完成了，没有发现紧急事项。" },
+            situation = content.take(220).ifBlank { "今晚的帮看完成了，没有发现紧急事项。" },
             assistantPitch = "我可以把巡检里提到的待办整理成明天的清单；你忙的话先收着，晚点看也来得及。",
             suggestedActions = listOf(
                 ProposalActionOption(
                     label = "整理明天待办",
-                    prompt = "根据这次定时巡检的汇总，帮我整理一份明天最重要的 3 件事清单。",
+                    prompt = "根据这次帮看的汇总，帮我整理一份明天最重要的 3 件事清单。",
                     kind = ProposalActionOption.KIND_CHAT,
                 ),
             ),
-            conversationSeed = "今晚定时巡检汇总：$content",
+            conversationSeed = "今晚帮看汇总：$content",
             contextSummary = content.take(2000),
             sourceApp = ProactiveSignalPolicy.SCHEDULE_APP,
             conversationKey = "",
@@ -324,8 +324,8 @@ object DefaultSignalProposalEngine : SignalProposalEngine {
             sourceLabel = "文件变动",
             title = name.take(60),
             summary = situation,
-            recommendedPrompt = "工作区里新增了文件：${signal.title}。帮我按课程归档并生成一份提纲。",
-            relatedAttachmentHint = "可归档到工作区课程目录",
+            recommendedPrompt = "我文件里多了个文件：${signal.title}。帮我按课程收好并生成一份提纲。",
+            relatedAttachmentHint = "可按课程收进我的文件",
             level = AutonomyLevel.L2_PROPOSE,
             preferSecondaryDisplay = true,
             situation = situation,
@@ -333,7 +333,7 @@ object DefaultSignalProposalEngine : SignalProposalEngine {
             suggestedActions = listOf(
                 ProposalActionOption(
                     label = "归档并生成提纲",
-                    prompt = "工作区新增了 $name，帮我按课程归档并生成一份提纲。",
+                    prompt = "我文件里多了 $name，帮我按课程收好并生成一份提纲。",
                     kind = ProposalActionOption.KIND_CHAT,
                 ),
                 ProposalActionOption(
@@ -342,7 +342,7 @@ object DefaultSignalProposalEngine : SignalProposalEngine {
                     kind = ProposalActionOption.KIND_CHAT,
                 ),
             ),
-            conversationSeed = "工作区里新增了文件：$name",
+            conversationSeed = "我文件里多了个文件：$name",
             contextSummary = signal.content.take(2000),
             sourceApp = ProactiveSignalPolicy.FILE_CHANGE_APP,
             conversationKey = "",
@@ -371,7 +371,7 @@ object DefaultSignalProposalEngine : SignalProposalEngine {
                 ),
                 ProposalActionOption(
                     label = "找相关课件",
-                    prompt = "根据日程「$title」，帮我在工作区里找一下相关课件和笔记。",
+                    prompt = "根据日程「$title」，帮我在我的文件里找一下相关课件和笔记。",
                     kind = ProposalActionOption.KIND_CHAT,
                 ),
             ),

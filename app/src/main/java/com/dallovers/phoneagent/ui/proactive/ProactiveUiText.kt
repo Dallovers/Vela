@@ -138,11 +138,11 @@ internal fun formatPhoneContext(
  */
 internal fun testNotificationOutcomeMessage(outcome: String): String = when (outcome.trim()) {
     "posted" -> "已发送测试通知"
-    "permission_denied" -> "还没有通知权限：打开通知设置后允许 Vela 发送通知"
-    "notifications_disabled" -> "Vela 的通知总开关被关闭了：打开通知设置重新打开"
-    "channel_disabled" -> "「Vela 主动消息」渠道被静音了：打开通知设置把该渠道设为允许"
-    "no_handler" -> "当前环境没有接入通知发送"
-    "" -> "没拿到通知发送结果，请检查通知设置"
+    "permission_denied" -> "还没有通知权限：到通知设置里允许 Vela 发通知"
+    "notifications_disabled" -> "Vela 的通知总开关关着：到通知设置里重新打开"
+    "channel_disabled" -> "「Vela 主动消息」这类通知被静音了：到通知设置里打开它"
+    "no_handler" -> "现在没办法发系统通知"
+    "" -> "没拿到发送结果，麻烦检查一下通知设置"
     else -> "没能发出测试通知（$outcome）"
 }
 

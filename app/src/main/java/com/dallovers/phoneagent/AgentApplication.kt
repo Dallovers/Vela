@@ -160,7 +160,7 @@ class AgentApplication : Application() {
                         "$label · 通知"
                     }
                     SignalSource.SCREENSHOT -> "截屏识别"
-                    SignalSource.SCHEDULE -> "定时巡检"
+                    SignalSource.SCHEDULE -> "定时帮看"
                     SignalSource.FILE_CHANGE -> "文件变动"
                     SignalSource.CALENDAR -> "日历临近"
                     SignalSource.MANUAL -> signal.source.label

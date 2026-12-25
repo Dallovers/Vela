@@ -134,7 +134,7 @@ class ProactiveUiTextTest {
         assertEquals("已发送测试通知", testNotificationOutcomeMessage("posted"))
         assertTrue(testNotificationOutcomeMessage("permission_denied").contains("权限"))
         assertTrue(testNotificationOutcomeMessage("notifications_disabled").contains("总开关"))
-        assertTrue(testNotificationOutcomeMessage("channel_disabled").contains("渠道"))
+        assertTrue(testNotificationOutcomeMessage("channel_disabled").contains("静音"))
         assertTrue(testNotificationOutcomeMessage("weird").contains("weird"))
         assertTrue(testNotificationFailureNeedsSettings("permission_denied"))
         assertTrue(testNotificationFailureNeedsSettings("notifications_disabled"))

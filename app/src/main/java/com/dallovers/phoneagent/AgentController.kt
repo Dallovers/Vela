@@ -47,7 +47,7 @@ data class AgentState(
     val streamingSessionId: String? = null,
     val workspaces: List<WorkspaceInfo> = listOf(WorkspaceInfo(WorkspacePaths.DEFAULT, "本机工作区")),
     val activeWorkspaceId: String = WorkspacePaths.DEFAULT,
-    val overlayStatus: String = "没有待答问题",
+    val overlayStatus: String = "没有等你回答的问题",
     val questionNavigation: Int = 0,
     val secondaryPracticeStatus: String = "",
     val pendingMemoryCandidates: List<MemoryCandidate> = emptyList(),
@@ -174,10 +174,10 @@ class AgentController(
         reminderJob?.cancel()
         if (pending == null) {
             notifications.clearQuestion()
-            overlayStatus("没有待答问题")
+            overlayStatus("没有等你回答的问题")
             return
         }
-        overlayStatus(if (state.value.connected) "正在显示待答问题" else "操作服务未连接，待答问题已保留")
+        overlayStatus(if (state.value.connected) "正在显示等你回答的问题" else "Vela 操作服务还没连上，问题已为你保留")
         reminderJob = scope.launch {
             delay(1500)
             if (trackedQuestionId == id) postQuestionReminder(pending,
@@ -905,16 +905,16 @@ class AgentController(
             else -> runCatching { settings.validate() }.exceptionOrNull()?.message
         }
         if (reason != null) { updateSession(sessionId) { it.copy(notice = reason) }; status(reason); return }
-        launchOperation(if (channel == ExecutionChannel.SECONDARY_DISPLAY) "正在准备副屏通道" else "正在恢复会话") {
+        launchOperation(if (channel == ExecutionChannel.SECONDARY_DISPLAY) "正在打开后台副屏" else "正在继续刚才的对话") {
             activeSessionId = sessionId
             journal.record("task_resumed", sessionId, phase = channel.wireName)
             settings.validate()
             val activeService = requireService()
             val secondaryStatus = if (channel == ExecutionChannel.SECONDARY_DISPLAY) {
                 val engine = secondaryEngine
-                    ?: error("副屏引擎尚未初始化，请重启应用或切回主屏操控。")
+                    ?: error("后台副屏还没准备好，请重启应用或切回主屏操控。")
                 engine.ensureSecondaryDisplayReady().getOrElse { failure ->
-                    error(failure.message ?: "副屏未连接，请先连接副屏或切回主屏操控。")
+                    error(failure.message ?: "后台副屏还没连上，请先连好副屏或切回主屏操控。")
                 }
             } else null
             val initialDisplayId = secondaryStatus?.displayId ?: Display.DEFAULT_DISPLAY
@@ -940,7 +940,7 @@ class AgentController(
             var lastReconSnapshot = ""
             while (true) {
                 ensureActive()
-                val latest = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: error("会话已删除")
+                val latest = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: error("这条对话已删除")
                 val task = latest.tasks.firstOrNull { it.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED, TaskStatus.RUNNING) }
                     ?: run {
                         updateSession(sessionId) { it.copy(status = SessionStatus.COMPLETED) }
@@ -963,11 +963,11 @@ class AgentController(
                     ensureActive()
                     val stepDisplayId = activeExecutionDisplayId
                     val stepIsSecondary = stepDisplayId != Display.DEFAULT_DISPLAY
-                    val live = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: error("会话已删除")
+                    val live = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: error("这条对话已删除")
                     if (reconStepLimit != null && taskSteps >= reconStepLimit) {
                         // Read-only recon budget reached: converge gracefully with what we have seen.
                         val summary = buildString {
-                            append("只读预查 $taskSteps 步：")
+                            append("后台先帮你看了一圈（$taskSteps 步）：")
                             append(lastReconSnapshot.ifBlank { history.lastOrNull().orEmpty() }
                                 .ifBlank { "已查看应用内页面，未提取到更多详情。" })
                         }
@@ -1025,7 +1025,7 @@ class AgentController(
                     )
                     if (latest.constraints == "practice-clarification-v1" && latest.summary.isBlank()) {
                         val question = UserQuestion(taskId = task.id, prompt = "练习输入框应填写哪段文字？",
-                            reason = "本地确定性歧义注入：存在两个候选内容，执行器尚未输入或点击。仅影响练习页。",
+                            reason = "本地确定性歧义注入：存在两个候选内容，还没动手输入或点击。仅影响练习页。",
                             options = listOf("定位测试", "比赛演示"))
                         updateSession(sessionId) { it.copy(status = SessionStatus.NEEDS_USER, question = question,
                             messages = it.conversationMessages() + ConversationMessage(role = "assistant", text = question.prompt, taskId = task.id),
@@ -1081,7 +1081,7 @@ class AgentController(
                                 val note = decision.reason.ifBlank { decision.prompt }.trim().take(200)
                                 modelClient.recordOutcome("只读预查不向主人提问，已按当前页面结束。")
                                 journal.record("recon_question_converged", sessionId, task.id, phase = "completed")
-                                updateSession(sessionId) { it.completeTask(task.id, "只读预查结束：${note.ifBlank { "没有找到更多详情" }}") }
+                                updateSession(sessionId) { it.completeTask(task.id, "后台帮你看完了：${note.ifBlank { "没有找到更多详情" }}") }
                                 taskComplete = true
                             } else {
                                 modelClient.recordOutcome("未执行手机动作，正在等待用户回答。")
@@ -1120,7 +1120,7 @@ class AgentController(
                                     if (readOnlyRecon) {
                                         modelClient.recordOutcome("只读预查结束。")
                                         updateSession(sessionId) {
-                                            it.completeTask(task.id, "只读预查结束：${action.reason.trim().take(300).ifBlank { "已查看相关页面" }}")
+                                            it.completeTask(task.id, "后台帮你看完了：${action.reason.trim().take(300).ifBlank { "已看过相关页面" }}")
                                         }
                                         taskComplete = true
                                         history = (history + "任务结果：${action.reason}").takeLast(6)
@@ -1157,14 +1157,14 @@ class AgentController(
                                             // Never block on a user confirmation during background recon: skip the action.
                                             modelClient.recordOutcome("只读预查已跳过需要确认或受控的操作（${gate.verdict.reason}）。")
                                             journal.record("recon_action_skipped", sessionId, task.id, action.kind, gate.verdict.ruleId, observed?.packageName.orEmpty())
-                                            log("只读预查跳过受控操作 · ${gate.actionSummary} · ${gate.verdict.reason}")
+                                            log("后台帮看跳过需要确认的操作 · ${gate.actionSummary} · ${gate.verdict.reason}")
                                             history = (history + "该操作需要主人确认或已被安全闸门拦截，后台只读预查不能执行，已跳过；不要重试，改看其他页面或直接总结。").takeLast(8)
                                             continue@stepLoop
                                         }
                                         val approvedSet = oneShotSafetyApprovals[task.id]
                                         val consumedApproval = !gate.isHardBlock && approvedSet?.remove(gate.fingerprint) == true
                                         if (consumedApproval) {
-                                            log("安全闸门已按主人本次授权放行 · ${gate.actionSummary}")
+                                            log("已按你刚才的授权放行 · ${gate.actionSummary}")
                                             journal.record("safety_gate_approved", sessionId, task.id, action.kind, gate.verdict.ruleId, observed?.packageName.orEmpty())
                                         } else {
                                             val question = ActionSafetyGate.buildQuestion(task.id, gate)
@@ -1195,9 +1195,9 @@ class AgentController(
                                                 gate.verdict.ruleId,
                                                 observed?.packageName.orEmpty(),
                                             )
-                                            status("安全闸门已拦截 · 等待你的确认")
+                                            status("已拦下这一步 · 等你确认")
                                             onStep?.invoke(taskSteps, "等待你确认：${gate.actionSummary.take(30)}")
-                                            log("安全闸门拦截 · ${gate.actionSummary} · ${gate.verdict.reason}")
+                                            log("已拦下需要确认的操作 · ${gate.actionSummary} · ${gate.verdict.reason}")
                                             return@launchOperation
                                         }
                                     }
@@ -1238,7 +1238,7 @@ class AgentController(
                                     if (inputFailures >= 3) {
                                         if (readOnlyRecon) {
                                             modelClient.recordOutcome("只读预查多次无法执行动作，已按当前页面结束。")
-                                            updateSession(sessionId) { it.completeTask(task.id, "只读预查未能继续操作，已按当前页面结束。") }
+                                            updateSession(sessionId) { it.completeTask(task.id, "后台帮看没法继续操作，已按当前页面结束。") }
                                             taskComplete = true
                                         } else {
                                             requestRecovery(sessionId, "多次无法执行这一步。最近一次未执行的原因是：${unavailable.message.orEmpty()}")
@@ -1337,7 +1337,7 @@ class AgentController(
         mutableState.update { it.copy(connected = false) }
         interruptPhoneOperation("操作服务断开，重新连接后再核对当前页面。")
         state.value.pendingPhoneQuestion()?.let {
-            questionWindowStatus(it, "操作服务未连接，待答问题已保留", "overlay_service_unavailable")
+            questionWindowStatus(it, "Vela 操作服务还没连上，问题已为你保留", "overlay_service_unavailable")
             postQuestionReminder(it, urgent = true)
         }
         journal.record("service_disconnected")
@@ -1363,7 +1363,7 @@ class AgentController(
     }
 
     fun captureSecondaryPreview() = launchOperation("正在刷新副屏画面") {
-        val engine = secondaryEngine ?: error("副屏引擎尚未初始化")
+        val engine = secondaryEngine ?: error("后台副屏还没准备好")
         val target = engine.ensureSecondaryDisplayReady().getOrElse { error(it.message ?: "副屏未连接") }
         val displayId = checkNotNull(target.displayId) { "副屏编号无效" }
         val frame = requireService().capture(displayId)
@@ -1393,7 +1393,7 @@ class AgentController(
     }
 
     fun launchSettingsOnSecondary() = launchOperation("正在副屏打开系统设置") {
-        val engine = secondaryEngine ?: error("副屏引擎尚未初始化")
+        val engine = secondaryEngine ?: error("后台副屏还没准备好")
         val target = engine.ensureSecondaryDisplayReady().getOrElse { error(it.message ?: "副屏未连接") }
         val displayId = checkNotNull(target.displayId) { "副屏编号无效" }
         val activeService = requireService()
@@ -1409,7 +1409,7 @@ class AgentController(
     }
 
     fun sendSecondaryBack() = launchOperation("正在向副屏发送返回") {
-        val engine = secondaryEngine ?: error("副屏引擎尚未初始化")
+        val engine = secondaryEngine ?: error("后台副屏还没准备好")
         val target = engine.ensureSecondaryDisplayReady().getOrElse { error(it.message ?: "副屏未连接") }
         val displayId = checkNotNull(target.displayId) { "副屏编号无效" }
         val activeService = requireService()
@@ -1477,7 +1477,7 @@ class AgentController(
         val cleanGoal = goal.trim()
         if (cleanGoal.isEmpty()) return Result.failure(IllegalArgumentException("副屏任务目标不能为空"))
         if (state.value.running) return Result.failure(IllegalStateException("当前已有任务正在运行，请稍后重试"))
-        if (!state.value.connected) return Result.failure(IllegalStateException("无障碍操作服务未连接"))
+        if (!state.value.connected) return Result.failure(IllegalStateException("Vela 操作服务还没连上"))
         val settings = loadSettings()
         runCatching { settings.validate() }.onFailure { return Result.failure(it) }
         val prompt = if (!targetPackage.isNullOrBlank()) {
@@ -1503,7 +1503,7 @@ class AgentController(
         )
         operation?.join()
         val finalSession = state.value.sessions.firstOrNull { it.id == session.id }
-            ?: return Result.failure(IllegalStateException("副屏任务会话已不存在"))
+            ?: return Result.failure(IllegalStateException("这条对话已经不在了"))
         val finalTask = finalSession.tasks.firstOrNull { it.id == task.id }
         return when (finalTask?.status) {
             TaskStatus.COMPLETED -> Result.success(finalTask.result.ifBlank { "副屏任务已完成" })
@@ -1580,7 +1580,7 @@ class AgentController(
                 live == null || (!current.running && live.status != SessionStatus.RUNNING)
             }
             val live = state.value.sessions.firstOrNull { it.id == sessionId }
-                ?: return ProactivePhoneOutcome.Failed("任务会话已不存在")
+                ?: return ProactivePhoneOutcome.Failed("这条对话已经不在了")
             val liveTask = live.tasks.firstOrNull { it.id == taskId }
             when {
                 liveTask?.status == TaskStatus.COMPLETED -> {
@@ -1592,7 +1592,7 @@ class AgentController(
                     if (readOnlyRecon) {
                         // Background recon never waits on the owner: drop the question so it cannot block other tasks.
                         runCatching { dismissQuestion(sessionId, question.id, "跳过") }
-                        return ProactivePhoneOutcome.Failed("后台只读预查已停止：${question.prompt.take(80)}")
+                        return ProactivePhoneOutcome.Failed("后台帮看已停止：${question.prompt.take(80)}")
                     }
                     if (question.id != reportedQuestionId) {
                         reportedQuestionId = question.id
@@ -1741,7 +1741,7 @@ class AgentController(
                 throw cancelled
             } catch (error: Exception) {
                 val message = when (error) {
-                    is JSONException -> "模型回复格式有误，请检查模型是否支持按 JSON 返回动作"
+                    is JSONException -> "AI 这次没按约定格式回复，可以重试一下，或在设置里换一个支持的模型"
                     else -> error.message ?: "执行出现异常，请重试"
                 }
                 status(message)
@@ -1760,7 +1760,7 @@ class AgentController(
         }
     }
 
-    private fun requireService() = checkNotNull(service) { "请在系统设置中开启Vela 操作服务" }
+    private fun requireService() = checkNotNull(service) { "请到系统设置里开启 Vela 操作服务" }
 
     private suspend fun capture(targetDisplayId: Int = Display.DEFAULT_DISPLAY): ScreenFrame {
         val frame = requireService().capture(targetDisplayId)

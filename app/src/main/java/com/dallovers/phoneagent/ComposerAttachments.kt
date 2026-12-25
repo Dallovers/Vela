@@ -115,8 +115,8 @@ internal fun ComposerPicker(controller: AgentController, workspace: String, open
                     }
                 }
             }
-            Text("最多 4 个附件，单文件最多 50 MB。PDF 按页读取，文档和表格分段解析。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row { TextButton(onClick = { dismiss(); onWorkspaceFiles() }, enabled = enabled) { Text("引用工作区文件") }
+            Text("最多 4 个附件，单个文件不超过 50 MB。PDF 可以一页页问你，Word、表格会分段读给 Vela。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row { TextButton(onClick = { dismiss(); onWorkspaceFiles() }, enabled = enabled) { Text("引用我的文件") }
                 TextButton(onClick = { dismiss(); onMore() }) { Text("更多操作") } }
         }
     }

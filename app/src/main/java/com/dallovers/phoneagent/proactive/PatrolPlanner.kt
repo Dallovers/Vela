@@ -87,7 +87,7 @@ class PatrolPlanner(private val zone: ZoneId = ZoneId.systemDefault()) {
             minutes % 60L == 0L -> "${minutes / 60} 小时"
             else -> "${minutes / 60} 小时 ${minutes % 60} 分钟"
         }
-        return "设备离线约 $span，巡检已延迟补跑"
+        return "手机离线了约 $span，帮看已延后补上"
     }
 
     private fun at(millis: Long): ZonedDateTime = ZonedDateTime.ofInstant(Instant.ofEpochMilli(millis), zone)

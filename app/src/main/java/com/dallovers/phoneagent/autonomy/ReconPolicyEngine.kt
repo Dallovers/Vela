@@ -90,19 +90,19 @@ class ReconPolicyEngine(
 ) {
     fun decide(signal: ProactiveSignal, state: ReconState): ReconDecision {
         if (isCompleteNotification(signal)) {
-            return ReconDecision.Skip("通知信息已完整，无需后台打开应用")
+            return ReconDecision.Skip("通知里已经说清楚了，不用再打开应用看")
         }
         if (!state.reconEnabled) {
-            return ReconDecision.Skip("主人已关闭后台预查")
+            return ReconDecision.Skip("你已经关了后台帮看")
         }
         if (!state.secondaryReady) {
-            return ReconDecision.Skip("副屏还没准备好，暂不后台预查")
+            return ReconDecision.Skip("后台副屏还没准备好，先不去看")
         }
         if (state.quietHours) {
-            return ReconDecision.Skip("现在是免打扰时段，暂不后台预查")
+            return ReconDecision.Skip("现在是免打扰时段，先不去看")
         }
         if (state.batteryPercent < LOW_BATTERY_PERCENT) {
-            return ReconDecision.Skip("电量偏低，暂不后台预查")
+            return ReconDecision.Skip("电量偏低，先不去看")
         }
         val appKey = appKey(signal)
         if (inCooldown(appKey, state.nowMillis)) {
@@ -112,11 +112,11 @@ class ReconPolicyEngine(
         val packageName = resolvePackage(signal, state)
         val tier = AppReadReceiptTier.of(signal.sourceApp, packageName)
         if (tier == AppReadReceiptTier.BLOCKED) {
-            return ReconDecision.Skip("这个应用涉及资金或系统设置，不允许后台预查")
+            return ReconDecision.Skip("这个应用涉及钱或系统设置，不允许去后台看")
         }
         val explicitlyAllowed = isExplicitlyAllowed(signal, packageName, state.allowedPackages)
         if (tier == AppReadReceiptTier.READ_RECEIPT_SENSITIVE && !explicitlyAllowed) {
-            return ReconDecision.Skip("这个应用容易消掉未读红点，默认不自动点进，需要主人先允许")
+            return ReconDecision.Skip("这个应用一点开就会消掉未读红点，默认不自动进去，需要你先允许")
         }
         return ReconDecision.Proceed(
             maxSteps = MAX_STEPS,

@@ -85,7 +85,7 @@ class SignalToProposalEngineTest {
         val quiet = RuntimeContext(nowMillis = at(23, 30))
         val silent = engine.propose(homeworkSignal(), profile(), quiet)
         assertEquals(AutonomyLevel.L1_SILENT, silent.level)
-        assertTrue(silent.summary.contains("静默归档"))
+        assertTrue(silent.summary.contains("已归档"))
 
         val urgent = engine.propose(homeworkSignal("今天 23:59 前必须提交"), profile(), quiet)
         assertEquals(AutonomyLevel.L2_PROPOSE, urgent.level)

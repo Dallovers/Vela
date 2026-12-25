@@ -292,7 +292,7 @@ object ProactiveNarration {
                 append("\n要留意的事：\n")
                 append(highlights.joinToString("\n"))
             } else {
-                append("\n没有发现明确的截止或待办，其余已静默收好。")
+                append("\n没有发现明确的截止或待办，其余都悄悄收好了。")
             }
         }
     }
@@ -374,7 +374,7 @@ class ProactiveNarrator(
             try {
                 settings.validate()
                 val key = settings.apiKey.trim()
-                require(key.isEmpty() || key.all { it in ' '..'~' }) { "API key 中含有无效字符" }
+                require(key.isEmpty() || key.all { it in ' '..'~' }) { "访问密钥里有无法识别的字符，请检查后再填" }
                 val base = settings.endpoint.trim().trimEnd('/')
                 val url = (if (base.endsWith("/chat/completions")) base else "$base/chat/completions").toHttpUrlOrNull()
                     ?: return@withContext null

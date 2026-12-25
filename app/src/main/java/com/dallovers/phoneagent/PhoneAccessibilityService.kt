@@ -409,7 +409,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     ) {
         val isSecondary = targetDisplayId != Display.DEFAULT_DISPLAY
         check(controller.state.value.sessions.none { it.status == SessionStatus.NEEDS_USER && it.question != null }) { "正在等待你的答复，手机操作已暂停" }
-        check(!questionOverlay.visible) { "待答浮层尚未收起，手机操作未执行" }
+        check(!questionOverlay.visible) { "确认浮层还没收起，手机操作没有执行" }
         check(!getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
             if (isSecondary) "手机已锁屏，副屏任务已安全暂停" else "手机已锁屏，请解锁后继续"
         }

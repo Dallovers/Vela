@@ -84,7 +84,7 @@ fun SecondaryEngineControlSection(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         VelaSectionHeader(
-            title = "副屏引擎与内置无线通道",
+            title = "后台副屏与连接方式",
             trailing = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -117,7 +117,7 @@ fun SecondaryEngineControlSection(
                         text = if (snap.displayStatus.available) {
                             "${snap.displayStatus.transport}（#${snap.displayStatus.displayId}）"
                         } else {
-                            "当前未连接虚拟副屏"
+                            "当前未连接后台副屏"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
@@ -162,7 +162,7 @@ fun SecondaryEngineControlSection(
             }
 
             // Adaptive display resolution & DPI presets
-            Text("虚拟副屏规格（机型自适应）", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+            Text("副屏尺寸（自动适配你的机型）", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -222,7 +222,7 @@ fun SecondaryEngineControlSection(
                         TextButton(
                             onClick = { showTutorialSheet = true },
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                        ) { Text("首次使用不会配对？查看详细步骤教程 ›", color = colors.mintPulse) }
+                        ) { Text("第一次用不会配对？看详细步骤 ›", color = colors.mintPulse) }
                     }
                     if (showManualPairing || snap.shizuku.discoveredPairPort != null) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -263,7 +263,7 @@ fun SecondaryEngineControlSection(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
-                        ) { Text(if (busy) "正在配对并启动…" else "配对并启动内置通道") }
+                        ) { Text(if (busy) "正在配对并启动…" else "配对并启动后台副屏") }
                     }
                 }
                 ShizukuBridgeStatus.PAIRED_STOPPED, ShizukuBridgeStatus.STARTING -> {
@@ -283,7 +283,7 @@ fun SecondaryEngineControlSection(
                             modifier = Modifier.weight(1.35f),
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
-                        ) { Text(if (busy || snap.shizuku.status == ShizukuBridgeStatus.STARTING) "启动中…" else "一键启动无线通道") }
+                        ) { Text(if (busy || snap.shizuku.status == ShizukuBridgeStatus.STARTING) "启动中…" else "一键启动后台副屏") }
                         OutlinedButton(
                             onClick = {
                                 engine.startWirelessPairingDiscovery()
@@ -305,7 +305,7 @@ fun SecondaryEngineControlSection(
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                         ) {
                             Text(
-                                text = if (showManualConnect) "收起手动端口" else "手动填无线调试端口",
+                                text = if (showManualConnect) "收起手动端口" else "手动填写无线调试端口",
                                 maxLines = 1,
                             )
                         }
@@ -372,7 +372,7 @@ fun SecondaryEngineControlSection(
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.mintPulse, contentColor = colors.onMintPulse),
-                            ) { Text(if (busy) "建屏中…" else "一键创建后台无线副屏") }
+                            ) { Text(if (busy) "正在创建…" else "一键创建后台副屏") }
                         } else {
                             OutlinedButton(
                                 onClick = {
@@ -388,7 +388,7 @@ fun SecondaryEngineControlSection(
                                 enabled = !busy && !state.running,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(999.dp),
-                            ) { Text("销毁无线副屏") }
+                            ) { Text("关闭后台副屏") }
                         }
                     }
                 }
@@ -402,8 +402,8 @@ fun SecondaryEngineControlSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("任务后自动休眠销毁", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                    Text("无线副屏空闲 90 秒后自动释放，降低后台耗电", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    Text("用完后自动关闭", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text("后台副屏闲置 90 秒会自动关闭，帮你省电", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                 }
                 Switch(
                     checked = snap.autoDestroyIdle,
@@ -446,7 +446,7 @@ fun SecondaryEngineControlSection(
                         enabled = !state.running,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(999.dp),
-                    ) { Text("副屏开设置") }
+                    ) { Text("在副屏打开设置") }
                     OutlinedButton(
                         onClick = { controller.switchSecondaryToMainDisplay() },
                         enabled = true,
@@ -468,7 +468,7 @@ fun SecondaryEngineControlSection(
                         ) {
                             Image(
                                 bitmap = bitmap.asImageBitmap(),
-                                contentDescription = "虚拟副屏实时缩略画面",
+                                contentDescription = "后台副屏实时画面",
                                 modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
                             )
                             if (snap.stepSummary.isNotBlank()) {
@@ -559,7 +559,7 @@ fun SecondaryPeekBottomSheet(
                 TextButton(
                     onClick = { onDismiss(); onOpenControl() },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                ) { Text("通道管理 ›") }
+                ) { Text("连接设置 ›") }
             }
 
             Text(
@@ -569,7 +569,7 @@ fun SecondaryPeekBottomSheet(
                         .filter { it.isNotBlank() }
                         .joinToString(" · ")
                 } else {
-                    "当前未连接虚拟副屏，请前往通道管理通过内置无线调试一键建屏。"
+                    "还没有连接后台副屏。到「连接设置」用手机自带的「无线调试」配对一次，就能一键创建。"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
@@ -763,13 +763,13 @@ fun SecondaryWirelessTutorialSheet(
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "无线副屏配对教程",
+                        text = "后台副屏配对教程",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "无需电脑 · 无需第三方工具 · 配对一次即可反复使用",
+                        text = "不用电脑，也不用装别的工具，配对一次就能一直用",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -864,8 +864,8 @@ fun SecondaryWirelessTutorialSheet(
 
                 TutorialStepCard(
                     stepNumber = "3",
-                    title = "启动 Vela 配对监听并打开「无线调试」",
-                    body = "点底部「去开始配对」按钮，Vela 会在后台自动监听本机配对端口并弹出通知；随后在系统开发者选项里打开「无线调试」开关，并点进「无线调试」详情页。",
+                    title = "让 Vela 开始监听配对，并打开「无线调试」",
+                    body = "点底部「开始配对」按钮，Vela 会在后台自动监听本机配对端口并弹出通知；随后在系统开发者选项里打开「无线调试」开关，并点进「无线调试」详情页。",
                 )
 
                 TutorialStepCard(
@@ -873,15 +873,15 @@ fun SecondaryWirelessTutorialSheet(
                     title = "输入 6 位配对码（仅首次需要）",
                     body = "点系统里的「使用配对码配对设备」，屏幕会弹出 6 位配对码和 5 位端口（不要关闭该弹窗，关闭后配对码会失效）：\n" +
                         "• 推荐：直接下拉通知栏，点 Vela 的配对通知输入 6 位配对码发送。\n" +
-                        "• 备选：分屏或小窗切回 Vela，点「手动填码」，填入 5 位端口和 6 位配对码并点「配对并启动内置通道」。",
+                        "• 备选：分屏或小窗切回 Vela，点「手动填码」，填入 5 位端口和 6 位配对码并点「配对并启动后台副屏」。",
                 )
 
                 TutorialStepCard(
                     stepNumber = "5",
                     title = "一键建屏 & 重启手机后怎么用",
-                    body = "配对通过后回到 Vela，状态变成「内置无线通道已连接」即可点「一键创建后台无线副屏」。\n" +
+                    body = "配对通过后回到 Vela，状态变成「后台副屏已就绪」即可点「一键创建后台副屏」。\n" +
                         "• 以后手机不重启就一直可用（断 Wi‑Fi 也不掉）。\n" +
-                        "• 手机重启后无需重新配对：连上 Wi‑Fi 打开「无线调试」，在 Vela 点「一键启动无线通道」即可。",
+                        "• 手机重启后无需重新配对：连上 Wi‑Fi 打开「无线调试」，在 Vela 点「一键启动后台副屏」即可。",
                 )
 
                 // Concise FAQ troubleshooting
@@ -902,7 +902,7 @@ fun SecondaryWirelessTutorialSheet(
                             color = colors.textPrimary,
                         )
                         Text(
-                            text = "• 提示未连接 Wi‑Fi：请关闭个人热点并连入外部 Wi‑Fi 路由器/他人热点后再试。",
+                            text = "• 提示没连 Wi‑Fi：先关掉个人热点，连上普通 Wi‑Fi 后再试（手机自己开的热点不算）。",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                         )
@@ -912,7 +912,7 @@ fun SecondaryWirelessTutorialSheet(
                             color = colors.textSecondary,
                         )
                         Text(
-                            text = "• 提示守护进程未响应：99% 是 OPPO/一加未开「禁止权限监控」或小米未开「USB 调试（安全设置）」。",
+                            text = "• 提示后台服务没响应：多半是 OPPO / 一加没开「禁止权限监控」，或小米没开「USB 调试（安全设置）」。",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                         )
@@ -939,7 +939,7 @@ fun SecondaryWirelessTutorialSheet(
                         contentColor = colors.onMintPulse,
                     ),
                 ) {
-                    Text("去开始配对", fontWeight = FontWeight.SemiBold)
+                    Text("开始配对", fontWeight = FontWeight.SemiBold)
                 }
                 OutlinedButton(
                     onClick = onDismiss,

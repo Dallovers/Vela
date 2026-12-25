@@ -39,7 +39,7 @@ internal class SecondaryCalculatorPractice(
         val status = SecondaryDisplayDetector.inspect(service)
         val displayId = status.displayId
         val display = displayId?.let { displays.getDisplay(it) }?.takeIf { it.isValid }
-            ?: error("未检测到可用的虚拟副屏。请先在「手机操控」通过 Vela 内置无线调试创建副屏，或通过 USB scrcpy 打开副屏。")
+            ?: error("还没找到可用的后台副屏。请先到「手机操控」用手机自带的「无线调试」建一块副屏，或用电脑连接打开副屏。")
 
         // If calculator is not currently in the secondary display, try launching it onto this display automatically.
         val phoneService = service as? PhoneAccessibilityService

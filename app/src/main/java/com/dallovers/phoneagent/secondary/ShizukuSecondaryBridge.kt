@@ -29,8 +29,8 @@ enum class ShizukuBridgeStatus(val label: String) {
     NOT_PAIRED("待配对无线调试"),
     PAIRING_LISTENING("等待输入配对码"),
     PAIRED_STOPPED("已配对 · 待启动"),
-    STARTING("正在启动无线通道"),
-    CONNECTED("内置无线通道已连接"),
+    STARTING("正在启动后台副屏"),
+    CONNECTED("后台副屏已就绪"),
 }
 
 data class ShizukuBridgeSnapshot(
@@ -39,7 +39,7 @@ data class ShizukuBridgeSnapshot(
     val paired: Boolean = false,
     val discoveredPairHost: String = "127.0.0.1",
     val discoveredPairPort: Int? = null,
-    val detail: String = "在 Vela 内通过手机「无线调试」配对一次即可后台建屏。",
+    val detail: String = "在 Vela 里用手机自带的「无线调试」配对一次，就能在后台用副屏。",
 ) {
     val isAvailable: Boolean
         get() = paired || status == ShizukuBridgeStatus.CONNECTED
@@ -285,9 +285,9 @@ class ShizukuSecondaryBridge(
                 discoveredPairHost = lastDiscoveredHost,
                 discoveredPairPort = lastDiscoveredPort,
                 detail = if (lastManagedDisplayId != null) {
-                    "后台无线通道已连接 · 正在托管隐藏虚拟副屏 #$lastManagedDisplayId"
+                    "后台副屏已就绪 · 正在管理小屏 #$lastManagedDisplayId"
                 } else {
-                    "后台无线通道已连接 · 可一键创建后台隐藏虚拟副屏"
+                    "后台副屏已就绪 · 可一键创建后台副屏"
                 },
             )
             starting -> ShizukuBridgeSnapshot(
@@ -295,7 +295,7 @@ class ShizukuSecondaryBridge(
                 paired = paired,
                 discoveredPairHost = lastDiscoveredHost,
                 discoveredPairPort = lastDiscoveredPort,
-                detail = "正在连接本机无线调试并启动 Vela 后台守护进程…",
+                detail = "正在连接手机的无线调试，准备后台副屏…",
             )
             pairingListening -> ShizukuBridgeSnapshot(
                 status = ShizukuBridgeStatus.PAIRING_LISTENING,
@@ -313,14 +313,14 @@ class ShizukuSecondaryBridge(
                 paired = true,
                 discoveredPairHost = lastDiscoveredHost,
                 discoveredPairPort = lastDiscoveredPort,
-                detail = "本机已完成配对（无需再配对）。确保「无线调试」开启后点「一键启动无线通道」即可。",
+                detail = "本机已完成配对（无需再配对）。确保「无线调试」开着，再点「一键启动后台副屏」就行。",
             )
             else -> ShizukuBridgeSnapshot(
                 status = ShizukuBridgeStatus.NOT_PAIRED,
                 paired = false,
                 discoveredPairHost = lastDiscoveredHost,
                 discoveredPairPort = lastDiscoveredPort,
-                detail = "首次在 Vela 内通过手机「无线调试」配对一次，即可启用后台隐藏副屏。",
+                detail = "在 Vela 里用手机的「无线调试」配对一次，就能用上后台副屏。",
             )
         }
         _snapshot.value = next
@@ -364,14 +364,14 @@ class ShizukuSecondaryBridge(
         prefs.edit().putBoolean(KEY_PAIRED, true).apply()
         pairingListening = false
         adbClient.stopPairingDiscovery()
-        adbClient.postPairingStatusNotification("无线调试配对成功", "正在自动启动 Vela 内置副屏通道…")
+        adbClient.postPairingStatusNotification("无线调试配对成功", "正在自动打开后台副屏…")
 
         val activateResult = activateDaemon()
         if (activateResult.isSuccess) {
-            adbClient.postPairingStatusNotification("Vela 内置无线通道已就绪", "可回到 Vela 一键创建后台隐藏虚拟副屏")
+            adbClient.postPairingStatusNotification("后台副屏已就绪", "回到 Vela 就能一键创建后台副屏")
         } else {
-            val msg = activateResult.exceptionOrNull()?.message ?: "请回到 Vela 点“一键启动无线通道”"
-            adbClient.postPairingStatusNotification("配对成功，待启动通道", msg)
+            val msg = activateResult.exceptionOrNull()?.message ?: "回到 Vela 点“一键启动后台副屏”就好"
+            adbClient.postPairingStatusNotification("配对成功，等待启动", msg)
         }
         activateResult
     }
@@ -393,7 +393,7 @@ class ShizukuSecondaryBridge(
         } else if (isShizukuBinderAlive()) {
             shizukuPermissionRequested = true
             runCatching { Shizuku.requestPermission(REQUEST_CODE_SHIZUKU) }
-            return@withContext Result.failure(IllegalStateException("请在弹出的授权框中点击允许后重试"))
+            return@withContext Result.failure(IllegalStateException("在弹出的授权框里点「允许」再试一次"))
         }
 
         if (probeDaemon()) return@withContext Result.success(Unit)
@@ -432,7 +432,7 @@ class ShizukuSecondaryBridge(
                 }
                 delay(220)
             }
-            Result.failure(IllegalStateException("无线调试命令已发送，但守护进程尚未响应；OPPO/一加机型请确认已在开发者选项开启「禁止权限监控」"))
+            Result.failure(IllegalStateException("配对命令发出去了，但后台服务还没响应；OPPO / 一加机型请确认开发者选项里开了「禁止权限监控」"))
         } finally {
             starting = false
             refreshStatus()
@@ -453,7 +453,7 @@ class ShizukuSecondaryBridge(
             }
         }
         if (!lastPingConnected && !probeDaemon()) {
-            return@withContext Result.failure(IllegalStateException("后台无线通道尚未启动，请先在副屏设置里配对或一键启动。"))
+            return@withContext Result.failure(IllegalStateException("后台副屏还没启动，先在副屏设置里配对或点一键启动。"))
         }
         val resp = sendRpc(
             op = "create_display",
@@ -503,7 +503,7 @@ class ShizukuSecondaryBridge(
                 else Result.failure(IllegalStateException(out))
             }
             if (!lastPingConnected && !probeDaemon()) {
-                return@withContext Result.failure(IllegalStateException("后台无线通道未连接"))
+                return@withContext Result.failure(IllegalStateException("后台副屏还没连上"))
             }
             val resp = sendRpc(
                 "launch_package",
@@ -529,7 +529,7 @@ class ShizukuSecondaryBridge(
                 else Result.failure(IllegalStateException(out))
             }
             if (!lastPingConnected && !probeDaemon()) {
-                return@withContext Result.failure(IllegalStateException("后台无线通道未连接"))
+                return@withContext Result.failure(IllegalStateException("后台副屏还没连上"))
             }
             val resp = sendRpc("launch_settings", mapOf("displayId" to displayId))
             if (resp?.optBoolean("ok", false) == true) {
@@ -602,7 +602,7 @@ class ShizukuSecondaryBridge(
                 else Result.failure(IllegalStateException(out))
             }
             if (!lastPingConnected && !probeDaemon()) {
-                return@withContext Result.failure(IllegalStateException("后台无线通道未连接"))
+                return@withContext Result.failure(IllegalStateException("后台副屏还没连上"))
             }
             val resp = sendRpc("move_top_task_to_main", mapOf("displayId" to sourceDisplayId))
             if (resp?.optBoolean("ok", false) == true) {

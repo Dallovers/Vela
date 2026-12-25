@@ -87,7 +87,7 @@ class ReadOnlyReconSafetyTest {
         val question = ActionSafetyGate.buildQuestion("t1", gate)
         assertFalse(question.options.contains(ActionSafetyGate.ALLOW_ONCE_OPTION))
         assertFalse(question.options.contains(ActionSafetyGate.APPROVE_ONCE_OPTION))
-        assertTrue(question.prompt.contains("已拦截"))
+        assertTrue(question.prompt.contains("拦下"))
         assertNaturalChinese(question.prompt)
     }
 

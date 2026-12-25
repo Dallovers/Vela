@@ -150,7 +150,7 @@ fun PhoneControlScreen(
                         text = if (secondaryStatus.available) {
                             "${secondaryStatus.transport} · 已就绪"
                         } else {
-                            "内置无线副屏 · 待连接"
+                            "后台副屏 · 待连接"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
@@ -190,7 +190,7 @@ fun PhoneControlScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = if (showChannelSettings) "收起通道设置" else "通道设置",
+                                text = if (showChannelSettings) "收起连接设置" else "连接设置",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Medium,
                                 color = Color.White,
@@ -224,7 +224,7 @@ fun PhoneControlScreen(
             )
             ChannelOptionCard(
                 title = "副屏不打扰",
-                subtitle = if (secondaryStatus.available) "后台虚拟屏已就绪" else "配对后零打扰执行",
+                subtitle = if (secondaryStatus.available) "后台虚拟屏已就绪" else "配对一次，就能在后台静静帮你办",
                 glyph = "display",
                 selected = profile.preferredChannel == ExecutionChannel.SECONDARY_DISPLAY,
                 highlightMint = true,
@@ -272,14 +272,14 @@ fun PhoneControlScreen(
         VelaCard {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "权限健康体检",
+                    text = "权限体检",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = colors.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = "$readyCount/6 就绪",
+                    text = "$readyCount/6 已开启",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = if (readyCount >= 5) colors.mintPulse else colors.warning,
@@ -303,9 +303,9 @@ fun PhoneControlScreen(
             VelaPermissionRow(
                 title = "无障碍操作服务",
                 subtitle = when (serviceAvailability) {
-                    ServiceAvailability.READY -> "用于读屏、点击、滑动与跨应用悬浮窗"
-                    ServiceAvailability.STARTING -> "服务已在系统开启，正在连接回绑"
-                    ServiceAvailability.DISABLED -> "当前被系统关闭，需在无障碍设置重新开启"
+                    ServiceAvailability.READY -> "让 Vela 能看懂屏幕并帮你点按钮，也能在别的 App 上弹出确认窗"
+                    ServiceAvailability.STARTING -> "系统里已开启，正在重新连上"
+                    ServiceAvailability.DISABLED -> "被系统关掉了，需要到无障碍设置里重新打开"
                 },
                 ready = serviceAvailability == ServiceAvailability.READY,
                 statusLabel = when (serviceAvailability) {
@@ -322,8 +322,8 @@ fun PhoneControlScreen(
             )
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
             VelaPermissionRow(
-                title = "通知监听权限",
-                subtitle = "用于实时捕获学习通/教务等白名单应用提醒",
+                title = "通知使用权（读取通知）",
+                subtitle = "让 Vela 读到学习通等应用的通知，帮你挑出要紧事",
                 ready = notificationListenerReady,
                 statusLabel = if (notificationListenerReady) "已开启" else "去授权",
                 onClick = {
@@ -332,8 +332,8 @@ fun PhoneControlScreen(
             )
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
             VelaPermissionRow(
-                title = "文件存储权限",
-                subtitle = "支持后台直接读取 50MB 课件 PDF / Office 与文档工作区",
+                title = "所有文件访问权限",
+                subtitle = "允许后可以直接帮你读课件、PDF 和 Word 文档（最大 50MB）",
                 ready = allFilesReady,
                 statusLabel = if (allFilesReady) "已授权" else "去开启",
                 onClick = {
@@ -348,7 +348,7 @@ fun PhoneControlScreen(
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
             VelaPermissionRow(
                 title = "相册截屏识别权限",
-                subtitle = "监听新截屏并自动提取截止时间与活动链接",
+                subtitle = "留意你新截的图，自动找出截止时间和报名链接",
                 ready = mediaReady,
                 statusLabel = if (mediaReady) "已授权" else "去授权",
                 onClick = { requestMedia.launch(mediaPermission) },
@@ -360,9 +360,9 @@ fun PhoneControlScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("应用内结果与待答提醒", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                    Text("结果与询问通知", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = colors.textPrimary)
                     Text(
-                        text = if (notificationsOn) "后台跑完或等你回答时发送通知" else "已关闭应用内提醒",
+                        text = if (notificationsOn) "任务跑完、出错或等你回答时通知你" else "已关闭应用内提醒",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -379,7 +379,7 @@ fun PhoneControlScreen(
                 HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
                 VelaPermissionRow(
                     title = "系统通知权限",
-                    subtitle = "允许任务完成、异常中断或待答时在通知栏提醒",
+                    subtitle = "允许在通知栏提醒你任务完成、出错或等你回答",
                     ready = postNotificationReady,
                     statusLabel = if (postNotificationReady) "已允许" else "去允许",
                     onClick = {
@@ -391,11 +391,11 @@ fun PhoneControlScreen(
             }
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
             VelaPermissionRow(
-                title = "副屏后台通道",
+                title = "后台副屏",
                 subtitle = if (secondaryStatus.available) {
                     "${secondaryStatus.displayName} (ID ${secondaryStatus.displayId}) · ${secondaryStatus.transport}"
                 } else {
-                    "支持 Vela 内置无线调试副屏与 USB scrcpy"
+                    "配对一次，就能脱离电脑在后台多一块自己的小屏"
                 },
                 ready = secondaryStatus.available,
                 statusLabel = if (secondaryStatus.available) "已连接" else "待连接",
@@ -412,7 +412,7 @@ fun PhoneControlScreen(
         // 4. Safety & App Whitelist Card
         VelaCard {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("安全策略与应用名单", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary, modifier = Modifier.weight(1f))
+                Text("安全规则与应用名单", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary, modifier = Modifier.weight(1f))
                 TextButton(
                     onClick = { addingAppRule = true },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -490,7 +490,7 @@ fun PhoneControlScreen(
             }
         }
 
-        // 5. Collapsible "开发者诊断与练习 ›" (All engineering trials & practice items tucked cleanly away!)
+        // 5. Collapsible "高级功能与练习 ›" (All engineering trials & practice items tucked cleanly away!)
         Box(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
@@ -504,7 +504,7 @@ fun PhoneControlScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = if (showDeveloperSection) "收起开发者诊断与练习 ▴" else "开发者诊断与练习 ›",
+                    text = if (showDeveloperSection) "收起高级功能与练习 ▴" else "高级功能与练习 ›",
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.textSecondary,
                 )
@@ -515,9 +515,9 @@ fun PhoneControlScreen(
             VelaCard {
                 var expression by rememberSaveable { mutableStateOf("37+58") }
                 val calculation = SecondaryCalculation.parse(expression)
-                Text("副屏试运行（USB 原型）", style = MaterialTheme.typography.titleSmall)
+                Text("副屏试运行（需要电脑）", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    text = "通过 scrcpy 打开虚拟副屏中的计算器后提交加法算式，运行期间可在主屏自由滑动切换。",
+                    text = "先用电脑连接打开后台副屏里的计算器，再提交加法算式；运行期间主屏可以照常滑动切换。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -544,7 +544,7 @@ fun PhoneControlScreen(
             }
 
             VelaCard {
-                Text("浮层、练习与诊断", style = MaterialTheme.typography.titleSmall)
+                Text("浮层、练习与日志", style = MaterialTheme.typography.titleSmall)
                 Text(state.overlayStatus, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
@@ -561,7 +561,7 @@ fun PhoneControlScreen(
                 }
                 state.pendingPhoneQuestion()?.let { pending ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { controller.openQuestionSession(pending.id) }, modifier = Modifier.weight(1f)) { Text("打开待答会话") }
+                        OutlinedButton(onClick = { controller.openQuestionSession(pending.id) }, modifier = Modifier.weight(1f)) { Text("打开等你回复的对话") }
                         OutlinedButton(onClick = { controller.refreshQuestionOverlay() }, enabled = state.connected, modifier = Modifier.weight(1f)) { Text("重显浮层") }
                     }
                 }
@@ -570,12 +570,12 @@ fun PhoneControlScreen(
                     enabled = state.connected && !state.running && state.sessions.none { it.question != null },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
-                ) { Text("检查浮层与中断恢复") }
+                ) { Text("检查浮层与中断后的恢复") }
                 TextButton(onClick = { advancedPhone = !advancedPhone }) {
-                    Text(if (advancedPhone) "收起基础动作调试" else "展开基础动作调试")
+                    Text(if (advancedPhone) "收起基础动作测试" else "展开基础动作测试")
                 }
                 if (advancedPhone) {
-                    Text("动作延迟 2 秒执行，请先切换到练习页面。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    Text("动作会在 2 秒后执行，请先切到练习页面。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                     listOf(
                         "看看当前屏幕" to { controller.captureScreen() },
                         "打开系统设置" to { controller.manualAction(AgentAction("open_settings", "打开设置")) },
@@ -602,7 +602,7 @@ fun PhoneControlScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(newAppName, { newAppName = it.take(40) }, label = { Text("应用名称") }, placeholder = { Text("如：浏览器 / 便签") }, singleLine = true)
-                    OutlinedTextField(newAppPkg, { newAppPkg = it.take(80) }, label = { Text("包名（可选）") }, placeholder = { Text("如：com.android.chrome") }, singleLine = true)
+                    OutlinedTextField(newAppPkg, { newAppPkg = it.take(80) }, label = { Text("应用包名（可选）") }, placeholder = { Text("如：com.android.chrome") }, singleLine = true)
                 }
             },
             confirmButton = {

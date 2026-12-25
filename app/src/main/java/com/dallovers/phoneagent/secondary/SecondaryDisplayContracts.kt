@@ -20,11 +20,11 @@ enum class ExecutionChannel(val wireName: String, val label: String) {
 /** Transport backend backing the active secondary virtual display. */
 enum class SecondaryTransportKind(val wireName: String, val label: String) {
     NONE("none", "未连接"),
-    USB_SCRCPY("usb_scrcpy", "USB scrcpy 副屏"),
-    SHIZUKU_VIRTUAL("shizuku_virtual", "Vela 内置无线副屏"),
-    WIRELESS_ADB("wireless_adb", "无线调试虚拟副屏"),
-    SYSTEM_OVERLAY("system_overlay", "系统模拟副屏"),
-    EXTERNAL_OR_OTHER("other", "虚拟副屏");
+    USB_SCRCPY("usb_scrcpy", "电脑连接副屏"),
+    SHIZUKU_VIRTUAL("shizuku_virtual", "无线副屏"),
+    WIRELESS_ADB("wireless_adb", "内置无线副屏"),
+    SYSTEM_OVERLAY("system_overlay", "系统副屏"),
+    EXTERNAL_OR_OTHER("other", "后台副屏");
 
     companion object {
         fun fromWire(value: String?): SecondaryTransportKind =
@@ -197,8 +197,8 @@ object SecondaryDisplayDetector {
             return SecondaryDisplayStatus(
                 available = false,
                 transport = when {
-                    shizukuGranted -> "内置无线通道就绪（可一键建屏）"
-                    shizukuAvailable -> "已配对无线调试（待启动）"
+                    shizukuGranted -> "后台副屏已就绪（可一键创建）"
+                    shizukuAvailable -> "已配对，待启动无线副屏"
                     else -> "未连接"
                 },
                 transportKind = SecondaryTransportKind.NONE,

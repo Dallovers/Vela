@@ -14,17 +14,17 @@ enum class ApprovalPolicyMode(val wireName: String, val title: String, val subti
     ALWAYS_ASK(
         wireName = "always_ask",
         title = "每次动作前询问",
-        subtitle = "最稳妥，适合新应用或首次调试",
+        subtitle = "最稳妥，适合刚上手或第一次用的应用",
     ),
     AUTO_SAFE_ASK_HIGH_RISK(
         wireName = "auto_safe",
         title = "常规自动，高危必须确认",
-        subtitle = "发送消息、支付、删除与提交表单始终锁死确认红线（推荐）",
+        subtitle = "发消息、付款、删除和提交表单前一定会先问你（推荐）",
     ),
     WHITELIST_SECONDARY_ONLY(
         wireName = "whitelist_secondary",
-        title = "仅白名单应用在副屏静默执行",
-        subtitle = "只在允许列表中且副屏就绪时自动运行，不打扰主屏",
+        title = "只让允许的应用在后台悄悄执行",
+        subtitle = "只在允许名单里、且后台副屏就绪时自动运行，不打扰你当前屏幕",
     );
 
     companion object {
@@ -34,9 +34,9 @@ enum class ApprovalPolicyMode(val wireName: String, val title: String, val subti
 }
 
 enum class AppRulePolicy(val wireName: String, val label: String) {
-    ALLOW_SECONDARY("allow_secondary", "允许副屏"),
-    ASK_BEFORE_ACTION("ask", "操作前询问"),
-    BLOCK_AUTO("block", "禁止自动");
+    ALLOW_SECONDARY("allow_secondary", "允许后台执行"),
+    ASK_BEFORE_ACTION("ask", "操作前先问"),
+    BLOCK_AUTO("block", "不允许自动");
 
     companion object {
         fun fromWire(value: String?): AppRulePolicy =

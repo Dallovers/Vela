@@ -48,7 +48,7 @@ class PatrolPlannerTest {
         assertNotNull(catchUp)
         assertEquals("2026-12-19@20:00", catchUp!!.bucketKey)
         assertEquals(13 * 60 * 60_000L, catchUp.delayMs)
-        assertTrue(planner.delayedNote(catchUp)!!.contains("设备离线约 13 小时"))
+        assertTrue(planner.delayedNote(catchUp)!!.contains("手机离线了约 13 小时"))
     }
 
     @Test
@@ -56,8 +56,8 @@ class PatrolPlannerTest {
         val planner = PatrolPlanner(zone)
         val late = planner.due(spec, at(2026, 12, 20, 21, 30), lastBucketKey = null)!!
         val note = planner.delayedNote(late)!!
-        assertTrue(note.contains("设备离线约 1 小时 30 分钟"))
-        assertTrue(note.contains("已延迟补跑"))
+        assertTrue(note.contains("手机离线了约 1 小时 30 分钟"))
+        assertTrue(note.contains("已延后补上"))
         val justLate = PatrolRun("r", "b", at(2026, 12, 20, 20, 0), at(2026, 12, 20, 20, 5))
         assertNull(planner.delayedNote(justLate))
     }

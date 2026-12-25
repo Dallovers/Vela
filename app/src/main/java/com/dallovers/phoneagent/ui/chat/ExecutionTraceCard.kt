@@ -148,7 +148,7 @@ internal object ExecutionTraceSummary {
     fun friendlyActionLabel(action: String): String = when {
         action == "tool:read_file" -> "解析文档内容"
         action == "tool:read_text" -> "读取文本资料"
-        action == "tool:list_directory" -> "检索工作区目录"
+        action == "tool:list_directory" -> "查看我的文件目录"
         action == "tool:write_text" -> "写入文档资料"
         action == "tool:edit_text" -> "修改文档内容"
         action.startsWith("tool:") -> "调用工具 ${action.removePrefix("tool:")}"

@@ -239,7 +239,7 @@ internal fun ColumnScope.SessionWorkspace(
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Suggestion("看看屏幕", "读懂当前页面内容", "phone", "观察当前页面，用中文告诉我上面有什么，先不要点击。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
-                        Suggestion("操控与副屏", "无线副屏与权限体检", "display", "phone", Modifier.weight(1f)) { onPhone() }
+                        Suggestion("手机操控与副屏", "后台副屏与权限体检", "display", "phone", Modifier.weight(1f)) { onPhone() }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Suggestion("帮我找找", "查找页面或课件信息", "search", "看看当前页面有什么可以搜索的内容，先问我想找什么。", Modifier.weight(1f)) { draft = it; controller.saveDraft(null, null, it) }
@@ -394,7 +394,7 @@ internal fun ColumnScope.SessionWorkspace(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = if (pendingWrite.isPhoneStorage) "请求${pendingWrite.operation}（手机存储）" else "请求${pendingWrite.operation}（工作区）",
+                            text = if (pendingWrite.isPhoneStorage) "请求${pendingWrite.operation}（手机存储）" else "请求${pendingWrite.operation}（我的文件）",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.textPrimary,
@@ -765,7 +765,7 @@ internal fun ColumnScope.SessionWorkspace(
                 session.savedFiles.forEach { file ->
                     OutlinedButton(onClick = { onDetail(-1); onFiles(workspaceId) }, modifier = Modifier.fillMaxWidth()) { Text(file.name) }
                 }
-                TextButton(onClick = { onDetail(-1); onFiles(workspaceId) }) { Text("打开工作区文件") }
+                TextButton(onClick = { onDetail(-1); onFiles(workspaceId) }) { Text("打开我的文件") }
                 HorizontalDivider()
                 OutlinedButton(
                     onClick = {

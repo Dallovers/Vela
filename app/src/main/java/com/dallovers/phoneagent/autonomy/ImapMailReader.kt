@@ -131,7 +131,7 @@ class ImapMailReader(
             session.writeLine(examineCmd)
             commands += examineCmd
             if (!waitTagged(session, examineTag)) {
-                return ImapReadResult.Failure("收件箱只读打开失败，未改动任何邮件状态")
+                return ImapReadResult.Failure("暂时打不开收件箱，没有改动任何邮件状态")
             }
 
             val searchTag = "A${tag++}"
@@ -178,11 +178,11 @@ class ImapMailReader(
             commands += logoutTag(session, tag)
             ImapReadResult.Success(messages, signals, commands)
         } catch (t: SocketTimeoutException) {
-            ImapReadResult.Failure("邮箱只读连接超时，未改动任何邮件状态")
+            ImapReadResult.Failure("连接邮箱超时，没有改动任何邮件状态")
         } catch (t: IOException) {
-            ImapReadResult.Failure("邮箱只读连接中断，未改动任何邮件状态")
+            ImapReadResult.Failure("连接邮箱中断，没有改动任何邮件状态")
         } catch (t: Throwable) {
-            ImapReadResult.Failure("邮箱只读连接失败，未改动任何邮件状态")
+            ImapReadResult.Failure("连接邮箱失败，没有改动任何邮件状态")
         } finally {
             runCatching { session?.close() }
         }

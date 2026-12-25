@@ -170,7 +170,7 @@ fun VelaSettingsScreen(
                 ) {
                     HeroMetricColumn("权限", "$readyCount/6", Modifier.weight(1f))
                     HeroMetricColumn("主动规则", "$enabledRulesCount", Modifier.weight(1f))
-                    HeroMetricColumn("无线副屏", if (secondaryStatus.available) "已就绪" else "未连接", Modifier.weight(1f))
+                    HeroMetricColumn("后台副屏", if (secondaryStatus.available) "已就绪" else "未连接", Modifier.weight(1f))
                 }
             }
         }
@@ -180,7 +180,7 @@ fun VelaSettingsScreen(
             SettingsTileRow(
                 glyph = "spark",
                 badgeColor = Color(0xFF0EA5E9),
-                title = "模型与 API 配置",
+                title = "模型与接口配置",
                 value = shortModelValue,
                 valueHighlight = currentModel.isNotBlank(),
                 onClick = onOpenModels,
@@ -189,7 +189,7 @@ fun VelaSettingsScreen(
             SettingsTileRow(
                 glyph = "user",
                 badgeColor = Color(0xFF4F46E5),
-                title = "主人记忆与偏好",
+                title = "我的资料与偏好",
                 value = if (memoryCount > 0) "$memoryCount 项" else "未填写",
                 valueHighlight = false,
                 onClick = onOpenMemory,
@@ -201,7 +201,7 @@ fun VelaSettingsScreen(
             SettingsTileRow(
                 glyph = "display",
                 badgeColor = Color(0xFF10B981),
-                title = "无线副屏与手机操控",
+                title = "后台副屏与手机操控",
                 value = if (secondaryStatus.available) "已就绪" else ownerProfile.preferredChannel.label,
                 valueHighlight = secondaryStatus.available,
                 onClick = onOpenControl,
@@ -222,7 +222,7 @@ fun VelaSettingsScreen(
             SettingsTileRow(
                 glyph = "bell",
                 badgeColor = Color(0xFF475569),
-                title = "主动监听与通知规则",
+                title = "主动提醒与通知",
                 value = if (enabledRulesCount > 0) "$enabledRulesCount 条" else "未启用",
                 valueHighlight = false,
                 onClick = onOpenProactive,
@@ -243,7 +243,7 @@ fun VelaSettingsScreen(
             SettingsTileRow(
                 glyph = "folder",
                 badgeColor = Color(0xFF0F766E),
-                title = "文件与工作区",
+                title = "文件与文件夹",
                 value = activeWorkspaceName,
                 valueHighlight = false,
                 onClick = onOpenFiles,
@@ -252,7 +252,7 @@ fun VelaSettingsScreen(
             SettingsTileRow(
                 glyph = "file",
                 badgeColor = Color(0xFF64748B),
-                title = "运行日志与诊断",
+                title = "运行记录与诊断",
                 value = formatBytes(runLogSizeBytes),
                 valueHighlight = false,
                 onClick = onOpenLogs,

@@ -19,11 +19,11 @@ class AgentNotifications(private val context: Context) {
 
     fun showQuestion(sessionId: String, urgent: Boolean): String {
         val channelId = if (urgent) "question_fallback" else "questions"
-        blocked(channelId, if (urgent) "待答浮层补充提醒" else "任务待答提醒",
+        blocked(channelId, if (urgent) "确认浮层补发提醒" else "任务等你回复",
             if (urgent) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT)?.let { return it }
         val intent = Intent(context, MainActivity::class.java).putExtra("questionSessionId", sessionId)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        return post(41, channelId, "Vela 需要你的答复", "点这里打开待答会话。", intent, alertOnce = !urgent)
+        return post(41, channelId, "Vela 需要你的答复", "点这里打开等你回复的对话。", intent, alertOnce = !urgent)
     }
 
     /**

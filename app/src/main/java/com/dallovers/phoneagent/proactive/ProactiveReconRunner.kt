@@ -15,14 +15,14 @@ data class ReconInput(
 )
 
 enum class ReconSkipReason(val label: String) {
-    DISABLED("后台自主检索总开关未开启"),
-    NOT_WHITELISTED("应用不在只读预查白名单"),
-    SECONDARY_NOT_READY("副屏未就绪"),
+    DISABLED("还没开启「后台帮看」总开关"),
+    NOT_WHITELISTED("这个应用还没允许 Vela 先看一眼"),
+    SECONDARY_NOT_READY("后台副屏还没准备好"),
     QUIET_HOURS("免打扰时段内"),
     LOW_BATTERY("电量低于 20%"),
-    COOLDOWN("同一应用 30 分钟内已预查"),
-    NOTIFICATION_COMPLETE("通知信息已完整，无需预查"),
-    ALREADY_DONE("这条建议已预查过"),
+    COOLDOWN("这个应用 30 分钟内刚看过"),
+    NOTIFICATION_COMPLETE("通知里已经说清楚了，不用再看"),
+    ALREADY_DONE("这条建议已经帮你看过了"),
 }
 
 sealed interface ReconDecision {
@@ -154,7 +154,7 @@ class ProactiveReconRunner(
     private val batteryPercent: () -> Int? = { null },
     private val quietNow: () -> Boolean = { false },
     private val execute: suspend (goal: String, onStep: (Int, String) -> Unit) -> ProactivePhoneOutcome =
-        { _, _ -> ProactivePhoneOutcome.Failed("未接入后台预查执行器") },
+        { _, _ -> ProactivePhoneOutcome.Failed("后台帮看还没准备好") },
     private val clock: () -> Long = System::currentTimeMillis,
     private val appLabel: (String) -> String = { ProactiveSignalPolicy.appLabel(it) },
 ) {
@@ -201,7 +201,7 @@ class ProactiveReconRunner(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            ProactivePhoneOutcome.Failed(error.message ?: "后台预查失败")
+            ProactivePhoneOutcome.Failed(error.message ?: "后台帮看没成功")
         }
         if (outcome is ProactivePhoneOutcome.Done) {
             applyResult(proposal.id, maxOf(steps, 1), outcome.summary)

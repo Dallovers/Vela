@@ -48,7 +48,7 @@ class ChatClient(private val imageUrl: (String) -> String) {
                 url.host == "api.deepseek.com", settings.thinking, null).toString()
         }
         val key = settings.apiKey.trim()
-        require(key.all { it in ' '..'~' }) { "API key 中含有无效字符" }
+        require(key.all { it in ' '..'~' }) { "访问密钥里有无法识别的字符，请检查后再填" }
         val request = Request.Builder().url(url).header("Authorization", "Bearer $key")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         return suspendCancellableCoroutine { continuation ->

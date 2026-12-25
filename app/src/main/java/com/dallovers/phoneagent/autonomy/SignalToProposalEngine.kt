@@ -78,7 +78,7 @@ class SignalToProposalEngine(
         val summary = buildString {
             append(pitch)
             if (interpreted.deadlineText.isNotBlank()) append(" 截止时间线索：").append(interpreted.deadlineText)
-            if (level == AutonomyLevel.L1_SILENT) append("（低优先/免打扰，已静默归档）")
+            if (level == AutonomyLevel.L1_SILENT) append("（不急或正在免打扰，已悄悄收进「已归档」）")
         }
 
         val proposal = ProactiveProposal(

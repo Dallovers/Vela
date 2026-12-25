@@ -68,18 +68,20 @@ import kotlinx.coroutines.yield
  */
 internal enum class QuickPermission(
     val label: String,
+    /** One-line plain-language note shown under the label so the owner knows why it matters. */
+    val hint: String,
     val runtime: Boolean = false,
     /** Explicit runtime permission for optional single-permission gates (null = the RUNTIME group). */
     val permission: String? = null,
     /** Optional gates are not required for Vela to work and can be left unticked by the owner. */
     val optional: Boolean = false,
 ) {
-    RUNTIME("通知、相册、日历与麦克风", runtime = true),
-    READ_SMS("读取短信（只读，可选；不消红点）", runtime = true, permission = Manifest.permission.READ_SMS, optional = true),
-    NOTIFICATION_LISTENER("通知使用权"),
-    ACCESSIBILITY("无障碍操作服务"),
-    ALL_FILES("所有文件访问"),
-    BATTERY("后台运行（忽略电池优化）"),
+    RUNTIME("通知、相册、日历与麦克风", "发提醒、看相册和日历", runtime = true),
+    READ_SMS("读取短信（可选；只看不消红点）", "只帮你看要紧短信，不改已读、不消红点", runtime = true, permission = Manifest.permission.READ_SMS, optional = true),
+    NOTIFICATION_LISTENER("通知使用权", "读懂应用发来的通知，帮你挑出要紧事"),
+    ACCESSIBILITY("无障碍操作服务", "让 Vela 能看懂屏幕并帮你点按钮"),
+    ALL_FILES("所有文件访问", "直接帮你读课件、PDF 和 Word 文档"),
+    BATTERY("后台运行（忽略电池优化）", "防止手机锁屏后把 Vela 关掉"),
 }
 
 /** Pure planning helpers (JVM-testable): which gates are still locked, in unlock order. */
@@ -289,7 +291,7 @@ internal class QuickPermissionUnlocker(
         if (running) return
         val wanted = selected ?: QuickPermission.entries.toSet()
         if (wanted.isEmpty()) {
-            message = "先勾选要解锁的权限"
+            message = "先勾选要开启的权限"
             return
         }
         checkTick++
@@ -298,7 +300,7 @@ internal class QuickPermissionUnlocker(
             wanted,
         )
         if (queue.isEmpty()) {
-            message = if (missing().isEmpty()) "全部权限已经解锁，无需再开启" else "所选权限已经解锁"
+            message = if (missing().isEmpty()) "全部权限已经开好了，不用再开" else "选好的权限已经开好了"
             onChanged()
             return
         }
@@ -413,7 +415,7 @@ internal class QuickPermissionUnlocker(
         running = false
         unlockedCount = totalCount
         checkTick++
-        message = if (missing().isEmpty()) "全部权限已解锁 ✓" else "所选 $totalCount 项已解锁 ✓"
+        message = if (missing().isEmpty()) "全部权限已开好 ✓" else "选好的 $totalCount 项已开好 ✓"
         onChanged()
     }
 
@@ -428,8 +430,8 @@ internal class QuickPermissionUnlocker(
 
     private fun remainingHint(reason: String): String {
         val left = missing()
-        return if (left.isEmpty()) "全部权限已解锁 ✓"
-        else "$reason，还有 ${left.size} 项未解锁：${left.joinToString("、") { it.label }}。随时可以再点「一键解锁全部权限」"
+        return if (left.isEmpty()) "全部权限已开好 ✓"
+        else "$reason，还有 ${left.size} 项没开：${left.joinToString("、") { it.label }}。随时可以再点「一键开启全部权限」"
     }
 }
 
@@ -508,8 +510,8 @@ private fun QuickUnlockBlockContent(
         modifier = modifier
             .fillMaxWidth()
             .semantics {
-                contentDescription = if (allReady) "默认权限：全部已解锁"
-                else "默认权限：还有 ${missing.size} 项未解锁，已勾选 ${chosenPending.size} 项"
+                contentDescription = if (allReady) "默认权限：全部已开启"
+                else "默认权限：还有 ${missing.size} 项没开，已勾选 ${chosenPending.size} 项"
             },
         shape = RoundedCornerShape(14.dp),
         color = if (allReady) colors.mintContainer else colors.surfaceElevated,
@@ -535,7 +537,7 @@ private fun QuickUnlockBlockContent(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = if (allReady) "全部已解锁" else "还有 ${missing.size} 项未解锁",
+                    text = if (allReady) "全部已开启" else "还有 ${missing.size} 项没开",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = if (allReady) colors.onMintContainer else colors.warning,
@@ -543,9 +545,9 @@ private fun QuickUnlockBlockContent(
             }
             Text(
                 text = if (allReady) {
-                    "通知、相册、日历、麦克风、通知使用权、无障碍、文件与后台运行都已打开，Vela 可以完整工作。"
+                    "需要的权限都开好了，Vela 可以完整帮你了。"
                 } else {
-                    "勾选要开启的权限（默认全选）。点下面的按钮：有后台通道时会直接开好，不用去系统设置；否则才弹系统授权或打开对应开关页。"
+                    "勾选要开启的权限（默认全选）。点下面的按钮：能自动开的会直接帮你开好，不用去系统设置；其余会弹出授权或打开对应开关页。"
                 },
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                 color = if (allReady) colors.onMintContainer.copy(alpha = 0.85f) else colors.textSecondary,
@@ -572,7 +574,7 @@ private fun QuickUnlockBlockContent(
                                 .fillMaxWidth()
                                 .semantics {
                                     contentDescription = when {
-                                        ready -> "${permission.label}：已解锁"
+                                        ready -> "${permission.label}：已开启"
                                         checked -> "${permission.label}：已勾选"
                                         else -> "${permission.label}：未勾选"
                                     }
@@ -600,16 +602,25 @@ private fun QuickUnlockBlockContent(
                                         modifier = Modifier.width(16.dp),
                                     )
                                 }
-                                Text(
-                                    text = permission.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (checked && !ready) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (ready) colors.textSecondary else colors.textPrimary,
+                                Column(
                                     modifier = Modifier.weight(1f),
-                                )
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
+                                    Text(
+                                        text = permission.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (checked && !ready) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (ready) colors.textSecondary else colors.textPrimary,
+                                    )
+                                    Text(
+                                        text = permission.hint,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary,
+                                    )
+                                }
                                 if (ready) {
                                     Text(
-                                        text = "已解锁",
+                                        text = "已开启",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textSecondary,
                                     )
@@ -656,17 +667,17 @@ private fun QuickUnlockBlockContent(
                         color = if (canUnlock) colors.mintPulse else colors.outlineSubtle,
                         modifier = Modifier.semantics {
                             contentDescription = if (chosenPending.size == missing.size) {
-                                "一键解锁全部权限（默认权限）"
+                                "一键开启全部权限（默认权限）"
                             } else {
-                                "解锁所选 ${chosenPending.size} 项权限"
+                                "开启选好的 ${chosenPending.size} 项权限"
                             }
                         },
                     ) {
                         Text(
                             text = when {
-                                !canUnlock -> "先勾选要解锁的权限"
-                                chosenPending.size == missing.size -> "一键解锁全部权限"
-                                else -> "解锁所选 ${chosenPending.size} 项"
+                                !canUnlock -> "先勾选要开启的权限"
+                                chosenPending.size == missing.size -> "一键开启全部权限"
+                                else -> "开启选好的 ${chosenPending.size} 项"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
@@ -712,15 +723,15 @@ internal fun VelaPermissionPill(
         border = BorderStroke(1.dp, border),
         modifier = modifier.semantics {
             contentDescription = if (allReady) {
-                "权限：全部已就绪，点按查看权限面板"
+                "权限都开好了，点按查看权限"
             } else {
-                "权限：$readyCount/$totalCount 已开启，点按在聊天里设置权限"
+                "权限 $readyCount/$totalCount 已开启，点按在聊天里设置"
             }
         },
     ) {
         Text(
             text = when {
-                allReady -> "权限已就绪"
+                allReady -> "权限已开好"
                 active -> "权限 $readyCount/$totalCount · 收起"
                 else -> "权限 $readyCount/$totalCount · 去开启"
             },

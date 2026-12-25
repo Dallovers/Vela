@@ -204,11 +204,11 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     }
 
     suspend fun pairAndActivateWirelessChannel(host: String, port: Int, pairingCode: String): Result<Unit> {
-        _snapshot.update { it.copy(notice = "正在通过内置无线调试配对并启动通道…") }
+        _snapshot.update { it.copy(notice = "正在用手机自带的无线调试配对，马上就好…") }
         val result = shizukuBridge.pairAndActivate(host, port, pairingCode)
         refreshEnvironment()
         result.onSuccess {
-            _snapshot.update { it.copy(notice = "无线调试配对成功，Vela 内置无线通道已连接！现在可一键创建后台隐藏副屏。") }
+            _snapshot.update { it.copy(notice = "配对成功！现在可以一键创建后台副屏了。") }
         }.onFailure { err ->
             _snapshot.update { it.copy(notice = err.message ?: "无线调试配对或启动失败") }
         }
@@ -216,13 +216,13 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     }
 
     suspend fun activateWirelessChannel(explicitHost: String? = null, explicitPort: Int? = null): Result<Unit> {
-        _snapshot.update { it.copy(notice = "正在连接本机无线调试并启动 Vela 后台通道…") }
+        _snapshot.update { it.copy(notice = "正在准备后台副屏…") }
         val result = shizukuBridge.activateDaemon(explicitHost, explicitPort)
         refreshEnvironment()
         result.onSuccess {
-            _snapshot.update { it.copy(notice = "Vela 内置无线通道已启动，可脱离电脑独立建屏") }
+            _snapshot.update { it.copy(notice = "后台副屏已就绪，不用连电脑也能用") }
         }.onFailure { err ->
-            _snapshot.update { it.copy(notice = err.message ?: "启动内置无线通道失败") }
+            _snapshot.update { it.copy(notice = err.message ?: "后台副屏没启动成功") }
         }
         return result
     }
@@ -230,24 +230,24 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     suspend fun createWirelessDisplay(): Result<SecondaryDisplayStatus> {
         idleDestroyJob?.cancel()
         val profile = _snapshot.value.selectedProfile
-        _snapshot.update { it.copy(notice = "正在通过内置无线通道创建后台隐藏副屏（${profile.specString}）…") }
+        _snapshot.update { it.copy(notice = "正在创建后台副屏（${profile.specString}）…") }
         val created = shizukuBridge.createVirtualDisplay(profile)
         val displayId = created.getOrElse { error ->
-            val msg = error.message ?: "创建无线副屏失败"
+            val msg = error.message ?: "创建后台副屏失败"
             _snapshot.update { it.copy(notice = msg) }
             return Result.failure(error)
         }
         repeat(15) {
             val status = refreshEnvironment()
             if (status.available && status.displayId == displayId) {
-                _snapshot.update { it.copy(notice = "无线虚拟副屏 #$displayId 已创建（${profile.label}），可脱离数据线运行") }
+                _snapshot.update { it.copy(notice = "后台副屏 #$displayId 已建好（${profile.label}），不用连数据线") }
                 return Result.success(status)
             }
             delay(150)
         }
         val status = refreshEnvironment()
         return if (status.available) {
-            _snapshot.update { it.copy(notice = "无线虚拟副屏 #${status.displayId} 已就绪") }
+            _snapshot.update { it.copy(notice = "后台副屏 #${status.displayId} 已就绪") }
             Result.success(status)
         } else {
             val err = IllegalStateException("虚拟副屏已申请但系统暂未上报，请点“刷新检测”确认。")
@@ -266,7 +266,7 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
             it.copy(
                 previewBitmap = if (ok) null else it.previewBitmap,
                 miniPreviewVisible = if (ok) false else it.miniPreviewVisible,
-                notice = if (ok) "已安全销毁无线虚拟副屏并释放显存" else "当前副屏并非由 Vela 创建（如 USB scrcpy），请在对应端关闭",
+                notice = if (ok) "已关闭后台副屏，内存也释放了" else "当前副屏不是 Vela 建的（比如用电脑连接的），请在那边关闭",
             )
         }
         return ok
@@ -284,7 +284,7 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
         idleDestroyJob?.cancel()
         reclaimJob = scope.launch {
             val wasPreviewVisible = _snapshot.value.miniPreviewVisible
-            _snapshot.update { it.copy(notice = "检测到旧版残留副屏 #$orphanDisplayId，正在自动重连 60fps 硬件通道…") }
+            _snapshot.update { it.copy(notice = "发现上次没关掉的副屏 #$orphanDisplayId，正在自动接回（60fps）…") }
             shizukuBridge.destroyVirtualDisplay(orphanDisplayId)
             delay(280)
             val created = createWirelessDisplay()
@@ -388,8 +388,8 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
             }
         }
         val reason = when {
-            shizukuBridge.isPaired() -> "副屏未连接：本机已配对无线调试，请开启「无线调试」后在「手机操控」点“一键启动无线通道”，或连接 USB scrcpy / 切回主屏操控。"
-            else -> "副屏未连接：请在「手机操控 → 副屏引擎」用系统「无线调试」配对一次即可脱离电脑后台建屏，或连接 USB scrcpy / 改用主屏操控。"
+            shizukuBridge.isPaired() -> "后台副屏还没连上：到「手机操控」点“一键启动后台副屏”，或改用主屏操控。"
+            else -> "后台副屏还没连上：到「手机操控 → 副屏引擎」用手机自带的「无线调试」配对一次，就能不用电脑；也可以改用主屏操控。"
         }
         _snapshot.update { it.copy(notice = reason) }
         return Result.failure(IllegalStateException(reason))
@@ -490,7 +490,7 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
             val snap = _snapshot.value
             if (!snap.runningTask && snap.queuedTasks == 0 && snap.autoDestroyIdle && snap.displayStatus.managedByVela) {
                 destroyWirelessDisplay()
-                _snapshot.update { it.copy(notice = "无线虚拟副屏空闲超时，已自动休眠销毁以省电") }
+                _snapshot.update { it.copy(notice = "后台副屏闲置了一会儿，已自动关闭省电") }
             }
         }
     }

@@ -91,7 +91,7 @@ object OwnerMemoryBackupCodec {
         if (version != SCHEMA_VERSION) {
             return BackupResult.Invalid("备份版本不兼容，没有改动本机记忆")
         }
-        val p = root.optJSONObject("profile") ?: return BackupResult.Invalid("备份里缺少长期画像，没有改动本机记忆")
+        val p = root.optJSONObject("profile") ?: return BackupResult.Invalid("备份里缺少你的资料，没有改动本机记忆")
         val courses = buildList {
             val arr = p.optJSONArray("courses") ?: JSONArray()
             for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.take(20)?.let(::add)

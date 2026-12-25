@@ -74,7 +74,7 @@ fun VelaAllFeaturesScreen(
                 color = colors.textPrimary,
             )
             Text(
-                text = "高频能力一键直达，底部四页已有的入口不再重复堆叠",
+                text = "常用功能一键直达，底部四个页面里有的这里不重复放",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
@@ -129,8 +129,8 @@ fun VelaAllFeaturesScreen(
             tiles = listOf(
                 FeatureTile(
                     glyph = "display",
-                    title = "无线副屏通道",
-                    subtitle = if (secondaryAvailable) "后台不打扰虚拟副屏已就绪" else "配对、开启与偷看后台副屏",
+                    title = "后台副屏",
+                    subtitle = if (secondaryAvailable) "后台副屏已就绪，不抢你的屏幕" else "配对一次，就能在后台悄悄帮你干活",
                     badgeBg = colors.mintContainer,
                     badgeFg = colors.mintPulse,
                     statusText = if (secondaryAvailable) "已就绪" else "去连接",
@@ -138,8 +138,8 @@ fun VelaAllFeaturesScreen(
                 ),
                 FeatureTile(
                     glyph = "shield",
-                    title = "一键权限体检",
-                    subtitle = "无障碍、通知监听与文件授权",
+                    title = "权限一键体检",
+                    subtitle = "无障碍、通知和文件读取一键检查",
                     badgeBg = colors.skyContainer,
                     badgeFg = colors.skyInfo,
                     onClick = onOpenControl,
@@ -147,7 +147,7 @@ fun VelaAllFeaturesScreen(
                 FeatureTile(
                     glyph = "chat",
                     title = "主人记忆档案",
-                    subtitle = "课程偏好、近况与本地备份",
+                    subtitle = "课程偏好、近期事项与本地备份",
                     badgeBg = colors.warningContainer,
                     badgeFg = colors.warning,
                     onClick = onOpenMemory,
@@ -166,7 +166,7 @@ fun VelaAllFeaturesScreen(
         // Secondary clean solid list card: Appearance + Demo Studio
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "个性与演练",
+                text = "外观与演示",
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.textSecondary,
                 modifier = Modifier.padding(start = 4.dp),
@@ -194,8 +194,8 @@ fun VelaAllFeaturesScreen(
                     )
                     CompactFeatureRow(
                         glyph = "play",
-                        title = "演示台",
-                        subtitle = if (pendingProactiveCount > 0) "一键演练核心闭环（当前有 $pendingProactiveCount 条主动线索）" else "一键预置样例演练全流程",
+                        title = "比赛演示台",
+                        subtitle = if (pendingProactiveCount > 0) "一键走一遍核心流程（当前有 $pendingProactiveCount 条待确认发现）" else "一键预置样例走完演示",
                         badgeBg = colors.mintContainer,
                         badgeFg = colors.mintPulse,
                         onClick = onOpenDemoStudio,

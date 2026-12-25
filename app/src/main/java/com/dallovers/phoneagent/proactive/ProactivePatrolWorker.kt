@@ -53,7 +53,7 @@ class ProactivePatrolWorker(appContext: Context, params: WorkerParameters) : Cor
             app.proactiveHub.submit(
                 source = SignalSource.SCHEDULE,
                 sourceApp = ProactiveSignalPolicy.SCHEDULE_APP,
-                title = "${rule.title} · $stamp 巡检",
+                title = "${rule.title} · $stamp 帮看",
                 content = summary,
                 now = now,
                 cooldownScope = "schedule:${rule.id}",

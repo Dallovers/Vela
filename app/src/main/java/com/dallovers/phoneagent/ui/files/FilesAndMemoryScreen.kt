@@ -469,7 +469,7 @@ private fun OwnerMemoryPanel(
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = "决定 Vela 何时自主执行、何时必须先征求你的确认。",
+                    text = "决定 Vela 什么时候可以自己动手、什么时候必须先问你。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -649,12 +649,12 @@ private fun OwnerMemoryPanel(
                     onClick = { confirmClearShortTerm = true },
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                ) { Text("清空全部近期记忆", style = MaterialTheme.typography.labelMedium) }
+                ) { Text("清空「近期在忙」", style = MaterialTheme.typography.labelMedium) }
                 TextButton(
                     onClick = { confirmRestoreSources = true },
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                ) { Text("恢复全部静默来源", style = MaterialTheme.typography.labelMedium) }
+                ) { Text("恢复被我静音的提醒", style = MaterialTheme.typography.labelMedium) }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -681,13 +681,13 @@ private fun OwnerMemoryPanel(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "邮箱只读直连（不消红点）",
+                        text = "连接邮箱（只看不消红点）",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "使用只读模式拉取，不会消除原邮箱未读红点",
+                        text = "只帮你看新邮件重点，不会把原邮箱标成已读",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -710,7 +710,7 @@ private fun OwnerMemoryPanel(
             }
             Text(
                 text = if (mailConfigState.enabled && mailConfigState.email.isNotBlank()) {
-                    "已开启 · ${mailConfigState.email} · 只读拉取"
+                    "已开启 · ${mailConfigState.email} · 只看不标记"
                 } else {
                     "尚未开启，开启后只把新邮件要点安静记下来"
                 },
@@ -727,7 +727,7 @@ private fun OwnerMemoryPanel(
         var folder by remember { mutableStateOf(profile.defaultStudyFolder) }
         AlertDialog(
             onDismissRequest = { editingProfile = false },
-            title = { Text("编辑长期画像") },
+            title = { Text("修改我的资料") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -759,7 +759,7 @@ private fun OwnerMemoryPanel(
         var draft by remember { mutableStateOf(profile.courses.joinToString("、")) }
         AlertDialog(
             onDismissRequest = { editingCourses = false },
-            title = { Text("编辑关注课程") },
+            title = { Text("管理关注课程") },
             text = {
                 OutlinedTextField(
                     value = draft,
@@ -945,8 +945,8 @@ private fun OwnerMemoryPanel(
     if (confirmClearShortTerm) {
         AlertDialog(
             onDismissRequest = { confirmClearShortTerm = false },
-            title = { Text("清空全部近期记忆？") },
-            text = { Text("这会删除本机保存的所有「近期在忙」事项。长期画像、习惯规则与安全边界不受影响。") },
+            title = { Text("清空「近期在忙」？") },
+            text = { Text("会删除本机保存的全部「近期在忙」事项；你填过的资料、习惯规则和安全边界不受影响。") },
             confirmButton = {
                 TextButton(onClick = {
                     shortTermMemoryStore.clear()
@@ -961,8 +961,8 @@ private fun OwnerMemoryPanel(
     if (confirmRestoreSources) {
         AlertDialog(
             onDismissRequest = { confirmRestoreSources = false },
-            title = { Text("恢复全部静默来源？") },
-            text = { Text("之前被收进简报的来源将重新正常提醒你，不会删除已记住的画像。") },
+            title = { Text("恢复被我静音的提醒？") },
+            text = { Text("之前被你静音的来源会重新正常提醒你，已经记住的资料不会丢。") },
             confirmButton = {
                 TextButton(onClick = {
                     feedbackTracker.clear()
@@ -980,11 +980,11 @@ private fun OwnerMemoryPanel(
         }
         AlertDialog(
             onDismissRequest = { showExportBackup = false },
-            title = { Text("导出记忆备份（复制 JSON）") },
+            title = { Text("导出记忆备份") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "复制下面这段保存好，只含课程、习惯、安全边界和有效近况，不含聊天原文。",
+                        text = "复制下面这段备份文字保存好，换手机时粘贴回来就能恢复。里面只有课程、习惯、安全边界和近期事项，不含聊天原文。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -1005,11 +1005,11 @@ private fun OwnerMemoryPanel(
     if (showImportBackup) {
         AlertDialog(
             onDismissRequest = { showImportBackup = false },
-            title = { Text("从备份恢复（粘贴 JSON 导入）") },
+            title = { Text("从备份恢复") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "恢复会替换本机现在的课程、习惯、安全边界和近期事项。",
+                        text = "恢复后，本机现在的课程、习惯、安全边界和近期事项会被替换。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -1058,11 +1058,11 @@ private fun OwnerMemoryPanel(
         }
         AlertDialog(
             onDismissRequest = { showMailConfig = false },
-            title = { Text("邮箱只读直连") },
+            title = { Text("连接邮箱") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "使用只读模式拉取，不会消除原邮箱未读红点；授权码不会写进记忆备份。",
+                        text = "只帮你看新邮件重点，不会把原邮箱标成已读；授权码不会写进记忆备份。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -1070,7 +1070,7 @@ private fun OwnerMemoryPanel(
                         listOf(
                             MailAccountConfig.PROVIDER_QQ to "QQ 邮箱",
                             MailAccountConfig.PROVIDER_163 to "163 邮箱",
-                            MailAccountConfig.PROVIDER_CUSTOM to "自定义",
+                            MailAccountConfig.PROVIDER_CUSTOM to "其他邮箱",
                         ).forEach { (id, label) ->
                             val selected = mailProviderDraft == id
                             Surface(
@@ -1100,16 +1100,16 @@ private fun OwnerMemoryPanel(
                         OutlinedTextField(
                             value = mailHostDraft,
                             onValueChange = { mailHostDraft = it.take(120) },
-                            label = { Text("收件服务器") },
-                            placeholder = { Text("填写学校邮箱提供的收件服务器地址") },
+                            label = { Text("收件服务器地址") },
+                            placeholder = { Text("学校邮箱提供的地址（如 imap.qq.com）") },
                             singleLine = true,
                         )
                     }
                     OutlinedTextField(
                         value = mailAuthDraft,
                         onValueChange = { mailAuthDraft = it.take(120) },
-                        label = { Text("邮箱授权码") },
-                        placeholder = { Text("不是登录密码，仅本机加密保存") },
+                        label = { Text("邮箱授权码（不是登录密码）") },
+                        placeholder = { Text("邮箱设置里生成的专用密码，只保存在本机") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                     )
@@ -1119,7 +1119,7 @@ private fun OwnerMemoryPanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "开启只读直连",
+                            text = "开启邮箱提醒",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textPrimary,
                             modifier = Modifier.weight(1f),
@@ -1130,7 +1130,7 @@ private fun OwnerMemoryPanel(
                         onClick = {
                             val code = mailAuthDraft.ifBlank { mailStore.loadAuthCode().orEmpty() }
                             mailTesting = true
-                            mailTestResult = "正在只读连接…"
+                            mailTestResult = "正在连接邮箱…"
                             mailScope.launch {
                                 val result = withContext(Dispatchers.IO) {
                                     ImapMailReader().read(
@@ -1145,7 +1145,7 @@ private fun OwnerMemoryPanel(
                                 mailTesting = false
                                 mailTestResult = when (result) {
                                     is ImapReadResult.Success ->
-                                        "只读连接正常，读到 ${result.messages.size} 封未读邮件，原邮箱红点未变"
+                                        "连接正常，读到 ${result.messages.size} 封未读邮件，原邮箱状态没变"
                                     is ImapReadResult.Failure -> result.reason
                                 }
                             }
@@ -1153,7 +1153,7 @@ private fun OwnerMemoryPanel(
                         enabled = !mailTesting && mailEmailDraft.isNotBlank() && hostForConfig.isNotBlank() &&
                             (mailAuthDraft.isNotBlank() || mailStore.loadAuthCode() != null),
                         contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
-                    ) { Text(if (mailTesting) "正在测试…" else "测试只读连接") }
+                    ) { Text(if (mailTesting) "正在测试…" else "测试连接") }
                     if (mailTestResult.isNotBlank()) {
                         Text(
                             text = mailTestResult,
@@ -1179,7 +1179,7 @@ private fun OwnerMemoryPanel(
                         val saved = if (code.isNotEmpty()) mailStore.saveAuthCode(code) else true
                         mailAuthDraft = ""
                         if (!saved) {
-                            mailTestResult = "当前设备未接入加密保存，授权码不会写入本机，下次需重新输入"
+                            mailTestResult = "这台手机暂时没法安全保存授权码，下次需要重新输入"
                         }
                         showMailConfig = false
                     },

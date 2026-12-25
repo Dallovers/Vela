@@ -391,7 +391,7 @@ object ProactiveRuntime {
         }
     }
 
-    /** "立即巡检一次" from the rules sheet. Returns false when both recon and read-only mail are off. */
+    /** "现在帮我看一次" from the rules sheet. Returns false when both recon and read-only mail are off. */
     fun runReconNow(context: Context): Boolean {
         val app = context.applicationContext as? AgentApplication ?: return false
         val mailConfig = app.mailAccountStore.config()
@@ -429,16 +429,16 @@ object ProactiveRuntime {
             val base = ProactiveProposal(
                 id = id,
                 source = SignalSource.NOTIFICATION,
-                sourceLabel = "邮箱 · 只读直连",
+                sourceLabel = "邮箱 · 只看不标记",
                 title = title,
                 summary = situation.take(220),
                 recommendedPrompt = "根据这封新邮件「$title」（${digest.take(120)}），帮我提炼要点、判断有没有截止时间或待办事项。",
-                relatedAttachmentHint = "邮箱只读拉取 · 未消红点",
+                relatedAttachmentHint = "邮箱已帮你看过 · 未动原邮件",
                 level = AutonomyLevel.L2_PROPOSE,
                 preferSecondaryDisplay = true,
                 createdAt = now,
                 situation = situation.take(240),
-                assistantPitch = "我用只读模式帮你看了这封新邮件「$title」" +
+                assistantPitch = "我帮你看了这封新邮件「$title」" +
                     (if (digest.isNotBlank()) "：${digest.take(80)}" else "") +
                     "，原邮箱红点没动。需要我帮你拆待办或记日历吗？",
                 suggestedActions = listOf(

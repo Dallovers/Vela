@@ -95,8 +95,8 @@ internal object VelaDemoPlaybook {
         source = SignalSource.NOTIFICATION,
         sourceLabel = "学习通通知 · 演示演练",
         title = "《数据结构》实验三 · 明晚 23:59 截止",
-        summary = "捕获到学习通新作业提醒，已在当前工作区匹配到《$DEMO_COURSEWARE_FILE》，可在副屏查看题目并结合讲义整理要点。",
-        recommendedPrompt = "请结合工作区中的《$DEMO_COURSEWARE_FILE》，帮我整理《数据结构》实验三的必考要点、算法对比表与完成步骤清单。",
+        summary = "捕获到学习通新作业提醒，已在你的文件里匹配到《$DEMO_COURSEWARE_FILE》，可在副屏查看题目并结合讲义整理要点。",
+        recommendedPrompt = "请结合我文件里的《$DEMO_COURSEWARE_FILE》，帮我整理《数据结构》实验三的必考要点、算法对比表与完成步骤清单。",
         relatedAttachmentHint = "已匹配本地课件：$DEMO_COURSEWARE_FILE",
         level = AutonomyLevel.L2_PROPOSE,
         status = ProposalStatus.PENDING,
@@ -386,7 +386,7 @@ internal fun VelaDemoStudioSheet(
             DemoStageCard(
                 badge = "幕 1 · 准备课件与主人记忆",
                 title = "一键写入样例课件 + 课程画像 + 主动规则",
-                description = "向当前工作区写入《${VelaDemoPlaybook.DEMO_COURSEWARE_FILE}》，配置「数据结构 / 高等数学」关注课程与副屏优先策略，并开启学习通与截屏监听规则。",
+                description = "向「我的文件」写入《${VelaDemoPlaybook.DEMO_COURSEWARE_FILE}》，配置「数据结构 / 高等数学」关注课程与副屏优先策略，并开启学习通与截屏监听规则。",
                 buttonLabel = "预置比赛课件与主人记忆",
                 primary = false,
                 onClick = {
@@ -414,7 +414,7 @@ internal fun VelaDemoStudioSheet(
                         statusBanner = if (fileResult.isSuccess) {
                             "已写入《${VelaDemoPlaybook.DEMO_COURSEWARE_FILE}》并同步主人课程记忆与主动规则。"
                         } else {
-                            "主人记忆与规则已同步（工作区文件已存在，无需覆盖）。"
+                            "主人记忆与规则已同步（样例课件已存在，无需覆盖）。"
                         }
                     }
                 },
@@ -424,7 +424,7 @@ internal fun VelaDemoStudioSheet(
             DemoStageCard(
                 badge = "幕 2 · 主动感知与课件联动",
                 title = "模拟捕获「学习通作业通知 + 海报截屏 DDL」",
-                description = "向主动中心投递去重后的 L2 建议卡片（自动关联第 4 章树与图课件），底部「主动」导航角标实时亮起。",
+                description = "向主动中心投递两条不重复的待确认建议（自动关联第 4 章树与图课件），底部「主动」角标实时亮起。",
                 buttonLabel = "生成双信号主动建议并查看",
                 primary = true,
                 onClick = {
@@ -443,11 +443,11 @@ internal fun VelaDemoStudioSheet(
             // Stage 3
             DemoStageCard(
                 badge = "幕 3 · 跨应用悬浮窗不打断确认",
-                title = "弹出深海静夜/温润陶瓷跨应用待答悬浮窗",
+                title = "弹出跨应用确认浮窗（深色 / 浅色主题）",
                 description = if (state.connected) {
-                    "点击后将创建一条「学习通副屏作业询问」待答会话，你可以立即切到任意外部 App（如浏览器/微信/桌面）演示底部滑出的悬浮确认卡。"
+                    "点击后将创建一条「学习通作业询问」的待回复对话，你可以立即切到任意外部 App（如浏览器/微信/桌面）演示底部滑出的悬浮确认卡。"
                 } else {
-                    "需先开启「Vela 操作服务」才能在外部 App 之上展示 TYPE_ACCESSIBILITY_OVERLAY 悬浮窗。"
+                    "需要先开启「Vela 操作服务」，才能在别的 App 上方弹出确认窗。"
                 },
                 buttonLabel = if (state.connected) "触发跨应用悬浮窗确认" else "先去开启无障碍服务",
                 primary = state.connected,
@@ -456,10 +456,10 @@ internal fun VelaDemoStudioSheet(
                         onDismiss()
                         onNavigateToControl()
                     } else if (state.running || state.sessions.any { it.question != null }) {
-                        Toast.makeText(context, "已有运行中或待答会话，请先处理或重置演示状态", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "还有任务在运行或等你回复，请先处理或重置演示状态", Toast.LENGTH_SHORT).show()
                     } else {
                         controller.createHackathonOverlayDemo()
-                        Toast.makeText(context, "跨应用待答浮层已就绪，现在可切换到外部 App 演示！", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "跨应用确认浮窗已就绪，现在可以切换到其他 App 演示了！", Toast.LENGTH_LONG).show()
                         onDismiss()
                     }
                 },
@@ -468,8 +468,8 @@ internal fun VelaDemoStudioSheet(
             // Stage 4: Markdown & Collapsible Execution Card Showcase
             DemoStageCard(
                 badge = "幕 4 · 排版与可折叠步骤卡展示",
-                title = "打开含「可折叠副屏步骤卡 + 表格 + 代码块」样板对话",
-                description = "一键生成完整展示会话，便于在 OPPO / iQOO 15 上直观检验浅色/深色双主题下的可折叠执行轨迹卡、长表格横向滚动与代码一键复制。",
+                title = "打开含「可折叠步骤卡 + 表格 + 代码块」的样板对话",
+                description = "一键生成完整展示会话，方便在 OPPO / iQOO 15 上直观查看浅色/深色主题下的折叠步骤卡、长表格横向滚动与代码一键复制。",
                 buttonLabel = "打开排版与步骤卡样板会话",
                 primary = false,
                 onClick = {

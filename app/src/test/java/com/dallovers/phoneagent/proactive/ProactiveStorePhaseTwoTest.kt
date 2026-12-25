@@ -248,14 +248,14 @@ class ProactiveStorePhaseTwoTest {
         store.addWhitelistApp("com.bilibili.app.in", "B站")
         assertEquals("哔哩哔哩", store.whitelistMap()["com.bilibili.app.in"])
         assertEquals(6, store.state.value.whitelist.size)
-        assertTrue(store.state.value.actionLogs.any { it.actionTaken == "加入监听白名单" })
+        assertTrue(store.state.value.actionLogs.any { it.actionTaken == "加入允许列表" })
 
         val reloaded = ProactiveStore(file)
         assertEquals("哔哩哔哩", reloaded.whitelistMap()["com.bilibili.app.in"])
 
         reloaded.removeWhitelistApp("com.bilibili.app.in")
         assertFalse(reloaded.whitelistMap().containsKey("com.bilibili.app.in"))
-        assertTrue(reloaded.state.value.actionLogs.any { it.actionTaken == "移出监听白名单" })
+        assertTrue(reloaded.state.value.actionLogs.any { it.actionTaken == "移出允许列表" })
         assertFalse(ProactiveStore(file).whitelistMap().containsKey("com.bilibili.app.in"))
     }
 

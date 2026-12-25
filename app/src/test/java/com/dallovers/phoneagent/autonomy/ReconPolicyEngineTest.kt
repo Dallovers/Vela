@@ -73,7 +73,7 @@ class ReconPolicyEngineTest {
             content = "明天下午3点高等数学测验，地点在理科楼301，请带好学生证和计算器，迟到不予补考",
         )
         val decision = ReconPolicyEngine().decide(complete, readyState)
-        assertEquals(ReconDecision.Skip("通知信息已完整，无需后台打开应用"), decision)
+        assertEquals(ReconDecision.Skip("通知里已经说清楚了，不用再打开应用看"), decision)
     }
 
     @Test

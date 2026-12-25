@@ -34,7 +34,7 @@ object SecondaryConflictGuard {
         if (cleanTarget.isEmpty()) return ConflictCheckResult.Safe
         if (cleanTarget == VELA_PACKAGE) {
             return ConflictCheckResult.BlockedSelfLaunch(
-                "不能在副屏重复打开 Vela 自身，请直接指定要操作的目标应用。"
+                "不能在后台副屏里再打开 Vela 自己，请直接告诉我要操作哪个应用。"
             )
         }
         val cleanMain = mainDisplayPackage?.trim().orEmpty()
@@ -43,7 +43,7 @@ object SecondaryConflictGuard {
             return ConflictCheckResult.SameAppOnMainScreen(
                 packageName = cleanTarget,
                 appLabel = readable,
-                message = "主屏当前正在使用「$readable」，在副屏启动同一应用可能会把主屏窗口切走。请先把主屏切到其他页面再继续，或在设置中改用主屏执行。",
+                message = "你正在主屏用「$readable」，在后台副屏打开同一个应用可能会把主屏画面切走。请先把主屏切到别的页面，或在设置里改用主屏执行。",
             )
         }
         return ConflictCheckResult.Safe

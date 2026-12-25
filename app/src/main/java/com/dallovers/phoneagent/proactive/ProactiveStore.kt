@@ -11,7 +11,7 @@ import java.util.UUID
 enum class SignalSource(val wireName: String, val label: String) {
     NOTIFICATION("notification", "应用通知"),
     SCREENSHOT("screenshot", "截屏识别"),
-    SCHEDULE("schedule", "定时巡检"),
+    SCHEDULE("schedule", "定时帮看"),
     FILE_CHANGE("file_change", "文件变动"),
     CALENDAR("calendar", "日历临近"),
     MANUAL("manual", "手动演练");
@@ -23,9 +23,9 @@ enum class SignalSource(val wireName: String, val label: String) {
 }
 
 enum class AutonomyLevel(val wireName: String, val badge: String) {
-    L1_SILENT("l1_silent", "L1 静默"),
-    L2_PROPOSE("l2_propose", "L2 建议"),
-    L3_AUTO_WHITELIST("l3_auto", "L3 授权自动");
+    L1_SILENT("l1_silent", "L1 悄悄收好"),
+    L2_PROPOSE("l2_propose", "L2 等你确认"),
+    L3_AUTO_WHITELIST("l3_auto", "L3 授权后自动");
 
     companion object {
         fun fromWire(value: String?): AutonomyLevel =
@@ -217,7 +217,7 @@ data class ProactiveSnapshot(
             ),
             ProactiveRule(
                 id = "rule-screenshot-ddl",
-                title = "活动/课表截屏自动抽 DDL",
+                title = "活动/课表截屏自动找截止时间",
                 source = SignalSource.SCREENSHOT,
                 detail = "检测到新截图中的截止时间与链接时，提议写入日历或归档",
                 level = AutonomyLevel.L2_PROPOSE,
@@ -225,9 +225,9 @@ data class ProactiveSnapshot(
             ),
             ProactiveRule(
                 id = "rule-nightly-secondary",
-                title = "每晚 20:00 副屏静默巡检",
+                title = "每晚 20:00 后台帮你看看",
                 source = SignalSource.SCHEDULE,
-                detail = "在虚拟副屏巡检待办事项，汇总进今日主动简报，不抢主屏",
+                detail = "在后台副屏帮你看一圈待办，汇总进今天的主动简报，不抢当前屏幕",
                 level = AutonomyLevel.L1_SILENT,
                 enabled = false,
             ),
@@ -243,7 +243,7 @@ data class ProactiveSnapshot(
                 id = "rule-calendar-soon",
                 title = "日历事项临近提醒",
                 source = SignalSource.CALENDAR,
-                detail = "读取未来 24 小时的课程/会议/DDL，临近时主动提议准备资料或提醒出发",
+                detail = "读取未来 24 小时的课程、会议和截止时间，快到了就提醒你准备资料或出发",
                 level = AutonomyLevel.L2_PROPOSE,
                 enabled = false,
             ),
@@ -691,9 +691,9 @@ class ProactiveStore(private val storageFile: File) {
             if (current.whitelist.any { it.packageName == pkg }) return@update current
             if (current.whitelist.size >= ProactiveSignalPolicy.MAX_WHITELIST_APPS) return@update current
             val log = ProactiveActionLog(
-                triggerSummary = "监听白名单 · $cleanLabel",
-                actionTaken = "加入监听白名单",
-                outcome = "将记录并留意该应用的通知",
+                triggerSummary = "允许留意 · $cleanLabel",
+                actionTaken = "加入允许列表",
+                outcome = "会留意这个应用的通知",
             )
             current.copy(
                 whitelist = current.whitelist + WhitelistApp(pkg, cleanLabel),
@@ -708,8 +708,8 @@ class ProactiveStore(private val storageFile: File) {
         update { current ->
             val target = current.whitelist.firstOrNull { it.packageName == pkg } ?: return@update current
             val log = ProactiveActionLog(
-                triggerSummary = "监听白名单 · ${target.displayName}",
-                actionTaken = "移出监听白名单",
+                triggerSummary = "允许留意 · ${target.displayName}",
+                actionTaken = "移出允许列表",
                 outcome = "不再记录该应用通知",
             )
             current.copy(
@@ -726,14 +726,14 @@ class ProactiveStore(private val storageFile: File) {
             sourceLabel = "演练信号 · 学习通",
             title = "《数据结构》实验三明晚截止",
             summary = "学习通发来作业通知：《数据结构》实验三需在明晚 23:59 前提交。",
-            recommendedPrompt = "帮我结合当前工作区里的学习资料，整理一份《数据结构》实验三的完成清单，先列出步骤并问我需要优先处理哪一项。",
-            relatedAttachmentHint = "可联动工作区 PDF / Markdown 课件",
+            recommendedPrompt = "帮我结合我文件里的学习资料，整理一份《数据结构》实验三的完成清单，先列出步骤并问我需要优先处理哪一项。",
+            relatedAttachmentHint = "可联动我文件里的 PDF / Markdown 课件",
             level = AutonomyLevel.L2_PROPOSE,
             preferSecondaryDisplay = true,
             situation = "学习通刚发来《数据结构》实验三的作业通知，明晚 23:59 截止（本地演练，并非真实通知）。",
-            assistantPitch = "我可以先帮你看清题目要求，再对照工作区里的课件列个完成提纲；也可以先把明晚的截止时间记进日历，免得忘。",
+            assistantPitch = "我可以先帮你看清题目要求，再对照你文件里的课件列个完成提纲；也可以先把明晚的截止时间记进日历，免得忘。",
             suggestedActions = listOf(
-                ProposalActionOption(label = "看题目并列提纲", prompt = "帮我打开学习通看清《数据结构》实验三的题目要求，再对照工作区课件列出完成提纲。", kind = ProposalActionOption.KIND_CHAT),
+                ProposalActionOption(label = "看题目并列提纲", prompt = "帮我打开学习通看清《数据结构》实验三的题目要求，再对照我文件里的课件列出完成提纲。", kind = ProposalActionOption.KIND_CHAT),
                 ProposalActionOption(label = "加个截止提醒", prompt = "帮我记下《数据结构》实验三明晚 23:59 截止，整理成待办提醒。", kind = ProposalActionOption.KIND_CHAT),
             ),
             conversationSeed = "学习通通知：《数据结构》实验三，明晚 23:59 截止。",

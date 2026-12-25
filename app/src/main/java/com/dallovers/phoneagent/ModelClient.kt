@@ -147,7 +147,7 @@ class ModelClient(private val imageUrl: (String) -> String = { error("缺少图�
         }
         val builder = Request.Builder().url(url).post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
         val apiKey = settings.apiKey.trim()
-        require(apiKey.all { it in ' '..'~' }) { "API key 中含有无效字符，请重新填写" }
+        require(apiKey.all { it in ' '..'~' }) { "访问密钥里有无法识别的字符，请检查后再填" }
         if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer $apiKey")
         val payload = client.newCall(builder.build()).awaitBody()
         return withContext(Dispatchers.Default) {

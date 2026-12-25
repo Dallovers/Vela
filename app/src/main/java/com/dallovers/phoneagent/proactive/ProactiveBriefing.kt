@@ -5,7 +5,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
-/** One folded group under "静默动态". */
+/** One folded group under "安静收好的动态". */
 data class DigestGroup(
     val id: String,
     val appLabel: String,

@@ -9,7 +9,7 @@ enum class SignalOrigin(val label: String) {
     SMS("短信"),
     MAIL("邮件"),
     WEB("网页"),
-    RECON("副屏预查"),
+    RECON("后台帮看"),
 }
 
 /** One representative signal plus all origins that mentioned the same matter. */

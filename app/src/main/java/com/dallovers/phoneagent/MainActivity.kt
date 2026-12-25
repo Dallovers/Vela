@@ -159,7 +159,7 @@ internal enum class VelaRoute(val id: String, val title: String, val isPrimaryTa
     PROACTIVE("proactive", "主动中心", true),
     FILES("files", "文件与记忆", true),
     SETTINGS("settings", "设置", true),
-    CONTROL("control", "操控与无线副屏", false),
+    CONTROL("control", "手机操控与副屏", false),
     ALL_FEATURES("all_features", "全部功能", false),
     MODELS("models", "模型设置", false),
     APPEARANCE("appearance", "外观主题", false),
@@ -333,7 +333,7 @@ private fun AgentScreen(
                     context.contentResolver.openOutputStream(uri)?.use { it.write(controller.exportRunLogs().toByteArray(Charsets.UTF_8)) } ?: error("无法写入")
                 }
             }.isSuccess
-            Toast.makeText(context, if (ok) "诊断日志已导出" else "日志导出失败，请换一个位置", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, if (ok) "运行记录已导出" else "导出失败，请换个位置再试", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -373,7 +373,7 @@ private fun AgentScreen(
         if (deleteIds.isNotEmpty()) AlertDialog(
             onDismissRequest = { deleteIds = emptySet() },
             title = { Text("删除 ${deleteIds.size} 个对话？") },
-            text = { Text("会删除所选对话的消息、问题和进度。工作区文件会保留。") },
+            text = { Text("会删除所选对话的消息、问题和进度，文件夹里的文件会保留。") },
             confirmButton = {
                 TextButton(onClick = { controller.deleteSessions(deleteIds); selectedIds = selectedIds - deleteIds; deleteIds = emptySet() }) {
                     Text("删除", color = colors.danger)
@@ -586,7 +586,7 @@ private fun AgentScreen(
                                 secondarySnapshot.runningTask && secondarySnapshot.stepSummary.isNotBlank() ->
                                     "副屏 #${secondaryStatus.displayId} · ${secondarySnapshot.stepSummary}"
                                 state.running && state.secondaryPracticeStatus.isNotBlank() -> state.secondaryPracticeStatus
-                                else -> "副屏通道就绪 · ${secondaryStatus.transport}"
+                                else -> "后台副屏已就绪 · ${secondaryStatus.transport}"
                             },
                             actionLabel = if (secondaryStatus.available) "偷看" else "管理",
                             pulsing = state.running || secondarySnapshot.runningTask,
@@ -703,7 +703,7 @@ private fun AgentScreen(
                             currentModel = model,
                             thinkingEnabled = thinking,
                             appearance = appearance,
-                            activeWorkspaceName = state.workspaces.firstOrNull { it.id == state.activeWorkspaceId }?.name ?: "默认工作区",
+                            activeWorkspaceName = state.workspaces.firstOrNull { it.id == state.activeWorkspaceId }?.name ?: "默认文件夹",
                             runLogSizeBytes = controller.runLogSize(),
                             ownerProfile = ownerProfile,
                             proactiveSnapshot = proactiveSnapshot,
@@ -831,7 +831,7 @@ private fun ModelSettingsContent(
     ) {
         VelaCard {
             Text("模型配置", style = MaterialTheme.typography.titleMedium)
-            Text("聊天可使用文字模型；手机助手需要支持图片输入的模型。兼容 OpenAI 聊天接口。", style = MaterialTheme.typography.bodySmall, color = VelaThemeTokens.colors.textSecondary)
+            Text("日常聊天用文字模型就行；让 Vela 看屏幕、操作手机时，需要选支持图片的模型。兼容常见的 OpenAI 格式接口。", style = MaterialTheme.typography.bodySmall, color = VelaThemeTokens.colors.textSecondary)
             if (profiles.isNotEmpty()) {
                 Text("已保存的配置", style = MaterialTheme.typography.titleSmall)
                 profiles.forEach { profile ->
@@ -847,7 +847,7 @@ private fun ModelSettingsContent(
                 value = endpoint,
                 onValueChange = onEndpoint,
                 enabled = !state.running,
-                label = { Text("API 基础地址") },
+                label = { Text("接口地址") },
                 placeholder = { Text("https://api.deepseek.com") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 singleLine = true,
@@ -866,7 +866,7 @@ private fun ModelSettingsContent(
                 value = key,
                 onValueChange = onKey,
                 enabled = !state.running,
-                label = { Text("API key") },
+                label = { Text("访问密钥（API Key）") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -879,11 +879,11 @@ private fun ModelSettingsContent(
                 modifier = Modifier.fillMaxWidth(),
             )
             keyPasteMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            Text("密钥加密保存在这台手机。", style = MaterialTheme.typography.bodySmall, color = VelaThemeTokens.colors.textSecondary)
+            Text("密钥只会加密保存在这台手机里。", style = MaterialTheme.typography.bodySmall, color = VelaThemeTokens.colors.textSecondary)
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("深度思考", style = MaterialTheme.typography.titleSmall)
-                    Text("DeepSeek 官方接口适用，判断更充分，等待也会更久。", style = MaterialTheme.typography.bodySmall, color = VelaThemeTokens.colors.textSecondary)
+                    Text("DeepSeek 官方接口适用；想得更细，但要多等一会儿。", style = MaterialTheme.typography.bodySmall, color = VelaThemeTokens.colors.textSecondary)
                 }
                 Switch(checked = thinking, onCheckedChange = onThinking, enabled = !state.running, modifier = Modifier.semantics { contentDescription = "深度思考" })
             }
@@ -920,7 +920,7 @@ private fun AppearanceSettingsContent(appearance: String, onSelect: (String) -> 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         VelaCard {
             Text("选择你喜欢的外观", style = MaterialTheme.typography.titleMedium)
-            Text("浅色采用极净瓷白纯色实底，深色采用黑曜深墨高对比度护眼风格，立即生效并持久保留。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            Text("浅色是干净的瓷白色，深色是护眼的黑曜色；选好立刻生效，也会一直记住。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
             listOf("system" to "跟随系统", "light" to "浅色 · 极净瓷白", "dark" to "深色 · 黑曜深墨").forEach { (value, label) ->
                 val selected = appearance == value
                 Surface(
@@ -949,16 +949,16 @@ private fun RunLogsContent(controller: AgentController, state: AgentState, onExp
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         VelaCard {
             Text("保存在手机的运行日志", style = MaterialTheme.typography.titleMedium)
-            Text("每一步的观察、决策、提交状态和服务连接会自动保存，最多保留 14 天、约 2 MB。不会保存密钥、输入正文、原始推理或截图。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            Text("每一步的观察、决策、提交状态和服务连接都会自动记下，最多保留 14 天、约 2 MB。不会记录密钥、你输入的内容、思考过程或截图。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
             Text("当前 ${controller.runLogSize()} 字节", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
             controller.runLogError()?.let { Text(it, color = colors.danger) }
-            OutlinedButton(onClick = onExport, enabled = !state.running, shape = RoundedCornerShape(999.dp)) { Text("导出诊断日志") }
+            OutlinedButton(onClick = onExport, enabled = !state.running, shape = RoundedCornerShape(999.dp)) { Text("导出运行记录") }
             Text("本次运行详情", style = MaterialTheme.typography.titleSmall)
             if (state.logs.isEmpty()) Text("执行任务后，这里显示最近步骤和错误信息。", color = colors.textSecondary)
             state.logs.asReversed().forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
             TextButton(onClick = { controller.clearLogs() }, enabled = !state.running) { Text("清空本次显示") }
             HorizontalDivider(color = colors.outlineSubtle)
-            Text("最近保存的诊断事件", style = MaterialTheme.typography.titleSmall)
+            Text("最近记下的运行事件", style = MaterialTheme.typography.titleSmall)
             savedLogs.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary) }
         }
     }

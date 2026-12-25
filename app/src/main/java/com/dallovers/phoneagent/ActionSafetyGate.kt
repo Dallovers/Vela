@@ -27,11 +27,11 @@ data class ActionGateResult(
  * [SafetyPolicyEvaluator]. Pure JVM so every high-risk interception rule is unit-tested.
  */
 object ActionSafetyGate {
-    const val APPROVE_ONCE_OPTION = "确认执行这一步"
-    const val ALLOW_ONCE_OPTION = "允许本次执行"
-    const val CANCEL_STEP_OPTION = "取消这一步"
-    const val STOP_TASK_OPTION = "停止当前任务"
-    const val MANUAL_DONE_OPTION = "我已手动完成，继续核对"
+    const val APPROVE_ONCE_OPTION = "确认，继续这一步"
+    const val ALLOW_ONCE_OPTION = "只允许这一次"
+    const val CANCEL_STEP_OPTION = "不做这一步"
+    const val STOP_TASK_OPTION = "停止这个任务"
+    const val MANUAL_DONE_OPTION = "我手动做好了，继续核对"
 
     private val PASSIVE_KINDS = setOf("wait", "back", "home", "scroll", "read_copied_link")
 
@@ -108,20 +108,20 @@ object ActionSafetyGate {
     fun buildQuestion(taskId: String, gate: ActionGateResult): UserQuestion = when {
         gate.isHardBlock -> UserQuestion(
             taskId = taskId,
-            prompt = "安全策略已拦截：${gate.verdict.reason}\n\n已阻止操作：${gate.actionSummary}。请切回主屏自行处理，或到「记忆与边界」调整该应用规则。",
-            reason = "安全策略已生效，未执行任何点击或输入。",
+            prompt = "这一步被安全规则拦下了：${gate.verdict.reason}\n\n拦下的操作：${gate.actionSummary}。你可以切回主屏自己处理，或到「记忆与边界」调整这个应用的规则。",
+            reason = "已经拦下了，没有点任何地方，也没有输入内容。",
             options = listOf(MANUAL_DONE_OPTION, STOP_TASK_OPTION),
         )
         gate.isHardRedLine -> UserQuestion(
             taskId = taskId,
-            prompt = "高危操作确认：${gate.verdict.reason}\n\n即将执行：${gate.actionSummary}\n确认要继续执行这一步吗？",
-            reason = "涉及对外发消息、付款、删除或提交前，必须先由你确认。",
+            prompt = "需要你确认：${gate.verdict.reason}\n\n准备执行：${gate.actionSummary}\n要让它继续吗？",
+            reason = "发消息、付款、删除或提交前，都需要你先确认。",
             options = listOf(APPROVE_ONCE_OPTION, CANCEL_STEP_OPTION),
         )
         else -> UserQuestion(
             taskId = taskId,
-            prompt = "安全确认：${gate.verdict.reason}\n\n即将执行：${gate.actionSummary}\n是否允许继续？",
-            reason = "这一步需要你确认，确认后仅放行本次动作。",
+            prompt = "先跟你确认一下：${gate.verdict.reason}\n\n准备执行：${gate.actionSummary}\n可以继续吗？",
+            reason = "你同意后只对这一次放行。",
             options = listOf(ALLOW_ONCE_OPTION, CANCEL_STEP_OPTION),
         )
     }

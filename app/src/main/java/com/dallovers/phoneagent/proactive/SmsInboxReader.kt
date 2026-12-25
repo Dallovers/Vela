@@ -220,7 +220,7 @@ object SmsInboxReader {
             title = item.title,
             summary = situation.take(220),
             recommendedPrompt = "$prompt 涉及写入日历或回复前先征求我同意。",
-            relatedAttachmentHint = "短信只读直查 · 未改动原短信",
+            relatedAttachmentHint = "已帮你看过短信 · 没动原消息",
             level = AutonomyLevel.L2_PROPOSE,
             preferSecondaryDisplay = true,
             createdAt = now,

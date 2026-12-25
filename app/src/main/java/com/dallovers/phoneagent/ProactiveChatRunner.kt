@@ -230,7 +230,7 @@ internal class ProactiveStreamingTransport(
     ): ProactiveStreamOutcome {
         settings.validate()
         val key = settings.apiKey.trim()
-        require(key.all { it in ' '..'~' }) { "API key 中含有无效字符" }
+        require(key.all { it in ' '..'~' }) { "访问密钥里有无法识别的字符，请检查后再填" }
         val base = settings.endpoint.trim().trimEnd('/')
         val url = (if (base.endsWith("/chat/completions")) base else "$base/chat/completions").toHttpUrlOrNull()
             ?: error("接口地址格式有误")

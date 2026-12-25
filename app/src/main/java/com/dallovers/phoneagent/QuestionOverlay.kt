@@ -86,7 +86,7 @@ internal class QuestionOverlay(
         val question = session?.question
         if (session == null || question == null) {
             clear()
-            controller.overlayStatus("没有待答问题")
+            controller.overlayStatus("没有等你回答的问题")
             return
         }
         handler.removeCallbacks(reconcile)
@@ -113,7 +113,7 @@ internal class QuestionOverlay(
         if (visible) {
             report(
                 session,
-                if (collapsed) "问题已收起，点浮层展开" else "待答浮层已显示",
+                if (collapsed) "问题已收起，点浮层展开" else "确认浮层已显示",
                 if (collapsed) "overlay_collapsed" else "overlay_shown",
             )
             handler.postDelayed(reconcile, 2000)
@@ -126,7 +126,7 @@ internal class QuestionOverlay(
             }
             removeWindow()
             retryAt = now + 2500
-            report(session, "等待系统显示浮层，也可点通知回答", "overlay_not_visible")
+            report(session, "正在等系统弹出确认浮层，也可以点通知直接回答", "overlay_not_visible")
         }
         if (now < retryAt) {
             handler.postDelayed(reconcile, retryAt - now)
@@ -223,7 +223,7 @@ internal class QuestionOverlay(
                 strokeWidthDp = 1,
             )
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            contentDescription = "Vela 待答浮层"
+            contentDescription = "Vela 确认浮层"
         }
 
         if (collapsed) {
@@ -546,7 +546,7 @@ internal class QuestionOverlay(
             pulseAnimator?.cancel()
             pulseAnimator = null
             retryAt = SystemClock.uptimeMillis() + 3000
-            report(session, "浮层尚未显示，可点通知回答", "overlay_failed")
+            report(session, "确认浮层暂时没弹出来，可以点通知直接回答", "overlay_failed")
             handler.postDelayed(reconcile, 3000)
         }
     }

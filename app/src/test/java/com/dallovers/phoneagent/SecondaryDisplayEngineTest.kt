@@ -69,7 +69,7 @@ class SecondaryDisplayEngineTest {
         assertFalse(disconnectedWithShizuku.available)
         assertNull(disconnectedWithShizuku.displayId)
         assertEquals(SecondaryTransportKind.NONE, disconnectedWithShizuku.transportKind)
-        assertTrue(disconnectedWithShizuku.transport.contains("内置无线"))
+        assertTrue(disconnectedWithShizuku.transport.contains("已就绪"))
     }
 
     @Test
