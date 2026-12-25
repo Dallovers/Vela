@@ -70,15 +70,16 @@
 12. **通用组件（`ui/components/VelaComponents.kt`）**：品牌标记左翼改用 `brandPrimary` 令牌；`VelaSegmentedControl` 改为 `selectable(selected, role = Role.Tab)`；`VelaPermissionRow` 补 `Role.Button`；`VelaSecondaryBanner` 状态文字允许两行。
 13. **步骤卡与演示台**：`ExecutionTraceCard.kt` 附件胶囊加 `widthIn(max = 220dp)` + 省略号，防止超长文件名把展开面板撑爆；`VelaDemoStudio.kt` 就绪清单标题允许两行。
 14. **文件与记忆页（`ui/files/FilesAndMemoryScreen.kt`）**：课程「×」、删除近期事项、删除习惯规则等纯图标操作补充 `contentDescription`（含课程名/动作名），读屏不再只念「×」。
+15. **合并最新集成线 `origin/integration/v04-abc-sync@04c8f34`**（PR #12 收尾、成员 C v6 每日摘要等）：解决 `ui/settings/VelaAllFeaturesScreen.kt` 冲突——采用上游重构后的「快捷工具」页结构，保留两行标题 / 三行副标题策略，并把新增的紧凑功能行标题、副标题也放宽为两行；侧栏纯色底部工具坞、文件与记忆页、操控页的上游新改动均自动合入后复跑全量检查。
 
 ### 验证
 
 | 检查项 | 环境或操作 | 实测结果 |
 | --- | --- | --- |
-| 构建 | 本工作区 `repo/`：JDK 21.0.13、Gradle 8.11.1、Android SDK 35 / Build-Tools 35.0.0，`./gradlew --console=plain assembleDebug testDebugUnitTest lintDebug` | 通过，首轮 `BUILD SUCCESSFUL in 45s`；第二轮扫尾后 `BUILD SUCCESSFUL in 1m 11s` |
+| 构建 | 本工作区 `repo/`：JDK 21.0.13、Gradle 8.11.1、Android SDK 35 / Build-Tools 35.0.0，`./gradlew --console=plain assembleDebug testDebugUnitTest lintDebug` | 通过：首轮 `BUILD SUCCESSFUL in 45s`；第二轮扫尾 `1m 11s`；合并 `04c8f34` 后 `1m 34s` |
 | 基线对照（改动前） | 同一命令在 `29da6de` 干净工作区 | 通过；65 个测试类 / 535 项 JVM 单元测试通过；lint 0 error / 57 warning |
-| 改动后测试与 lint | 同一命令（两轮结果一致） | 67 个测试类 / **539 项 JVM 单元测试全部通过**（新增 `MarkdownTableLayoutTest`、`OverlayPaletteTest` 共 4 项）；`lintDebug` **0 error** / 57 warning（与基线持平） |
-| APK | `app/build/outputs/apk/debug/app-debug.apk`（第二轮最终产物） | 383,053,244 字节，SHA-256：`3E4A27F458713C1A87F2CE6A1F0BAD3D7AB57BD8AD732538C13A2DB5B3858A34`（仅记录哈希，不入库） |
+| 改动后测试与 lint | 同一命令 | 合并前 67 个测试类 / 539 项通过；合并 `04c8f34` 后 **72 个测试类 / 578 项 JVM 单元测试全部通过**（0 失败 / 0 错误 / 0 跳过，其中新增 `MarkdownTableLayoutTest`、`OverlayPaletteTest` 共 4 项）；`lintDebug` **0 error** / 58 warning（比合并前多 1 条来自上游新代码） |
+| APK | `app/build/outputs/apk/debug/app-debug.apk`（合并 `04c8f34` 后最终产物） | 381,137,240 字节，SHA-256：`A291E02F10E35B45649DC002F18A2BD9B5CA7CFC4E26C3387FA6072992A1C9BF`（仅记录哈希，不入库） |
 
 ### 本轮未验范围
 
