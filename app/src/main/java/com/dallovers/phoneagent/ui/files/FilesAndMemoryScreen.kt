@@ -25,15 +25,24 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.dallovers.phoneagent.AgentController
 import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.AgentState
 import com.dallovers.phoneagent.WorkspaceFilesPage
 import com.dallovers.phoneagent.autonomy.BackupResult
 import com.dallovers.phoneagent.autonomy.FeedbackKind
+import com.dallovers.phoneagent.autonomy.ImapMailConfig
+import com.dallovers.phoneagent.autonomy.ImapMailReader
+import com.dallovers.phoneagent.autonomy.ImapReadResult
+import com.dallovers.phoneagent.autonomy.MailAccountConfig
+import com.dallovers.phoneagent.autonomy.MailAccountStore
 import com.dallovers.phoneagent.autonomy.MemorySource
 import com.dallovers.phoneagent.autonomy.OwnerMemoryBackupCodec
 import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
@@ -65,6 +74,7 @@ fun FilesAndMemoryScreen(
     modifier: Modifier = Modifier,
     safetyDecisionTracker: SafetyDecisionTracker? = null,
     safetyHabitAdvisor: SafetyHabitAdvisor? = null,
+    mailAccountStore: MailAccountStore? = null,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         Box(
@@ -98,6 +108,7 @@ fun FilesAndMemoryScreen(
                 feedbackTracker = feedbackTracker,
                 safetyDecisionTracker = safetyDecisionTracker,
                 safetyHabitAdvisor = safetyHabitAdvisor,
+                mailAccountStore = mailAccountStore,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -111,6 +122,7 @@ private fun OwnerMemoryPanel(
     feedbackTracker: ProposalFeedbackTracker,
     safetyDecisionTracker: SafetyDecisionTracker?,
     safetyHabitAdvisor: SafetyHabitAdvisor?,
+    mailAccountStore: MailAccountStore?,
     modifier: Modifier = Modifier,
 ) {
     val profile by memoryStore.profile.collectAsStateWithLifecycle()
@@ -144,6 +156,20 @@ private fun OwnerMemoryPanel(
     var showImportBackup by remember { mutableStateOf(false) }
     var importDraft by remember { mutableStateOf("") }
     var importError by remember { mutableStateOf("") }
+
+    val mailStore = mailAccountStore ?: remember(context) {
+        MailAccountStore(File(context.filesDir, "vela_mail_account.json"))
+    }
+    val mailConfigState = mailStore.config()
+    var showMailConfig by remember { mutableStateOf(false) }
+    var mailProviderDraft by remember { mutableStateOf(mailConfigState.provider) }
+    var mailHostDraft by remember { mutableStateOf(mailConfigState.host) }
+    var mailEmailDraft by remember { mutableStateOf(mailConfigState.email) }
+    var mailAuthDraft by remember { mutableStateOf("") }
+    var mailEnabledDraft by remember { mutableStateOf(mailConfigState.enabled) }
+    var mailTestResult by remember { mutableStateOf("") }
+    var mailTesting by remember { mutableStateOf(false) }
+    val mailScope = rememberCoroutineScope()
 
     fun saveCourses(courses: List<String>) {
         memoryStore.updateBasicProfile(
@@ -645,6 +671,48 @@ private fun OwnerMemoryPanel(
             }
         }
 
+        VelaCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "邮箱只读直连（不消红点）",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                    )
+                    Text(
+                        text = "使用只读模式拉取，不会消除原邮箱未读红点",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        val current = mailStore.config()
+                        mailProviderDraft = current.provider
+                        mailHostDraft = current.host
+                        mailEmailDraft = current.email
+                        mailEnabledDraft = current.enabled
+                        mailAuthDraft = ""
+                        mailTestResult = ""
+                        showMailConfig = true
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("配置", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Text(
+                text = if (mailConfigState.enabled && mailConfigState.email.isNotBlank()) {
+                    "已开启 · ${mailConfigState.email} · 只读拉取"
+                } else {
+                    "尚未开启，开启后只把新邮件要点安静记下来"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+            )
+        }
+
         Spacer(Modifier.height(VelaSpacing.sm))
     }
 
@@ -973,6 +1041,146 @@ private fun OwnerMemoryPanel(
                 ) { Text("恢复") }
             },
             dismissButton = { TextButton(onClick = { showImportBackup = false }) { Text("取消") } },
+        )
+    }
+
+    if (showMailConfig) {
+        val hostForConfig = if (mailProviderDraft == MailAccountConfig.PROVIDER_CUSTOM) {
+            mailHostDraft.trim()
+        } else {
+            MailAccountStore.defaultsFor(mailProviderDraft).first
+        }
+        AlertDialog(
+            onDismissRequest = { showMailConfig = false },
+            title = { Text("邮箱只读直连") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "使用只读模式拉取，不会消除原邮箱未读红点；授权码不会写进记忆备份。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            MailAccountConfig.PROVIDER_QQ to "QQ 邮箱",
+                            MailAccountConfig.PROVIDER_163 to "163 邮箱",
+                            MailAccountConfig.PROVIDER_CUSTOM to "自定义",
+                        ).forEach { (id, label) ->
+                            val selected = mailProviderDraft == id
+                            Surface(
+                                onClick = {
+                                    mailProviderDraft = id
+                                    mailHostDraft = MailAccountStore.defaultsFor(id).first
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) colors.mintContainer else colors.surfaceElevated,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) colors.onMintContainer else colors.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = mailEmailDraft,
+                        onValueChange = { mailEmailDraft = it.take(120) },
+                        label = { Text("邮箱地址") },
+                        singleLine = true,
+                    )
+                    if (mailProviderDraft == MailAccountConfig.PROVIDER_CUSTOM) {
+                        OutlinedTextField(
+                            value = mailHostDraft,
+                            onValueChange = { mailHostDraft = it.take(120) },
+                            label = { Text("收件服务器") },
+                            placeholder = { Text("填写学校邮箱提供的收件服务器地址") },
+                            singleLine = true,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = mailAuthDraft,
+                        onValueChange = { mailAuthDraft = it.take(120) },
+                        label = { Text("邮箱授权码") },
+                        placeholder = { Text("不是登录密码，仅本机加密保存") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "开启只读直连",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(checked = mailEnabledDraft, onCheckedChange = { mailEnabledDraft = it })
+                    }
+                    TextButton(
+                        onClick = {
+                            val code = mailAuthDraft.ifBlank { mailStore.loadAuthCode().orEmpty() }
+                            mailTesting = true
+                            mailTestResult = "正在只读连接…"
+                            mailScope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    ImapMailReader().read(
+                                        ImapMailConfig(
+                                            host = hostForConfig,
+                                            port = 993,
+                                            email = mailEmailDraft.trim(),
+                                            authCode = code.trim(),
+                                        )
+                                    )
+                                }
+                                mailTesting = false
+                                mailTestResult = when (result) {
+                                    is ImapReadResult.Success ->
+                                        "只读连接正常，读到 ${result.messages.size} 封未读邮件，原邮箱红点未变"
+                                    is ImapReadResult.Failure -> result.reason
+                                }
+                            }
+                        },
+                        enabled = !mailTesting && mailEmailDraft.isNotBlank() && hostForConfig.isNotBlank() &&
+                            (mailAuthDraft.isNotBlank() || mailStore.loadAuthCode() != null),
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                    ) { Text(if (mailTesting) "正在测试…" else "测试只读连接") }
+                    if (mailTestResult.isNotBlank()) {
+                        Text(
+                            text = mailTestResult,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        mailStore.saveConfig(
+                            MailAccountConfig(
+                                provider = mailProviderDraft,
+                                host = hostForConfig,
+                                port = 993,
+                                email = mailEmailDraft.trim(),
+                                enabled = mailEnabledDraft,
+                            )
+                        )
+                        val code = mailAuthDraft.trim()
+                        val saved = if (code.isNotEmpty()) mailStore.saveAuthCode(code) else true
+                        mailAuthDraft = ""
+                        if (!saved) {
+                            mailTestResult = "当前设备未接入加密保存，授权码不会写入本机，下次需重新输入"
+                        }
+                        showMailConfig = false
+                    },
+                    enabled = mailEmailDraft.isNotBlank() && hostForConfig.isNotBlank(),
+                ) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showMailConfig = false }) { Text("取消") } },
         )
     }
 }

@@ -29,6 +29,8 @@ data class ActionRequest(
     val summary: String = "",
     val urgent: Boolean = false,
     val onSecondary: Boolean = false,
+    /** Originating tool key, optional and backward compatible; used by the read-only recon sandbox. */
+    val toolName: String = "",
 )
 
 /** Runtime facts supplied by the caller (A / D). Kept data-only for JVM tests. */
@@ -36,6 +38,10 @@ data class RuntimeContext(
     val nowMillis: Long = System.currentTimeMillis(),
     val fullscreenMedia: Boolean = false,
     val secondaryReady: Boolean = false,
+    /** Hard read-only recon sandbox: no writes, no inputs, no out-of-whitelist apps. */
+    val readOnlyRecon: Boolean = false,
+    /** Packages allowed to be opened/read while [readOnlyRecon] is active. */
+    val reconAllowedPackages: Set<String> = emptySet(),
 )
 
 enum class Verdict(val wireName: String) {

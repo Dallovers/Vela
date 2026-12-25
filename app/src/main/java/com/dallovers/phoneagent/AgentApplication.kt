@@ -7,6 +7,7 @@ import com.dallovers.phoneagent.autonomy.CrossSourcePlanner
 import com.dallovers.phoneagent.autonomy.DailyOwnerDigestEngine
 import com.dallovers.phoneagent.autonomy.LlmMemoryLearner
 import com.dallovers.phoneagent.autonomy.LlmSignalInterpreter
+import com.dallovers.phoneagent.autonomy.MailAccountStore
 import com.dallovers.phoneagent.autonomy.MemoryPromptBridge
 import com.dallovers.phoneagent.autonomy.PassiveMemoryObserver
 import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
@@ -14,6 +15,7 @@ import com.dallovers.phoneagent.autonomy.ProposalPriority
 import com.dallovers.phoneagent.autonomy.QuietHours
 import com.dallovers.phoneagent.autonomy.RuntimeContext
 import com.dallovers.phoneagent.autonomy.SafetyDecisionTracker
+import com.dallovers.phoneagent.autonomy.SafetyHabitAdvisor
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import com.dallovers.phoneagent.autonomy.SignalToProposalEngine
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
@@ -73,6 +75,10 @@ class AgentApplication : Application() {
         private set
     lateinit var safetyDecisionTracker: SafetyDecisionTracker
         private set
+    lateinit var safetyHabitAdvisor: SafetyHabitAdvisor
+        private set
+    lateinit var mailAccountStore: MailAccountStore
+        private set
     lateinit var feedbackTracker: ProposalFeedbackTracker
         private set
 
@@ -93,6 +99,14 @@ class AgentApplication : Application() {
         crossSourcePlanner = CrossSourcePlanner(textClient = llmClient)
         dailyOwnerDigestEngine = DailyOwnerDigestEngine(textClient = llmClient)
         safetyDecisionTracker = SafetyDecisionTracker(File(filesDir, "vela_safety_decisions.json"))
+        safetyHabitAdvisor = SafetyHabitAdvisor(
+            tracker = safetyDecisionTracker,
+            storageFile = File(filesDir, "vela_safety_habit_cooldowns.json"),
+        )
+        mailAccountStore = MailAccountStore(
+            storageFile = File(filesDir, "vela_mail_account.json"),
+            secretStore = KeystoreMailSecretStore(this),
+        )
         feedbackTracker = ProposalFeedbackTracker(storageFile = File(filesDir, "vela_feedback_tracker.json"))
 
         secondaryEngine = SecondaryDisplayEngine(this)

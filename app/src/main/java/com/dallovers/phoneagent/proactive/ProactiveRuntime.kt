@@ -9,6 +9,9 @@ import com.dallovers.phoneagent.autonomy.CalendarSlot
 import com.dallovers.phoneagent.autonomy.CrossSourceContext
 import com.dallovers.phoneagent.autonomy.DailyDigestContext
 import com.dallovers.phoneagent.autonomy.DigestKind
+import com.dallovers.phoneagent.autonomy.ImapMailConfig
+import com.dallovers.phoneagent.autonomy.ImapMailReader
+import com.dallovers.phoneagent.autonomy.ImapReadResult
 import com.dallovers.phoneagent.autonomy.MemoryCandidate
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
 import com.dallovers.phoneagent.autonomy.applyCandidate
@@ -336,6 +339,7 @@ object ProactiveRuntime {
                         forceChannel = ExecutionChannel.SECONDARY_DISPLAY,
                         readOnlyRecon = true,
                         maxSteps = ReconPlanner.MAX_STEPS,
+                        reconAllowedPackages = app.proactiveStore.state.value.recon.reconApps,
                     )
                 },
                 clock = { System.currentTimeMillis() },
@@ -356,19 +360,21 @@ object ProactiveRuntime {
      */
     suspend fun runScheduledRecon(app: AgentApplication, now: Long = System.currentTimeMillis()) {
         val config = app.proactiveStore.state.value.recon
-        if (!config.enabled) return
+        val mailConfig = app.mailAccountStore.config()
+        val mailReady = mailConfig.enabled && mailConfig.host.isNotBlank() && mailConfig.email.isNotBlank()
+        if (!config.enabled && !mailReady) return
         if (!reconPassRunning.compareAndSet(false, true)) return
         try {
             val quiet = ProactiveCategoryClassifier.inQuietHours(now, app.ownerMemoryStore.profile.value.quietHours)
-            val smsItems = if (config.smsEnabled) {
+            val smsItems = if (config.enabled && config.smsEnabled) {
                 runCatching { SmsInboxReader.read(app, now) }.getOrDefault(emptyList())
             } else {
                 emptyList()
             }
-            if (config.smsEnabled) {
+            if (config.enabled && config.smsEnabled) {
                 runCatching { ingestSmsItems(app, smsItems, now, quiet) }
             }
-            if (config.webLookupEnabled) {
+            if (config.enabled && config.webLookupEnabled) {
                 val smsUrls = smsItems.flatMap { WebSnippetPolicy.extractUrls(it.body) }
                 val urls = (config.webSources + recentNotificationUrls(app, config.webSources, now) + smsUrls)
                     .distinct()
@@ -377,17 +383,84 @@ object ProactiveRuntime {
                     runCatching { ingestWebSnippet(app, url, now, quiet) }
                 }
             }
+            if (mailReady) {
+                runCatching { ingestImapMail(app, now, quiet) }
+            }
         } finally {
             reconPassRunning.set(false)
         }
     }
 
-    /** "立即巡检一次" from the rules sheet. Returns false when the master switch is off. */
+    /** "立即巡检一次" from the rules sheet. Returns false when both recon and read-only mail are off. */
     fun runReconNow(context: Context): Boolean {
         val app = context.applicationContext as? AgentApplication ?: return false
-        if (!app.proactiveStore.state.value.recon.enabled) return false
+        val mailConfig = app.mailAccountStore.config()
+        val mailReady = mailConfig.enabled && mailConfig.host.isNotBlank() && mailConfig.email.isNotBlank()
+        if (!app.proactiveStore.state.value.recon.enabled && !mailReady) return false
         scope.launch { runCatching { runScheduledRecon(app) } }
         return true
+    }
+
+    /**
+     * Read-only IMAP4rev1 patrol (Member C v7): uses EXAMINE + UID FETCH BODY.PEEK[] so the
+     * server never sets the \Seen flag and the owner's unread red dot stays intact.
+     */
+    private fun ingestImapMail(app: AgentApplication, now: Long, quiet: Boolean) {
+        val config = app.mailAccountStore.config()
+        if (!config.enabled || config.host.isBlank() || config.email.isBlank()) return
+        val authCode = app.mailAccountStore.loadAuthCode()?.trim().orEmpty()
+        if (authCode.isEmpty()) return
+        val result = ImapMailReader().read(
+            ImapMailConfig(
+                host = config.host,
+                port = config.port,
+                email = config.email,
+                authCode = authCode,
+            ),
+            nowMillis = now,
+        )
+        val success = result as? ImapReadResult.Success ?: return
+        success.signals.forEach { signal ->
+            val id = signal.dedupKey.ifBlank { "mail-${signal.id}" }
+            if (app.proactiveStore.hasProposal(id)) return@forEach
+            val digest = signal.content.replace('\n', ' ').trim().take(160)
+            val title = signal.title.take(60).ifBlank { "新邮件提醒" }
+            val situation = "邮箱收到新邮件：$title${if (digest.isNotBlank()) "——$digest" else ""}"
+            val base = ProactiveProposal(
+                id = id,
+                source = SignalSource.NOTIFICATION,
+                sourceLabel = "邮箱 · 只读直连",
+                title = title,
+                summary = situation.take(220),
+                recommendedPrompt = "根据这封新邮件「$title」（${digest.take(120)}），帮我提炼要点、判断有没有截止时间或待办事项。",
+                relatedAttachmentHint = "邮箱只读拉取 · 未消红点",
+                level = AutonomyLevel.L2_PROPOSE,
+                preferSecondaryDisplay = true,
+                createdAt = now,
+                situation = situation.take(240),
+                assistantPitch = "我用只读模式帮你看了这封新邮件「$title」" +
+                    (if (digest.isNotBlank()) "：${digest.take(80)}" else "") +
+                    "，原邮箱红点没动。需要我帮你拆待办或记日历吗？",
+                suggestedActions = listOf(
+                    ProposalActionOption(
+                        label = "帮我理一理",
+                        prompt = "帮我把这封邮件「$title」的重点和待办列出来：${digest.take(120)}",
+                        kind = ProposalActionOption.KIND_CHAT,
+                    ),
+                ),
+                conversationSeed = "新邮件：$title。${digest.take(120)}",
+                contextSummary = signal.content.take(1200),
+                sourceApp = "邮箱",
+                conversationKey = "mail|${config.email}|$id",
+                directSource = "mail",
+                reconSummary = digest.take(400),
+            )
+            val categorized = base.copy(
+                category = if (quiet) ProactiveCategory.ARCHIVED else ProactiveCategoryClassifier.classify(base),
+            )
+            app.proactiveStore.recordSignal(signal, categorized)
+            if (!quiet) runCatching { app.proactiveNotifications.notifyProposal(categorized) }
+        }
     }
 
     private fun ingestSmsItems(app: AgentApplication, items: List<SmsItem>, now: Long, quiet: Boolean) {

@@ -52,17 +52,22 @@ class CrossSourcePlanner(
     private val timeoutMs: Long = 5_000L,
 ) {
     fun plan(context: CrossSourceContext): List<PlannedNudge> {
-        // Vela's own OCR screenshots and stale deadlines never reach reasoning.
-        val clean = context.copy(
-            signals = context.signals.filter { SignalQualityGuard.isUsable(it, context.nowMillis) },
-        )
+        // Vela's own OCR screenshots and stale deadlines never reach reasoning;
+        // several channels describing the same matter collapse into one signal.
+        val vocabulary = context.profile.courses +
+            context.shortTermMemories.mapNotNull { it.topic.takeIf(String::isNotBlank) }
+        val fused = CrossSourceSignalFusion.mergeDuplicates(context.signals, context.nowMillis, vocabulary)
+        val clean = context.copy(signals = fused.map { it.primary })
         val out = mutableListOf<PlannedNudge>()
-        out += detectScheduleConflicts(clean)
-        out += detectHiddenTodos(clean)
+        out += detectScheduleConflicts(clean, fused)
+        out += detectHiddenTodos(clean, fused)
         return out.distinctBy { it.proposal.title }.take(MAX_NUDGES)
     }
 
-    private fun detectScheduleConflicts(ctx: CrossSourceContext): List<PlannedNudge> {
+    private fun detectScheduleConflicts(
+        ctx: CrossSourceContext,
+        fused: List<FusedSignal>,
+    ): List<PlannedNudge> {
         if (ctx.calendarEvents.isEmpty()) return emptyList()
         val out = mutableListOf<PlannedNudge>()
 
@@ -84,11 +89,13 @@ class CrossSourcePlanner(
                 else -> "当天日程较满，${nextDay.joinToString("和") { it.label }}目前空着，"
             }
             val fallback = "你刚收到「${label}」，时间和日历里的《${conflict.title}》冲突了。${slotText}要不要帮你挪一下？"
+            val fusion = fused.firstOrNull { it.primary.dedupKey == signal.dedupKey }
+            val multiNote = fusionMultiNote(fusion)
             val pitch = polish(
                 fallback = fallback,
                 ctx = ctx,
                 hint = "日程冲突：$label 与《${conflict.title}》时间重叠；可用空档：${slots.joinToString("、") { it.label }}",
-            )
+            ) + multiNote
             out += PlannedNudge(
                 proposal = nudgeProposal(
                     title = "日程冲突：$label × 《${conflict.title}》",
@@ -96,18 +103,21 @@ class CrossSourcePlanner(
                     prompt = "我发现「$label」和你的《${conflict.title}》时间冲突了。$slotText" +
                         "帮我看看哪件更重要，给出协调方案；涉及改动日历前先问我确认。",
                     source = signal.source,
-                    sourceLabel = signal.sourceApp,
+                    sourceLabel = fusionSourceLabel(fusion, signal.sourceApp),
                     nowMillis = ctx.nowMillis,
                     urgent = true,
                 ),
                 kind = PlannedNudge.Kind.SCHEDULE_CONFLICT,
-                explanation = "通知中的事件时间与日历《${conflict.title}》重叠",
+                explanation = "通知中的事件时间与日历《${conflict.title}》重叠" + fusionExplanation(fusion),
             )
         }
         return out
     }
 
-    private fun detectHiddenTodos(ctx: CrossSourceContext): List<PlannedNudge> {
+    private fun detectHiddenTodos(
+        ctx: CrossSourceContext,
+        fused: List<FusedSignal>,
+    ): List<PlannedNudge> {
         val deadlineSignals = ctx.signals.filter { hasDeadline(it, ctx.nowMillis) }
         if (deadlineSignals.isEmpty()) return emptyList()
 
@@ -149,23 +159,34 @@ class CrossSourcePlanner(
                 if (evidence.isNotEmpty()) append("，").append(evidence.joinToString("，"))
                 append("。").append(action)
             }
-            val pitch = polish(fallback = parts, ctx = ctx, hint = "跨源待办：${signal.title}")
+            val fusion = fused.firstOrNull { it.primary.dedupKey == signal.dedupKey }
+            val pitch = polish(fallback = parts, ctx = ctx, hint = "跨源待办：${signal.title}") +
+                fusionMultiNote(fusion)
             out += PlannedNudge(
                 proposal = nudgeProposal(
                     title = "提前处理：${signal.title}",
                     pitch = pitch,
                     prompt = parts + " 涉及写入文件或日历前先问我确认。",
                     source = signal.source,
-                    sourceLabel = signal.sourceApp,
+                    sourceLabel = fusionSourceLabel(fusion, signal.sourceApp),
                     nowMillis = ctx.nowMillis,
                     urgent = false,
                 ),
                 kind = PlannedNudge.Kind.HIDDEN_TODO,
-                explanation = "串联了截止时间、明日日程、本地课件与短期记忆",
+                explanation = "串联了截止时间、明日日程、本地课件与短期记忆" + fusionExplanation(fusion),
             )
         }
         return out
     }
+
+    private fun fusionMultiNote(fusion: FusedSignal?): String =
+        if (fusion != null && fusion.isMultiSource) "（${fusion.sourceSummary()}都提到了，我只说一次）" else ""
+
+    private fun fusionSourceLabel(fusion: FusedSignal?, fallback: String): String =
+        if (fusion != null && fusion.isMultiSource) fusion.sourceSummary() else fallback
+
+    private fun fusionExplanation(fusion: FusedSignal?): String =
+        if (fusion != null && fusion.isMultiSource) "；同一事项在${fusion.sourceSummary()}里都出现，已合并" else ""
 
     /** Only polishes wording; never decides whether to raise a nudge. */
     private fun polish(fallback: String, ctx: CrossSourceContext, hint: String): String {

@@ -1996,7 +1996,7 @@ private fun VelaProactiveBubble(
     val directSource = message.directSource.ifBlank { linked?.directSource.orEmpty() }
     val reconSteps = if (message.reconSteps > 0) message.reconSteps else (linked?.reconSteps ?: 0)
     val mayHaveClearedOriginUnread = message.mayHaveClearedOriginUnread || linked?.mayHaveClearedOriginUnread == true
-    val hasLookupBadge = directSource == "web" || directSource == "sms" || reconSteps > 0 || mayHaveClearedOriginUnread
+    val hasLookupBadge = directSource == "web" || directSource == "sms" || directSource == "mail" || reconSteps > 0 || mayHaveClearedOriginUnread
     val urgency = remember(message.id, message.text, linked?.id, linked?.title, now) {
         ProactiveVisuals.urgency(linked, message.text, zonedNow)
     }
@@ -2092,7 +2092,7 @@ private fun VelaProactiveBubble(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (directSource == "web" || directSource == "sms") DirectLookupCapsule()
+                                if (directSource == "web" || directSource == "sms" || directSource == "mail") DirectLookupCapsule()
                                 if (reconSteps > 0) ReconLookupCapsule(reconSteps)
                                 if (mayHaveClearedOriginUnread) OriginUnreadCapsule()
                                 if (deadline != null) DeadlineCapsule(deadline)

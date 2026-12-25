@@ -127,17 +127,20 @@ class DailyOwnerDigestEngine(
     }
 
     private fun priorityTasks(ctx: DailyDigestContext): List<DigestTask> {
-        val usable = ctx.signals.filter { SignalQualityGuard.isUsable(it, ctx.nowMillis) }
+        val vocabulary = ctx.profile.courses +
+            ctx.shortTermMemories.mapNotNull { it.topic.takeIf(String::isNotBlank) }
+        val fused = CrossSourceSignalFusion.mergeDuplicates(ctx.signals, ctx.nowMillis, vocabulary)
         val memoryLines = ctx.shortTermMemories.filter { !it.isExpired(ctx.nowMillis) }.map { it.content }
         val out = mutableListOf<DigestTask>()
-        for (signal in usable) {
+        for (item in fused) {
+            val signal = item.primary
             val text = signal.title + " " + signal.content
             val deadline = DEADLINE_WORDS.any { text.contains(it, ignoreCase = true) }
             val nearMemory = memoryLines.any { text.contains(it.take(6)) || it.contains(signal.title.take(6)) }
             if (!deadline && !nearMemory) continue
             val score = when {
                 listOf("今天", "今晚", "立即", "马上").any { text.contains(it) } -> 3
-                listOf("明天", "截止", "前交").any { text.contains(it) } -> 2
+                listOf("明天", "截止", "前交", "回执", "到期", "发车", "航班").any { text.contains(it) } -> 2
                 else -> 1
             }
             val attachment = ctx.attachments.firstOrNull { a ->
@@ -147,7 +150,10 @@ class DailyOwnerDigestEngine(
                     .orEmpty()
                 core.isNotBlank() && text.contains(core)
             }?.name.orEmpty()
-            out += DigestTask(cleanTitle(signal.title), score, attachment)
+            val title = cleanTitle(signal.title).let { base ->
+                if (item.isMultiSource) "$base（${item.sourceSummary()}）".take(26) else base
+            }
+            out += DigestTask(title, score, attachment)
         }
         memoryLines.forEach { content ->
             if (out.any { it.title.contains(content.take(6)) || content.contains(it.title.take(6)) }) return@forEach
@@ -200,6 +206,10 @@ class DailyOwnerDigestEngine(
     private data class DigestTask(val title: String, val score: Int, val attachmentName: String)
 
     private companion object {
-        val DEADLINE_WORDS = listOf("截止", "提交", "考试", "测验", "比赛", "ddl", "前交", "报名", "作业", "今天", "今晚")
+        val DEADLINE_WORDS = listOf(
+            "截止", "提交", "考试", "测验", "比赛", "ddl", "前交", "报名", "作业", "今天", "今晚",
+            "取件", "快递", "到期", "续费", "发车", "航班", "车票", "检票", "报到", "回执",
+            "导师", "教务", "面试", "会议", "待取",
+        )
     }
 }

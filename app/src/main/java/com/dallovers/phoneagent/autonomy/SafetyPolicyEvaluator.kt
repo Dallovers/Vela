@@ -57,6 +57,7 @@ object SafetyPolicyEvaluator {
     private const val RULE_FILE_DELETE = "file_delete"
     private const val RULE_PHONE_WRITE = "phone_write"
     private const val RULE_WORKSPACE_CREATE = "workspace_create"
+    private const val RULE_READ_ONLY_RECON = "read_only_recon"
 
     private val SENSITIVE_PATH_TOKENS = listOf(
         "密码", "password", "身份证", "银行卡", "密钥", "secret", ".env",
@@ -68,6 +69,10 @@ object SafetyPolicyEvaluator {
         action: ActionRequest,
         runtime: RuntimeContext = RuntimeContext(),
     ): SafetyVerdict {
+        // Hard read-only recon sandbox wins over every other rule: no confirmation
+        // dialog, no exception, no write of any kind while background recon runs.
+        if (runtime.readOnlyRecon) return evaluateReadOnlyRecon(action, runtime)
+
         val rule = findAppRule(profile.appRules, action)
         // 0. Explicit BLOCK_AUTO is stricter than REQUIRE_CONFIRM and cannot be bypassed.
         if (rule?.policy == AppRulePolicy.BLOCK_AUTO) {
@@ -121,6 +126,56 @@ object SafetyPolicyEvaluator {
         }
 
         return SafetyVerdict(Verdict.ALLOW, "已通过安全策略校验")
+    }
+
+    /**
+     * Hard lock for background read-only recon (v7). Runs before every other rule:
+     * returns BLOCK directly (never REQUIRE_CONFIRM) for any write, text entry,
+     * dangerous button label, or out-of-whitelist app. Only whitelisted browsing
+     * and passive gestures are allowed, and only silently.
+     */
+    private fun evaluateReadOnlyRecon(action: ActionRequest, runtime: RuntimeContext): SafetyVerdict {
+        val text = buildString {
+            append(action.summary).append(' ')
+            append(action.targetApp).append(' ')
+            append(action.toolName)
+        }
+        val lowerTool = action.toolName.lowercase(Locale.getDefault())
+        val whitelist = runtime.reconAllowedPackages
+        val inWhitelist = action.targetPackage.trim().let { pkg ->
+            pkg.isNotEmpty() && whitelist.any { pkg.equals(it, ignoreCase = true) || pkg.contains(it, ignoreCase = true) }
+        }
+        val blockedWrite = action.kind in ActionKind.HIGH_RISK ||
+            RECON_DANGEROUS_WORDS.any { text.contains(it, ignoreCase = true) } ||
+            RECON_INPUT_TOOLS.any { lowerTool.contains(it) }
+        if (blockedWrite) {
+            return SafetyVerdict(
+                Verdict.BLOCK,
+                "后台只读预查禁止输入文字或点击发送、提交、付款、删除这类操作",
+                RULE_READ_ONLY_RECON,
+            )
+        }
+        if (whitelist.isNotEmpty() && action.targetPackage.isNotBlank() && !inWhitelist) {
+            return SafetyVerdict(
+                Verdict.BLOCK,
+                "后台只读预查不允许打开白名单以外的应用",
+                RULE_READ_ONLY_RECON,
+            )
+        }
+        val isBrowsing = when (action.kind) {
+            ActionKind.OPEN_APP, ActionKind.READ_CONTENT -> inWhitelist
+            ActionKind.OTHER -> lowerTool.isEmpty() || lowerTool in RECON_BROWSE_TOOLS
+            else -> false
+        }
+        return if (isBrowsing) {
+            SafetyVerdict(Verdict.ALLOW_SILENT, "后台只读预查，仅浏览不改动任何内容", RULE_READ_ONLY_RECON)
+        } else {
+            SafetyVerdict(
+                Verdict.BLOCK,
+                "后台只读预查只允许浏览，这一步会改动内容，已直接拦下",
+                RULE_READ_ONLY_RECON,
+            )
+        }
     }
 
     /**
@@ -234,6 +289,7 @@ object SafetyPolicyEvaluator {
             targetPackage = packageHint,
             summary = humanAction(kind),
             onSecondary = text.contains("secondary", ignoreCase = true),
+            toolName = lowerTool,
         )
     }
 
@@ -266,6 +322,23 @@ object SafetyPolicyEvaluator {
     private val SUBMIT_WORDS = listOf("提交", "提交作业", "交作业", "submit", "确认提交")
     private val OPEN_WORDS = listOf("打开应用", "启动应用", "open app")
     private val READ_WORDS = listOf("读取内容", "读短信", "read content")
+
+    private val RECON_DANGEROUS_WORDS = listOf(
+        "发送", "发消息", "发出", "提交", "交卷", "交作业", "确认提交",
+        "确认支付", "立即下单", "下单", "支付", "付款", "转账", "收款",
+        "删除", "清空", "移除", "卸载", "退出登录", "注销", "修改密码",
+        "改密码", "同意授权", "确认授权", "授权登录", "发布", "拨打电话",
+        "呼叫", "输入", "填写", "键入", "写入", "编辑文本",
+    )
+    private val RECON_INPUT_TOOLS = listOf(
+        "type_text", "input_text", "write_text", "edit_text", "fill_", "type", "input",
+        "write", "edit", "send", "submit", "pay", "delete", "confirm", "transfer",
+    )
+    private val RECON_BROWSE_TOOLS = setOf(
+        "open_app", "read_content", "tap", "tap_element", "long_press", "scroll",
+        "swipe", "back", "home", "wait", "read_screen", "read_copied_link",
+        "screenshot", "observe",
+    )
 
     /** App-name / package-hint matching. Unknown apps match no rule. */
     private fun findAppRule(rules: List<AppSafetyRule>, action: ActionRequest): AppSafetyRule? {

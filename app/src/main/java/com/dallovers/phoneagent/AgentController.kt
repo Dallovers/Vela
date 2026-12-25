@@ -890,6 +890,8 @@ class AgentController(
         readOnlyRecon: Boolean = false,
         /** Optional step budget for [readOnlyRecon] (defaults to 8 when null). */
         maxSteps: Int? = null,
+        /** Package whitelist enforced by Member C's read-only recon sandbox. */
+        reconAllowedPackages: Set<String> = emptySet(),
     ) {
         val session = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         if (session.status == SessionStatus.RUNNING || session.status == SessionStatus.NEEDS_USER || session.tasks.none { it.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED) }) return
@@ -1147,6 +1149,8 @@ class AgentController(
                                         profile = ownerMemoryProvider(),
                                         onSecondary = stepIsSecondary,
                                         secondaryReady = secondaryEngine?.currentStatus()?.available == true,
+                                        readOnlyRecon = readOnlyRecon,
+                                        reconAllowedPackages = reconAllowedPackages,
                                     )
                                     if (gate.isBlockedOrNeedsConfirm) {
                                         if (readOnlyRecon) {
@@ -1524,6 +1528,8 @@ class AgentController(
         readOnlyRecon: Boolean = false,
         /** Step budget for read-only recon (null = default 8). */
         maxSteps: Int? = null,
+        /** Package whitelist enforced by Member C's read-only recon sandbox. */
+        reconAllowedPackages: Set<String> = emptySet(),
     ): ProactivePhoneOutcome {
         val cleanRequest = request.trim()
         if (cleanRequest.isEmpty()) return ProactivePhoneOutcome.Failed("没说要我做什么")
@@ -1555,6 +1561,7 @@ class AgentController(
             forceChannel = forceChannel,
             readOnlyRecon = readOnlyRecon,
             maxSteps = maxSteps,
+            reconAllowedPackages = reconAllowedPackages,
         )
         return awaitProactivePhoneTask(session.id, task.id, onQuestion, readOnlyRecon = readOnlyRecon)
     }

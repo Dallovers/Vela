@@ -42,6 +42,8 @@ object ActionSafetyGate {
         onSecondary: Boolean,
         secondaryReady: Boolean,
         nowMillis: Long = System.currentTimeMillis(),
+        readOnlyRecon: Boolean = false,
+        reconAllowedPackages: Set<String> = emptySet(),
     ): ActionGateResult {
         val targetLabel = resolveTargetLabel(action, observed)
         val targetPackage = resolveTargetPackage(action, observed)
@@ -64,16 +66,26 @@ object ActionSafetyGate {
         } else {
             classified.kind
         }
+        val reconSummary = if (readOnlyRecon) {
+            listOf(targetLabel, action.reason).filter { it.isNotBlank() }.joinToString(" ")
+        } else ""
         val request = classified.copy(
             kind = normalizedKind,
             targetApp = appLabel,
             targetPackage = targetPackage,
             onSecondary = onSecondary,
+            toolName = action.kind,
+            summary = if (reconSummary.isNotBlank()) "${classified.summary} $reconSummary" else classified.summary,
         )
         val verdict = SafetyPolicyEvaluator.evaluate(
             profile = profile,
             action = request,
-            runtime = RuntimeContext(nowMillis = nowMillis, secondaryReady = secondaryReady),
+            runtime = RuntimeContext(
+                nowMillis = nowMillis,
+                secondaryReady = secondaryReady,
+                readOnlyRecon = readOnlyRecon,
+                reconAllowedPackages = reconAllowedPackages,
+            ),
         )
         return ActionGateResult(
             request = request,

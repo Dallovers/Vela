@@ -47,7 +47,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dallovers.phoneagent.autonomy.MailAccountStore
 import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
+import com.dallovers.phoneagent.autonomy.SafetyDecisionTracker
+import com.dallovers.phoneagent.autonomy.SafetyHabitAdvisor
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.proactive.NotificationHistoryStore
@@ -120,6 +123,9 @@ class MainActivity : ComponentActivity() {
                     memoryStore = app.ownerMemoryStore,
                     shortTermMemoryStore = app.shortTermMemoryStore,
                     feedbackTracker = app.feedbackTracker,
+                    safetyDecisionTracker = app.safetyDecisionTracker,
+                    safetyHabitAdvisor = app.safetyHabitAdvisor,
+                    mailAccountStore = app.mailAccountStore,
                     secondaryEngine = app.secondaryEngine,
                     notificationHistory = app.notificationHistory,
                     feedbackLedger = app.feedbackLedger,
@@ -191,6 +197,9 @@ private fun AgentScreen(
     memoryStore: OwnerMemoryStore,
     shortTermMemoryStore: ShortTermMemoryStore,
     feedbackTracker: ProposalFeedbackTracker,
+    safetyDecisionTracker: SafetyDecisionTracker,
+    safetyHabitAdvisor: SafetyHabitAdvisor,
+    mailAccountStore: MailAccountStore,
     secondaryEngine: SecondaryDisplayEngine,
     notificationHistory: NotificationHistoryStore,
     feedbackLedger: ProactiveFeedbackLedger,
@@ -667,6 +676,9 @@ private fun AgentScreen(
                             onDirtyChanged = { filesDirty = it },
                             onBackHandler = { filesBack = it },
                             onChooseWorkspace = { workspacePicker = true },
+                            safetyDecisionTracker = safetyDecisionTracker,
+                            safetyHabitAdvisor = safetyHabitAdvisor,
+                            mailAccountStore = mailAccountStore,
                         )
 
                         VelaRoute.ALL_FEATURES -> VelaAllFeaturesScreen(
