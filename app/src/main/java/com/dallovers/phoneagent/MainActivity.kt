@@ -59,6 +59,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import com.dallovers.phoneagent.secondary.ExecutionChannel
 import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
 import com.dallovers.phoneagent.secondary.SecondaryPeekBottomSheet
+import com.dallovers.phoneagent.ui.components.LocalQuickPermissionShellBridge
 import com.dallovers.phoneagent.ui.components.VelaBottomNavBar
 import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaNavDestination
@@ -110,20 +111,24 @@ class MainActivity : ComponentActivity() {
         val app = application as AgentApplication
         openSession(intent, app.controller)
         setContent {
-            AgentScreen(
-                controller = app.controller,
-                proactiveStore = app.proactiveStore,
-                memoryStore = app.ownerMemoryStore,
-                shortTermMemoryStore = app.shortTermMemoryStore,
-                feedbackTracker = app.feedbackTracker,
-                secondaryEngine = app.secondaryEngine,
-                notificationHistory = app.notificationHistory,
-                feedbackLedger = app.feedbackLedger,
-                narrator = app.proactiveNarrator,
-                proactiveNotifications = app.proactiveNotifications,
-                pendingRoute = pendingRoute,
-                pendingProposal = pendingProposal,
-            )
+            CompositionLocalProvider(
+                LocalQuickPermissionShellBridge provides app.secondaryEngine.shizukuBridge,
+            ) {
+                AgentScreen(
+                    controller = app.controller,
+                    proactiveStore = app.proactiveStore,
+                    memoryStore = app.ownerMemoryStore,
+                    shortTermMemoryStore = app.shortTermMemoryStore,
+                    feedbackTracker = app.feedbackTracker,
+                    secondaryEngine = app.secondaryEngine,
+                    notificationHistory = app.notificationHistory,
+                    feedbackLedger = app.feedbackLedger,
+                    narrator = app.proactiveNarrator,
+                    proactiveNotifications = app.proactiveNotifications,
+                    pendingRoute = pendingRoute,
+                    pendingProposal = pendingProposal,
+                )
+            }
         }
     }
 

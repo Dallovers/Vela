@@ -82,4 +82,19 @@ class ProactiveAgendaTest {
         assertEquals("明天 18:00", ProactiveAgenda.relativeLabel(at(2026, 12, 22, 18, 0), current))
         assertEquals("12月25日 09:05", ProactiveAgenda.relativeLabel(at(2026, 12, 25, 9, 5), current))
     }
+
+    @Test
+    fun keepsBackgroundReconResultPinnedUntilHandled() {
+        val recon = proposal("recon", "学习通 · 发布了新作业").copy(
+            mayHaveClearedOriginUnread = true,
+            reconSteps = 8,
+            reconSummary = "《高数》第三章作业，共 5 题",
+        )
+        val done = recon.copy(id = "recon-done", status = ProposalStatus.COMPLETED)
+        val pendingOther = proposal("plain", "普通提醒")
+        val items = ProactiveAgenda.items(listOf(recon, done, pendingOther), now = now, zone = zone)
+        assertEquals(listOf("recon"), items.map { it.proposalId })
+        assertEquals("待确认", items.single().deadlineLabel)
+        assertFalse(items.single().done)
+    }
 }

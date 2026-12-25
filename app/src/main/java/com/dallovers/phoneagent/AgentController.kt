@@ -886,6 +886,10 @@ class AgentController(
         forceChannel: ExecutionChannel? = null,
         onSecondaryStep: ((Int, String) -> Unit)? = null,
         onStep: ((Int, String) -> Unit)? = null,
+        /** Background read-only recon: strictly read-only prompt + graceful step cap + never asks the owner. */
+        readOnlyRecon: Boolean = false,
+        /** Optional step budget for [readOnlyRecon] (defaults to 8 when null). */
+        maxSteps: Int? = null,
     ) {
         val session = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: return
         if (session.status == SessionStatus.RUNNING || session.status == SessionStatus.NEEDS_USER || session.tasks.none { it.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED) }) return
@@ -930,6 +934,8 @@ class AgentController(
             var rejectedActions = 0
             var lastTapObservation: ScreenObservation? = null
             var unchangedClicks = 0
+            val reconStepLimit = if (readOnlyRecon) (maxSteps ?: 8).coerceIn(1, 60) else null
+            var lastReconSnapshot = ""
             while (true) {
                 ensureActive()
                 val latest = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: error("会话已删除")
@@ -951,14 +957,35 @@ class AgentController(
                 val availableFiles = withContext(Dispatchers.IO) { fileTools(latest, task) }
                 var taskSteps = 0
                 var taskComplete = false
-                while (!taskComplete) {
+                stepLoop@ while (!taskComplete) {
                     ensureActive()
                     val stepDisplayId = activeExecutionDisplayId
                     val stepIsSecondary = stepDisplayId != Display.DEFAULT_DISPLAY
                     val live = mutableState.value.sessions.firstOrNull { it.id == sessionId } ?: error("会话已删除")
+                    if (reconStepLimit != null && taskSteps >= reconStepLimit) {
+                        // Read-only recon budget reached: converge gracefully with what we have seen.
+                        val summary = buildString {
+                            append("只读预查 $taskSteps 步：")
+                            append(lastReconSnapshot.ifBlank { history.lastOrNull().orEmpty() }
+                                .ifBlank { "已查看应用内页面，未提取到更多详情。" })
+                        }
+                        modelClient.recordOutcome("只读预查达到 $reconStepLimit 步上限，已自动结束。")
+                        journal.record("recon_budget_reached", sessionId, task.id, count = taskSteps)
+                        updateSession(sessionId) { it.completeTask(task.id, summary.take(400)) }
+                        taskComplete = true
+                        continue@stepLoop
+                    }
                     if (++taskSteps > 60) error("这件事已尝试 60 步仍未完成，已暂停，请补充更具体的要求")
                     val frame = capture(stepDisplayId)
                     val observed = frame.observation
+                    if (readOnlyRecon) {
+                        lastReconSnapshot = observed?.targets
+                            ?.mapNotNull { target -> target.label.trim().takeIf { it.isNotEmpty() } }
+                            ?.distinct()
+                            ?.take(12)
+                            ?.joinToString(" / ")
+                            .orEmpty()
+                    }
                     if (stepIsSecondary) {
                         val stepText = "第 $taskSteps 步 · ${observed?.packageName?.substringAfterLast('.').orEmpty().ifBlank { "副屏画面" }}"
                         secondaryEngine?.updateLiveFrame(stepDisplayId, frame.bitmap, observed?.packageName.orEmpty(), taskSteps, stepText)
@@ -1015,7 +1042,10 @@ class AgentController(
                                 inputConnectionReady = activeService.hasActiveInputConnectionFor(observed?.packageName.orEmpty()),
                             )
                         } else ""
-                        modelClient.nextDecision(settings, live.executionContext(live.tasks.first { it.id == task.id }) + secondaryHint + "\n应用操作参考：" + AppPlaybooks.forScreen(observed?.packageName.orEmpty(), task.title) + "\n可直接打开的应用（open_app 仅接受此列表中的 package_name）：" +
+                        val reconHint = if (readOnlyRecon && reconStepLimit != null) {
+                            "\n【后台只读预查】本次最多 $reconStepLimit 步：只允许打开应用、点击查看、滚动、返回等只读浏览，严禁输入文字、发送消息、提交、付款、删除或修改任何设置。请尽快提取页面上的关键信息，看完直接 finish 并用一段话总结详情。"
+                        } else ""
+                        modelClient.nextDecision(settings, live.executionContext(live.tasks.first { it.id == task.id }) + secondaryHint + reconHint + "\n应用操作参考：" + AppPlaybooks.forScreen(observed?.packageName.orEmpty(), task.title) + "\n可直接打开的应用（open_app 仅接受此列表中的 package_name）：" +
                             org.json.JSONArray(activeService.launchableApps().map { (label, pkg) -> org.json.JSONObject().put("label", label).put("package_name", pkg) }), frame, history, task.attachments, availableFiles) { tool, success ->
                             journal.record("file_read", sessionId, task.id, action = tool, phase = if (success) "completed" else "failed")
                             recordToolStep(sessionId, task.id, tool, "", success)
@@ -1044,17 +1074,26 @@ class AgentController(
                     when (decision) {
                         is AgentDecision.FileRead -> error("文件请求应在模型工具循环内执行")
                         is AgentDecision.AskUser -> {
-                            modelClient.recordOutcome("未执行手机动作，正在等待用户回答。")
-                            val question = UserQuestion(taskId = task.id, prompt = decision.prompt,
-                                reason = decision.reason, options = decision.options)
-                            updateSession(sessionId) { it.copy(status = SessionStatus.NEEDS_USER, question = question,
-                            messages = it.conversationMessages() + ConversationMessage(role = "assistant", text = question.prompt, taskId = task.id),
-                                tasks = it.tasks.map { item -> if (item.id == task.id) item.copy(status = TaskStatus.NEEDS_USER) else item }) }
-                            status("${task.title} · 等待你的答复")
-                            onStep?.invoke(taskSteps, "需要你补充信息")
-                            journal.record("model_question", sessionId, task.id, phase = "needs_user")
-                            log("任务遇到不确定项，已暂停操作并等待答复")
-                            return@launchOperation
+                            if (readOnlyRecon) {
+                                // Background recon never interrupts the owner: end with what was seen.
+                                val note = decision.reason.ifBlank { decision.prompt }.trim().take(200)
+                                modelClient.recordOutcome("只读预查不向主人提问，已按当前页面结束。")
+                                journal.record("recon_question_converged", sessionId, task.id, phase = "completed")
+                                updateSession(sessionId) { it.completeTask(task.id, "只读预查结束：${note.ifBlank { "没有找到更多详情" }}") }
+                                taskComplete = true
+                            } else {
+                                modelClient.recordOutcome("未执行手机动作，正在等待用户回答。")
+                                val question = UserQuestion(taskId = task.id, prompt = decision.prompt,
+                                    reason = decision.reason, options = decision.options)
+                                updateSession(sessionId) { it.copy(status = SessionStatus.NEEDS_USER, question = question,
+                                messages = it.conversationMessages() + ConversationMessage(role = "assistant", text = question.prompt, taskId = task.id),
+                                    tasks = it.tasks.map { item -> if (item.id == task.id) item.copy(status = TaskStatus.NEEDS_USER) else item }) }
+                                status("${task.title} · 等待你的答复")
+                                onStep?.invoke(taskSteps, "需要你补充信息")
+                                journal.record("model_question", sessionId, task.id, phase = "needs_user")
+                                log("任务遇到不确定项，已暂停操作并等待答复")
+                                return@launchOperation
+                            }
                         }
                         is AgentDecision.Complete -> {
                             if (CopiedLinks.requested(task.title) && state.value.sessions.first { it.id == sessionId }.tasks.first { it.id == task.id }.copiedLink.isBlank())
@@ -1076,14 +1115,24 @@ class AgentController(
                             }
                             if (action.kind == "finish") {
                                 if (ClarificationGuard.needsReply(action.reason)) {
-                                    requestRecovery(sessionId, action.reason); return@launchOperation
+                                    if (readOnlyRecon) {
+                                        modelClient.recordOutcome("只读预查结束。")
+                                        updateSession(sessionId) {
+                                            it.completeTask(task.id, "只读预查结束：${action.reason.trim().take(300).ifBlank { "已查看相关页面" }}")
+                                        }
+                                        taskComplete = true
+                                        history = (history + "任务结果：${action.reason}").takeLast(6)
+                                    } else {
+                                        requestRecovery(sessionId, action.reason); return@launchOperation
+                                    }
+                                } else {
+                                    if (CopiedLinks.requested(task.title) && state.value.sessions.first { it.id == sessionId }.tasks.first { it.id == task.id }.copiedLink.isBlank())
+                                        error("还没有核对本次复制的链接，不能确认任务完成")
+                                    modelClient.recordOutcome("当前任务结束。")
+                                    updateSession(sessionId) { it.completeTask(task.id, action.reason.ifBlank { "这件事已经处理好了。" }) }
+                                    taskComplete = true
+                                    history = (history + "任务结果：${action.reason}").takeLast(6)
                                 }
-                                if (CopiedLinks.requested(task.title) && state.value.sessions.first { it.id == sessionId }.tasks.first { it.id == task.id }.copiedLink.isBlank())
-                                    error("还没有核对本次复制的链接，不能确认任务完成")
-                                modelClient.recordOutcome("当前任务结束。")
-                                updateSession(sessionId) { it.completeTask(task.id, action.reason.ifBlank { "这件事已经处理好了。" }) }
-                                taskComplete = true
-                                history = (history + "任务结果：${action.reason}").takeLast(6)
                             } else {
                                 val position = when (action.kind) {
                                     "tap_element" -> " ${action.targetId}@${action.screenId}"
@@ -1100,6 +1149,14 @@ class AgentController(
                                         secondaryReady = secondaryEngine?.currentStatus()?.available == true,
                                     )
                                     if (gate.isBlockedOrNeedsConfirm) {
+                                        if (readOnlyRecon) {
+                                            // Never block on a user confirmation during background recon: skip the action.
+                                            modelClient.recordOutcome("只读预查已跳过需要确认或受控的操作（${gate.verdict.reason}）。")
+                                            journal.record("recon_action_skipped", sessionId, task.id, action.kind, gate.verdict.ruleId, observed?.packageName.orEmpty())
+                                            log("只读预查跳过受控操作 · ${gate.actionSummary} · ${gate.verdict.reason}")
+                                            history = (history + "该操作需要主人确认或已被安全闸门拦截，后台只读预查不能执行，已跳过；不要重试，改看其他页面或直接总结。").takeLast(8)
+                                            continue@stepLoop
+                                        }
                                         val approvedSet = oneShotSafetyApprovals[task.id]
                                         val consumedApproval = !gate.isHardBlock && approvedSet?.remove(gate.fingerprint) == true
                                         if (consumedApproval) {
@@ -1175,8 +1232,14 @@ class AgentController(
                                     log("动作未执行 · ${action.kind} · ${unavailable.message.orEmpty()}")
                                     inputFailures++
                                     if (inputFailures >= 3) {
-                                        requestRecovery(sessionId, "多次无法执行这一步。最近一次未执行的原因是：${unavailable.message.orEmpty()}")
-                                        return@launchOperation
+                                        if (readOnlyRecon) {
+                                            modelClient.recordOutcome("只读预查多次无法执行动作，已按当前页面结束。")
+                                            updateSession(sessionId) { it.completeTask(task.id, "只读预查未能继续操作，已按当前页面结束。") }
+                                            taskComplete = true
+                                        } else {
+                                            requestRecovery(sessionId, "多次无法执行这一步。最近一次未执行的原因是：${unavailable.message.orEmpty()}")
+                                            return@launchOperation
+                                        }
                                     }
                                     "动作未执行：${unavailable.message}。请根据当前画面换用其他方式。"
                                 }
@@ -1457,6 +1520,10 @@ class AgentController(
         onStep: (Int, String) -> Unit = { _, _ -> },
         onQuestion: (String) -> Unit = {},
         forceChannel: ExecutionChannel? = null,
+        /** Background read-only recon on the virtual secondary display (no input / send / submit / pay / delete). */
+        readOnlyRecon: Boolean = false,
+        /** Step budget for read-only recon (null = default 8). */
+        maxSteps: Int? = null,
     ): ProactivePhoneOutcome {
         val cleanRequest = request.trim()
         if (cleanRequest.isEmpty()) return ProactivePhoneOutcome.Failed("没说要我做什么")
@@ -1486,14 +1553,17 @@ class AgentController(
             fromHome = false,
             onStep = onStep,
             forceChannel = forceChannel,
+            readOnlyRecon = readOnlyRecon,
+            maxSteps = maxSteps,
         )
-        return awaitProactivePhoneTask(session.id, task.id, onQuestion)
+        return awaitProactivePhoneTask(session.id, task.id, onQuestion, readOnlyRecon = readOnlyRecon)
     }
 
     private suspend fun awaitProactivePhoneTask(
         sessionId: String,
         taskId: String,
         onQuestion: (String) -> Unit,
+        readOnlyRecon: Boolean = false,
     ): ProactivePhoneOutcome {
         var reportedQuestionId: String? = null
         while (true) {
@@ -1512,6 +1582,11 @@ class AgentController(
                 }
                 live.status == SessionStatus.NEEDS_USER && live.question != null -> {
                     val question = live.question
+                    if (readOnlyRecon) {
+                        // Background recon never waits on the owner: drop the question so it cannot block other tasks.
+                        runCatching { dismissQuestion(sessionId, question.id, "跳过") }
+                        return ProactivePhoneOutcome.Failed("后台只读预查已停止：${question.prompt.take(80)}")
+                    }
                     if (question.id != reportedQuestionId) {
                         reportedQuestionId = question.id
                         onQuestion(question.prompt)

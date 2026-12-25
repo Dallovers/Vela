@@ -244,6 +244,15 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
         }
     }
 
+    override fun grantQuickPermission(kind: String): String {
+        val pkg = context?.packageName ?: return "ERR:no_context"
+        val granted = QuickPermissionGrantPolicy.grant(kind, pkg) { command ->
+            val result = runAllowlistedCommand(command, maxOutputChars = 2000)
+            QuickPermissionCommandResult(result.exitCode, result.output)
+        }
+        return if (granted) "OK:$kind" else "ERR:$kind"
+    }
+
     override fun destroy() {
         synchronized(lock) {
             releaseVirtualDisplayLocked()

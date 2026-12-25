@@ -80,7 +80,24 @@ object ProactiveAgenda {
             proposal.recommendedPrompt,
             proposal.contextSummary,
         ).filter { it.isNotBlank() }.joinToString("\n")
-        val deadline = DeadlineParser.find(text, zonedNow) ?: return null
+        val deadline = DeadlineParser.find(text, zonedNow)
+        if (deadline == null) {
+            // v5: a background-recon result stays pinned in「今日要事」until the owner handles it,
+            // even when the extracted detail carries no explicit deadline.
+            if (proposal.mayHaveClearedOriginUnread && proposal.status == ProposalStatus.PENDING) {
+                return AgendaItem(
+                    proposalId = proposal.id,
+                    title = proposal.title.trim().ifBlank { "待确认提醒" }.take(TITLE_MAX),
+                    sourceLabel = proposal.sourceLabel.ifBlank { proposal.source.label },
+                    sourceApp = proposal.sourceApp,
+                    conversationKey = proposal.conversationKey,
+                    deadlineAt = Long.MAX_VALUE / 2,
+                    deadlineLabel = "待确认",
+                    done = false,
+                )
+            }
+            return null
+        }
         if (deadline.atMillis !in dayStart..horizonEnd) return null
         val resolved = ZonedDateTime.ofInstant(Instant.ofEpochMilli(deadline.atMillis), zone)
         return AgendaItem(

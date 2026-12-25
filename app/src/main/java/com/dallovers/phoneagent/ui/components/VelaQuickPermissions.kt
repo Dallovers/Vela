@@ -34,8 +34,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -51,14 +53,29 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dallovers.phoneagent.enabledAccessibilityPackages
 import com.dallovers.phoneagent.proactive.ScreenshotWatcher
+import com.dallovers.phoneagent.secondary.QuickPermissionGrantPolicy
+import com.dallovers.phoneagent.secondary.ShizukuSecondaryBridge
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 
 /**
  * Every permission gate Vela needs, in the order the guided「默认权限」pass unlocks them:
  * the runtime dialogs first, then the system pages that cannot be granted by a dialog.
  */
-internal enum class QuickPermission(val label: String, val runtime: Boolean = false) {
+internal enum class QuickPermission(
+    val label: String,
+    val runtime: Boolean = false,
+    /** Explicit runtime permission for optional single-permission gates (null = the RUNTIME group). */
+    val permission: String? = null,
+    /** Optional gates are not required for Vela to work and can be left unticked by the owner. */
+    val optional: Boolean = false,
+) {
     RUNTIME("通知、相册、日历与麦克风", runtime = true),
+    READ_SMS("读取短信（只读，可选；不消红点）", runtime = true, permission = Manifest.permission.READ_SMS, optional = true),
     NOTIFICATION_LISTENER("通知使用权"),
     ACCESSIBILITY("无障碍操作服务"),
     ALL_FILES("所有文件访问"),
@@ -73,6 +90,83 @@ internal object QuickPermissionPlan {
     /** Locked gates among [selected], in unlock order (already-ready gates are skipped). */
     fun queue(ready: Map<QuickPermission, Boolean>, selected: Set<QuickPermission>): List<QuickPermission> =
         QuickPermission.entries.filter { it in selected && ready[it] != true }
+}
+
+/** Shell command family for [QuickPermission], shared with the privileged shell channel. */
+internal fun QuickPermission.shellGrantKind(): String = when (this) {
+    QuickPermission.RUNTIME -> QuickPermissionGrantPolicy.KIND_RUNTIME
+    QuickPermission.READ_SMS -> QuickPermissionGrantPolicy.KIND_SMS
+    QuickPermission.NOTIFICATION_LISTENER -> QuickPermissionGrantPolicy.KIND_NOTIFICATION_LISTENER
+    QuickPermission.ACCESSIBILITY -> QuickPermissionGrantPolicy.KIND_ACCESSIBILITY
+    QuickPermission.ALL_FILES -> QuickPermissionGrantPolicy.KIND_ALL_FILES
+    QuickPermission.BATTERY -> QuickPermissionGrantPolicy.KIND_BATTERY
+}
+
+/**
+ * Privileged shell bridge (Shizuku user service / loopback Wireless-ADB daemon) able to grant
+ * Vela's own permission gates directly, so the owner never has to walk through Settings pages.
+ * Provided once at the app root; null in previews and when no shell channel exists.
+ */
+internal val LocalQuickPermissionShellBridge = staticCompositionLocalOf<ShizukuSecondaryBridge?> { null }
+
+private val PERMISSION_MENTION = Regex("权限|授权|通知使用权|通知监听|监听通知|无障碍|电池优化|所有文件|文件访问")
+private val PERMISSION_OPEN = Regex("打开|开启|开一下|开下|开了|开好|开个|开权限|开全部|都开|全开|解锁|授予|允许|弄好|搞定|帮我开|给我开|把.{0,8}开(?!关)")
+private val PERMISSION_CLOSE = Regex("关闭|关掉|关了|取消|撤掉|收回|别开")
+private val PERMISSION_QUERY = Regex("检查|看看|看下|看一下|哪些|还差|缺|状态|怎么样|情况|多少|几项|有没有|吗|么|[?？]")
+private val PERMISSION_ALL = Regex("全部|所有权限|所有授权|默认权限|一键|整套|全都")
+private val PERMISSION_IMPERATIVE = Regex("帮我|替我|请|麻烦|把|给我|一键")
+
+/**
+ * Parses a chat sentence about Vela's permission gates (JVM-testable):
+ * - `null`    → not a permission request; normal chat handles it;
+ * - empty set → the owner is only asking about the current permission status;
+ * - non-empty → the gates to unlock right now, in chat, without opening Settings.
+ */
+internal fun parsePermissionRequest(text: String): Set<QuickPermission>? {
+    val clean = text.trim()
+    if (clean.isEmpty() || !PERMISSION_MENTION.containsMatchIn(clean)) return null
+    val asksOpen = PERMISSION_OPEN.containsMatchIn(clean)
+    if (PERMISSION_CLOSE.containsMatchIn(clean) && !asksOpen) return null
+    val questionOnly = PERMISSION_QUERY.containsMatchIn(clean) && !PERMISSION_IMPERATIVE.containsMatchIn(clean)
+    val wantsOpen = asksOpen && !questionOnly
+    val wantsStatus = PERMISSION_QUERY.containsMatchIn(clean)
+    if (!wantsOpen && !wantsStatus) return null
+    if (!wantsOpen) return emptySet()
+    if (PERMISSION_ALL.containsMatchIn(clean)) return QuickPermission.entries.toSet()
+    var rest = clean
+    val targets = linkedSetOf<QuickPermission>()
+    val listener = Regex("通知使用权|通知监听|监听通知")
+    if (listener.containsMatchIn(rest)) {
+        targets += QuickPermission.NOTIFICATION_LISTENER
+        rest = listener.replace(rest, " ")
+    }
+    if (Regex("无障碍").containsMatchIn(rest)) targets += QuickPermission.ACCESSIBILITY
+    if (Regex("所有文件|文件访问|文件权限|全部文件").containsMatchIn(rest)) targets += QuickPermission.ALL_FILES
+    if (Regex("电池|后台运行|后台|省电").containsMatchIn(rest)) targets += QuickPermission.BATTERY
+    if (Regex("短信").containsMatchIn(rest)) targets += QuickPermission.READ_SMS
+    if (Regex("通知|相册|图片|日历|麦克风|录音|媒体").containsMatchIn(rest)) targets += QuickPermission.RUNTIME
+    // "把权限都打开 / 开权限 / 自动开一下" with no named gate means every gate.
+    return targets.ifEmpty { QuickPermission.entries.toSet() }
+}
+
+/**
+ * Grants [permission] through the privileged shell channel and waits briefly for the system
+ * setting / runtime grant to become effective. Returns false when no channel is connected or
+ * the grant did not take effect, so the caller can fall back to the system dialog / page.
+ */
+internal suspend fun grantQuickPermissionViaShell(
+    context: Context,
+    bridge: ShizukuSecondaryBridge?,
+    permission: QuickPermission,
+): Boolean {
+    if (bridge == null) return false
+    val ran = runCatching { bridge.grantQuickPermission(permission.shellGrantKind()) }.getOrDefault(false)
+    if (!ran) return false
+    repeat(12) {
+        if (context.isQuickPermissionReady(permission)) return true
+        delay(150)
+    }
+    return context.isQuickPermissionReady(permission)
 }
 
 internal fun Context.hasVelaNotificationListener(): Boolean =
@@ -112,6 +206,8 @@ internal fun Context.missingRuntimePermissions(): List<String> = buildList {
 
 internal fun Context.isQuickPermissionReady(permission: QuickPermission): Boolean = when (permission) {
     QuickPermission.RUNTIME -> missingRuntimePermissions().isEmpty()
+    QuickPermission.READ_SMS ->
+        checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
     QuickPermission.NOTIFICATION_LISTENER -> hasVelaNotificationListener()
     QuickPermission.ACCESSIBILITY -> enabledAccessibilityPackages().contains(packageName)
     QuickPermission.ALL_FILES -> Environment.isExternalStorageManager()
@@ -121,7 +217,7 @@ internal fun Context.isQuickPermissionReady(permission: QuickPermission): Boolea
 
 /** Opens the system page where [permission] is switched on; false when no such page could open. */
 internal fun Context.openQuickPermissionPage(permission: QuickPermission): Boolean = when (permission) {
-    QuickPermission.RUNTIME -> false
+    QuickPermission.RUNTIME, QuickPermission.READ_SMS -> false
     QuickPermission.NOTIFICATION_LISTENER -> startSettingsPage(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
     QuickPermission.ACCESSIBILITY -> startSettingsPage(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     QuickPermission.ALL_FILES ->
@@ -149,6 +245,13 @@ internal class QuickPermissionUnlocker(
     private val context: Context,
     private val onChanged: () -> Unit,
     private val launchRuntime: (Array<String>) -> Unit,
+    private val scope: CoroutineScope,
+    /**
+     * Best-effort silent grant through the privileged shell channel (Shizuku user service /
+     * loopback Wireless-ADB daemon). When it succeeds the gate is unlocked without any Settings
+     * page or runtime dialog; when it fails the normal dialog / Settings-page fallback runs.
+     */
+    private val autoGrant: suspend (QuickPermission) -> Boolean = { false },
 ) {
     var running by mutableStateOf(false)
         private set
@@ -167,6 +270,7 @@ internal class QuickPermissionUnlocker(
 
     private val pendingQueue = ArrayDeque<QuickPermission>()
     private var awaiting: QuickPermission? = null
+    private var grantJob: Job? = null
 
     /** Gates that are still locked right now, in unlock order (reads [checkTick]). */
     fun missing(): List<QuickPermission> {
@@ -211,6 +315,8 @@ internal class QuickPermissionUnlocker(
 
     fun stop() {
         if (!running) return
+        grantJob?.cancel()
+        grantJob = null
         awaiting = null
         current = null
         running = false
@@ -218,13 +324,17 @@ internal class QuickPermissionUnlocker(
         onChanged()
     }
 
-    /** Result of the runtime permission dialogs. */
+    /** Result of the runtime permission dialogs (the grouped RUNTIME gate or an optional single one). */
     fun onRuntimeResult(@Suppress("UNUSED_PARAMETER") granted: Map<String, Boolean>) {
-        if (!running || awaiting != QuickPermission.RUNTIME) return
+        val step = awaiting ?: return
+        if (!running || !step.runtime) return
         awaiting = null
         checkTick++
-        if (context.isQuickPermissionReady(QuickPermission.RUNTIME)) complete(QuickPermission.RUNTIME)
-        else fail("有些系统权限没有允许")
+        if (context.isQuickPermissionReady(step)) {
+            complete(step)
+        } else {
+            fail(if (step == QuickPermission.RUNTIME) "有些系统权限没有允许" else "「${step.label}」还没有开启")
+        }
     }
 
     /** Every ON_RESUME: returning from a settings page advances the pass or pauses it. */
@@ -248,26 +358,47 @@ internal class QuickPermissionUnlocker(
                 continue
             }
             current = step
-            if (step.runtime) {
-                val ask = context.missingRuntimePermissions().toTypedArray()
-                if (ask.isEmpty()) {
-                    pendingQueue.removeFirst()
-                    continue
+            awaiting = step
+            val previous = grantJob
+            grantJob = scope.launch {
+                // Ensure `grantJob = ...` is assigned before anything (even synchronous paths) can
+                // call complete() → advance() again.
+                yield()
+                val granted = runCatching { autoGrant(step) }.getOrDefault(false)
+                if (!running || awaiting != step) return@launch
+                if (granted || context.isQuickPermissionReady(step)) {
+                    grantJob = null
+                    complete(step)
+                    return@launch
                 }
-                awaiting = step
-                launchRuntime(ask)
-            } else {
-                awaiting = step
-                if (!context.openQuickPermissionPage(step)) {
-                    awaiting = null
+                if (step.runtime) {
+                    val ask = when (step) {
+                        QuickPermission.RUNTIME -> context.missingRuntimePermissions()
+                        else -> listOfNotNull(step.permission).filter {
+                            context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+                        }
+                    }
+                    if (ask.isEmpty()) {
+                        pendingQueue.removeFirst()
+                        awaiting = null
+                        current = null
+                        grantJob = null
+                        advance()
+                        return@launch
+                    }
+                    launchRuntime(ask.toTypedArray())
+                } else if (!context.openQuickPermissionPage(step)) {
+                    grantJob = null
                     fail("无法自动打开「${step.label}」的开关页")
                 }
             }
+            if (previous != null && previous !== grantJob) previous.cancel()
             return
         }
     }
 
     private fun complete(step: QuickPermission) {
+        grantJob = null
         pendingQueue.remove(step)
         unlockedCount = (unlockedCount + 1).coerceAtMost(totalCount)
         current = null
@@ -276,6 +407,7 @@ internal class QuickPermissionUnlocker(
     }
 
     private fun finish() {
+        grantJob = null
         current = null
         awaiting = null
         running = false
@@ -286,6 +418,7 @@ internal class QuickPermissionUnlocker(
     }
 
     private fun fail(reason: String) {
+        grantJob = null
         awaiting = null
         current = null
         running = false
@@ -305,16 +438,20 @@ internal class QuickPermissionUnlocker(
 internal fun rememberQuickPermissionUnlocker(onChanged: () -> Unit = {}): QuickPermissionUnlocker {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val shellBridge = LocalQuickPermissionShellBridge.current
     val latestOnChanged by rememberUpdatedState(onChanged)
     val launcherSlot = remember(Unit) {
         arrayOfNulls<ManagedActivityResultLauncher<Array<String>, Map<String, Boolean>>>(1)
     }
     val unlockerSlot = remember(Unit) { arrayOfNulls<QuickPermissionUnlocker>(1) }
-    val unlocker = remember(context) {
+    val unlocker = remember(context, shellBridge) {
         QuickPermissionUnlocker(
             context = context,
             onChanged = { latestOnChanged() },
             launchRuntime = { permissions -> launcherSlot[0]?.launch(permissions) },
+            scope = scope,
+            autoGrant = { permission -> grantQuickPermissionViaShell(context, shellBridge, permission) },
         )
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -339,13 +476,27 @@ internal fun rememberQuickPermissionUnlocker(onChanged: () -> Unit = {}): QuickP
  * tokens only (mint container when done, elevated surface while something is still locked).
  */
 @Composable
-fun VelaQuickUnlockBlock(
+internal fun VelaQuickUnlockBlock(
     modifier: Modifier = Modifier,
     onChanged: () -> Unit = {},
     onEnableInAppNotifications: (() -> Unit)? = null,
+    sharedUnlocker: QuickPermissionUnlocker? = null,
+) {
+    if (sharedUnlocker == null) {
+        val unlocker = rememberQuickPermissionUnlocker(onChanged = onChanged)
+        QuickUnlockBlockContent(unlocker, modifier, onEnableInAppNotifications)
+    } else {
+        QuickUnlockBlockContent(sharedUnlocker, modifier, onEnableInAppNotifications)
+    }
+}
+
+@Composable
+private fun QuickUnlockBlockContent(
+    unlocker: QuickPermissionUnlocker,
+    modifier: Modifier = Modifier,
+    onEnableInAppNotifications: (() -> Unit)? = null,
 ) {
     val colors = VelaThemeTokens.colors
-    val unlocker = rememberQuickPermissionUnlocker(onChanged = onChanged)
     val missing = unlocker.missing()
     val missingSet = missing.toSet()
     val allReady = missing.isEmpty()
@@ -394,7 +545,7 @@ fun VelaQuickUnlockBlock(
                 text = if (allReady) {
                     "通知、相册、日历、麦克风、通知使用权、无障碍、文件与后台运行都已打开，Vela 可以完整工作。"
                 } else {
-                    "勾选要解锁的权限（默认全选），一次点击即先弹系统授权，再依次打开对应开关页，按提示允许即可。"
+                    "勾选要开启的权限（默认全选）。点下面的按钮：有后台通道时会直接开好，不用去系统设置；否则才弹系统授权或打开对应开关页。"
                 },
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                 color = if (allReady) colors.onMintContainer.copy(alpha = 0.85f) else colors.textSecondary,
@@ -481,7 +632,7 @@ fun VelaQuickUnlockBlock(
                             color = colors.mintPulse,
                         )
                         Text(
-                            text = "正在解锁 ${(unlocker.unlockedCount + 1).coerceAtMost(unlocker.totalCount)}/${unlocker.totalCount}"
+                            text = "正在开启 ${(unlocker.unlockedCount + 1).coerceAtMost(unlocker.totalCount)}/${unlocker.totalCount}"
                                 + " · ${unlocker.current?.label.orEmpty()}",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
@@ -533,5 +684,52 @@ fun VelaQuickUnlockBlock(
                 )
             }
         }
+    }
+}
+
+/**
+ * Slim solid pill for chat composers: shows how many permission gates are ready and toggles the
+ * in-chat permission panel, so permissions can be changed right inside the conversation without
+ * walking through Settings.
+ */
+@Composable
+internal fun VelaPermissionPill(
+    readyCount: Int,
+    totalCount: Int,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = VelaThemeTokens.colors
+    val allReady = readyCount >= totalCount
+    val container = if (allReady || active) colors.mintContainer else colors.warningContainer
+    val content = if (allReady || active) colors.onMintContainer else colors.warning
+    val border = if (allReady || active) colors.mintPulse.copy(alpha = 0.45f) else colors.warning.copy(alpha = 0.35f)
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = container,
+        border = BorderStroke(1.dp, border),
+        modifier = modifier.semantics {
+            contentDescription = if (allReady) {
+                "权限：全部已就绪，点按查看权限面板"
+            } else {
+                "权限：$readyCount/$totalCount 已开启，点按在聊天里设置权限"
+            }
+        },
+    ) {
+        Text(
+            text = when {
+                allReady -> "权限已就绪"
+                active -> "权限 $readyCount/$totalCount · 收起"
+                else -> "权限 $readyCount/$totalCount · 去开启"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = content,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
     }
 }

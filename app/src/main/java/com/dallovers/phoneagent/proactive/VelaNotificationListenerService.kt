@@ -1,6 +1,9 @@
 package com.dallovers.phoneagent.proactive
 
 import android.app.Notification
+import android.app.Person
+import android.os.Bundle
+import android.os.Parcelable
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.dallovers.phoneagent.AgentApplication
@@ -87,22 +90,58 @@ class VelaNotificationListenerService : NotificationListenerService() {
         if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
         val extras = notification.extras ?: return null
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
-        val body = buildList {
-            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let(::add)
-            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let(::add)
-            extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.takeIf { it.isNotBlank() }?.let(::add)
-            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-                ?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }
-                ?.let(::addAll)
-        }.distinct()
-        if (title.isBlank() && body.isEmpty()) return null
+        // Deep parse: classic text extras + folded MessagingStyle messages (WeChat/QQ group chats
+        // expose only the newest line in EXTRA_TEXT; the whole conversation lives in EXTRA_MESSAGES).
+        val body = NotificationDigest.composeBody(
+            text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty(),
+            bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty(),
+            subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty(),
+            textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                ?.mapNotNull { it?.toString() }.orEmpty(),
+            messages = foldedMessages(extras),
+        )
+        if (title.isBlank() && body.isBlank()) return null
         val postedAt = posted.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
-        return Extracted(packageName, title, body.joinToString("\n"), postedAt)
+        return Extracted(packageName, title, body, postedAt)
+    }
+
+    /**
+     * Reads `Notification.EXTRA_MESSAGES` (MessagingStyle) bundles into plain sender/text lines.
+     * Reading the notification extras is passive: the shade, the origin app and its unread
+     * badge are left untouched.
+     */
+    @Suppress("DEPRECATION")
+    private fun foldedMessages(extras: Bundle): List<NotificationMessageLine> {
+        val raw: List<Any?> = extras.getParcelableArray(Notification.EXTRA_MESSAGES)?.toList()
+            ?: extras.getParcelableArrayList<Bundle>(Notification.EXTRA_MESSAGES).orEmpty()
+        return raw.mapNotNull { entry ->
+            val bundle = entry as? Bundle ?: return@mapNotNull null
+            val text = bundle.getCharSequence(KEY_MESSAGE_TEXT)?.toString()?.trim().orEmpty()
+            if (text.isEmpty()) return@mapNotNull null
+            var sender = bundle.getCharSequence(KEY_MESSAGE_SENDER)?.toString()?.trim().orEmpty()
+            if (sender.isEmpty()) {
+                val person = bundle.getParcelable<Parcelable>(KEY_MESSAGE_SENDER_PERSON) as? Person
+                sender = person?.name?.toString()?.trim().orEmpty()
+            }
+            NotificationMessageLine(
+                sender = sender,
+                text = text,
+                timestamp = bundle.getLong(KEY_MESSAGE_TIME, 0L),
+            )
+        }
     }
 
     override fun onDestroy() {
         scope.cancel()
         executor.shutdown()
         super.onDestroy()
+    }
+
+    private companion object {
+        // Keys used by Notification.MessagingStyle.Message when stored in EXTRA_MESSAGES bundles.
+        const val KEY_MESSAGE_TEXT = "text"
+        const val KEY_MESSAGE_SENDER = "sender"
+        const val KEY_MESSAGE_SENDER_PERSON = "sender_person"
+        const val KEY_MESSAGE_TIME = "time"
     }
 }

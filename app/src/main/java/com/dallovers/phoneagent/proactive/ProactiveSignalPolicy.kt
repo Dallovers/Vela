@@ -12,6 +12,7 @@ import java.util.Locale
  */
 object ProactiveSignalPolicy {
     const val SELF_PACKAGE = "com.dallovers.phoneagent"
+    const val CHAOXING_PACKAGE = "com.chaoxing.mobile"
     const val SCREENSHOT_APP = "system:screenshot"
     const val SCHEDULE_APP = "system:schedule"
     const val FILE_CHANGE_APP = "system:files"
