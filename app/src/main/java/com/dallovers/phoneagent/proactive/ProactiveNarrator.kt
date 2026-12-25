@@ -355,7 +355,7 @@ class ProactiveNarrator(
                 zone = zone,
             )
             val reply = complete(settings, messages, maxTokens = 800)?.trim()
-            if (!reply.isNullOrBlank()) return reply.take(1500)
+            if (!reply.isNullOrBlank()) return ProactiveReplyPolish.polish(reply).take(1500)
         }
         return ProactiveNarration.localChatReply(
             userMessage = userMessage,
