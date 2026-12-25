@@ -15,5 +15,7 @@ interface IVelaDisplayShellService {
     boolean injectSwipeOnDisplay(int displayId, int startX, int startY, int endX, int endY, int durationMs);
     boolean pasteTextOnDisplay(int displayId, String text);
     String moveTopTaskToMainDisplay(int sourceDisplayId);
+    /** Grants one of Vela's own permission gates without opening Settings; "OK:..." or "ERR:...". */
+    String grantQuickPermission(String kind);
     void destroy();
 }

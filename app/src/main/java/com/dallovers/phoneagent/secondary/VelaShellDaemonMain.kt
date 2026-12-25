@@ -175,6 +175,15 @@ class VelaShellDaemonMain private constructor(
                     JSONObject().put("ok", false).put("error", reply)
                 }
             }
+            "grant_permission" -> {
+                val kind = req.optString("kind", "")
+                val pkg = req.optString("packageName", "")
+                val ok = QuickPermissionGrantPolicy.grant(kind, pkg) { cmd ->
+                    val result = runAllowlistedCommand(cmd, maxOutputChars = 2000)
+                    QuickPermissionCommandResult(result.exitCode, result.output)
+                }
+                JSONObject().put("ok", ok)
+            }
             "shutdown" -> {
                 running = false
                 Thread {

@@ -67,10 +67,14 @@ import com.dallovers.phoneagent.ProactivePhoneRunner
 import com.dallovers.phoneagent.ProactiveToolStep
 import com.dallovers.phoneagent.proactive.*
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
+import com.dallovers.phoneagent.ui.components.QuickPermission
 import com.dallovers.phoneagent.ui.components.VelaCard
+import com.dallovers.phoneagent.ui.components.VelaPermissionPill
 import com.dallovers.phoneagent.ui.components.VelaPermissionRow
 import com.dallovers.phoneagent.ui.components.VelaQuickUnlockBlock
 import com.dallovers.phoneagent.ui.components.VelaStatusPill
+import com.dallovers.phoneagent.ui.components.parsePermissionRequest
+import com.dallovers.phoneagent.ui.components.rememberQuickPermissionUnlocker
 import com.dallovers.phoneagent.ui.theme.VelaSpacing
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import kotlinx.coroutines.CancellationException
@@ -136,6 +140,13 @@ fun ProactiveHubScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val permissions = rememberProactivePermissionState()
+    // In-chat permission panel: the same 6 gates as「规则与权限」, changed right from the chat.
+    val chatPermissionUnlocker = rememberQuickPermissionUnlocker()
+    val chatMissingPermissions = chatPermissionUnlocker.missing()
+    val chatReadyPermissionCount = QuickPermission.entries.size - chatMissingPermissions.size
+    var showChatPermissions by rememberSaveable { mutableStateOf(false) }
+    var permissionWatch by remember { mutableStateOf(false) }
+    val chatPermissionScroll = rememberScrollState()
 
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -223,6 +234,53 @@ fun ProactiveHubScreen(
 
     val appendVela: (String, String) -> Unit = { text, source ->
         store.appendChatMessage(ProactiveChatMessage(role = "assistant", text = text, sourceLabel = source))
+    }
+
+    /** Chat sentence about permissions: report status, or start unlocking right here in chat. */
+    val handlePermissionChat: (Set<QuickPermission>) -> Unit = { targets ->
+        showChatPermissions = true
+        val missingNow = chatPermissionUnlocker.missing()
+        when {
+            missingNow.isEmpty() -> appendVela(
+                "6 项权限都已经开好了，Vela 可以完整工作 ✓ 以后要改权限，直接在聊天里跟我说就行，不用去系统设置。",
+                "权限",
+            )
+            targets.isEmpty() -> appendVela(
+                "权限检查：已开 ${QuickPermission.entries.size - missingNow.size}/${QuickPermission.entries.size}，还有 ${missingNow.size} 项没开：${missingNow.joinToString("、") { it.label }}。\n\n我已经在输入框上方展开了聊天内权限面板，点「一键解锁全部权限」或回我「开权限」，我直接在这里帮你开。",
+                "权限",
+            )
+            else -> {
+                val wanted = targets.filter { it in missingNow }
+                if (wanted.isEmpty()) {
+                    appendVela("你点名的权限都已经开好了 ✓", "权限")
+                } else {
+                    appendVela(
+                        "好的，我在聊天里直接帮你开启：${wanted.joinToString("、") { it.label }}。能直接开好的会立刻开好，其余的按提示点一下就行～",
+                        "权限",
+                    )
+                    permissionWatch = true
+                    chatPermissionUnlocker.start(wanted.toSet())
+                }
+            }
+        }
+    }
+
+    // One calm summary bubble after a permission pass started from chat finishes or pauses.
+    LaunchedEffect(chatPermissionUnlocker.running) {
+        if (chatPermissionUnlocker.running) {
+            permissionWatch = true
+        } else if (permissionWatch) {
+            permissionWatch = false
+            val left = chatPermissionUnlocker.missing()
+            appendVela(
+                if (left.isEmpty()) {
+                    "权限全部开好了 ✓ 以后要改权限，直接在聊天里跟我说，或点输入框上方的权限按钮就行。"
+                } else {
+                    "还有 ${left.size} 项没开启：${left.joinToString("、") { it.label }}。点输入框上方的权限按钮可以继续开，不用去设置里翻。"
+                },
+                "权限",
+            )
+        }
     }
 
     val dismissProposal: (ProactiveProposal) -> Unit = { proposal ->
@@ -540,7 +598,11 @@ fun ProactiveHubScreen(
             draft = ""
             focus.clearFocus()
             followTick++
+            val permissionTargets = parsePermissionRequest(clean)
             when {
+                // Permission talk ("开权限" / "打开短信权限" / "检查权限"): handled right here in
+                // the chat panel — no Settings walk needed.
+                permissionTargets != null -> handlePermissionChat(permissionTargets)
                 // Explicit「操作手机」mode: whatever the owner types is handed straight to the
                 // phone agent (secondary display preferred) — no intent guessing, no missed triggers.
                 phoneMode -> runPhoneTask(null, clean)
@@ -1076,6 +1138,16 @@ fun ProactiveHubScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (showChatPermissions) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(chatPermissionScroll),
+                ) {
+                    VelaQuickUnlockBlock(sharedUnlocker = chatPermissionUnlocker)
+                }
+            }
             if (pendingFileWrite != null) {
                 PendingFileWriteCard(
                     pending = pendingFileWrite,
@@ -1101,6 +1173,12 @@ fun ProactiveHubScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         PhoneModePill(active = phoneMode, onClick = { phoneMode = !phoneMode })
+                        VelaPermissionPill(
+                            readyCount = chatReadyPermissionCount,
+                            totalCount = QuickPermission.entries.size,
+                            active = showChatPermissions,
+                            onClick = { showChatPermissions = !showChatPermissions },
+                        )
                         if (phoneMode) {
                             Text(
                                 text = "下一条指令直接交给 Vela 在副屏执行",
@@ -1110,6 +1188,8 @@ fun ProactiveHubScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
+                        } else {
+                            Spacer(Modifier.weight(1f))
                         }
                     }
                 Row(

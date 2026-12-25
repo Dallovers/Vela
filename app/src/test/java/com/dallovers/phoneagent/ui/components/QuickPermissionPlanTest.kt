@@ -119,4 +119,56 @@ class QuickPermissionPlanTest {
             assertTrue(permission.name, permission.label.isNotBlank())
         }
     }
+
+    @Test
+    fun everyGateMapsToOneWhitelistedShellGrantKind() {
+        val kinds = QuickPermission.entries.map { it.shellGrantKind() }
+        assertEquals(
+            listOf("runtime", "sms", "notification_listener", "accessibility", "all_files", "battery"),
+            kinds,
+        )
+        assertEquals(QuickPermission.entries.size, kinds.distinct().size)
+    }
+
+    @Test
+    fun chatSentenceUnlocksNamedGates() {
+        assertEquals(setOf(QuickPermission.READ_SMS), parsePermissionRequest("帮我打开短信权限"))
+        assertEquals(setOf(QuickPermission.READ_SMS), parsePermissionRequest("把短信权限开一下"))
+        assertEquals(setOf(QuickPermission.NOTIFICATION_LISTENER), parsePermissionRequest("开启通知使用权"))
+        assertEquals(setOf(QuickPermission.ACCESSIBILITY), parsePermissionRequest("打开无障碍服务"))
+        assertEquals(setOf(QuickPermission.ALL_FILES), parsePermissionRequest("打开所有文件访问权限"))
+        assertEquals(setOf(QuickPermission.BATTERY), parsePermissionRequest("电池优化帮我开一下"))
+        assertEquals(setOf(QuickPermission.RUNTIME), parsePermissionRequest("打开通知、相册和日历权限"))
+        assertEquals(
+            setOf(QuickPermission.READ_SMS, QuickPermission.NOTIFICATION_LISTENER),
+            parsePermissionRequest("把短信权限和通知使用权都打开"),
+        )
+    }
+
+    @Test
+    fun chatSentenceAskingForEverythingTargetsEveryGate() {
+        val all = QuickPermission.entries.toSet()
+        assertEquals(all, parsePermissionRequest("帮我开全部权限"))
+        assertEquals(all, parsePermissionRequest("一键解锁默认权限"))
+        assertEquals(all, parsePermissionRequest("把权限都打开"))
+        assertEquals(all, parsePermissionRequest("开权限"))
+        assertEquals(all, parsePermissionRequest("检查一下权限并帮我全部开启"))
+    }
+
+    @Test
+    fun chatSentenceOnlyCheckingStatusReturnsEmptyTargets() {
+        assertEquals(emptySet<QuickPermission>(), parsePermissionRequest("检查一下权限"))
+        assertEquals(emptySet<QuickPermission>(), parsePermissionRequest("看看还有哪些权限没开"))
+        assertEquals(emptySet<QuickPermission>(), parsePermissionRequest("权限开了吗？"))
+        assertEquals(emptySet<QuickPermission>(), parsePermissionRequest("权限状态怎么样"))
+    }
+
+    @Test
+    fun unrelatedOrClosingSentencesAreNotPermissionRequests() {
+        assertEquals(null, parsePermissionRequest("今天天气怎么样"))
+        assertEquals(null, parsePermissionRequest("帮我把短信权限关掉"))
+        assertEquals(null, parsePermissionRequest("帮我关闭权限"))
+        assertEquals(null, parsePermissionRequest("我还没有读取日历的权限"))
+        assertEquals(null, parsePermissionRequest("发给张敬哲的消息里提一下权限"))
+    }
 }

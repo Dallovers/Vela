@@ -97,7 +97,7 @@ class ShizukuSecondaryBridge(
             .daemon(true)
             .processNameSuffix("vela_display_shell")
             .debuggable(false)
-            .version(3)
+            .version(4)
     }
 
     private val shizukuServiceConnection = object : ServiceConnection {
@@ -612,6 +612,31 @@ class ShizukuSecondaryBridge(
             }
         }
 
+    /**
+     * Grants one of Vela's own permission gates ([QuickPermissionGrantPolicy.KINDS]) through the
+     * privileged shell channel: the silent Shizuku user service first, then the loopback
+     * Wireless-ADB daemon. Returns true when the shell invocation succeeded; callers still verify
+     * the effective permission with `isQuickPermissionReady`.
+     */
+    suspend fun grantQuickPermission(kind: String): Boolean = withContext(Dispatchers.IO) {
+        if (kind !in QuickPermissionGrantPolicy.KINDS) return@withContext false
+        awaitShizukuService()?.let { svc ->
+            val out = runCatching { svc.grantQuickPermission(kind) }.getOrNull()
+            if (out != null) return@withContext out.startsWith("OK")
+        }
+        val params = mapOf("kind" to kind, "packageName" to appContext.packageName)
+        var resp = sendRpc("grant_permission", params)
+        if (resp?.optString("error", "").orEmpty().startsWith("unknown_op") == true) {
+            // The daemon may still be running code from an older APK build: restart it once so the
+            // new grant op becomes available, then retry.
+            sendRpc("shutdown")
+            delay(350)
+            activateDaemon()
+            resp = sendRpc("grant_permission", params)
+        }
+        resp?.optBoolean("ok", false) == true
+    }
+
     private fun sendRpc(op: String, params: Map<String, Any> = emptyMap()): JSONObject? {
         return runCatching {
             val payload = JSONObject().apply {
@@ -621,7 +646,8 @@ class ShizukuSecondaryBridge(
             }
             Socket().use { socket ->
                 socket.connect(InetSocketAddress("127.0.0.1", VelaShellDaemonMain.DEFAULT_PORT), 900)
-                socket.soTimeout = 7000
+                // Runtime grants run several `pm grant` commands back to back; give them headroom.
+                socket.soTimeout = if (op == "grant_permission") 20_000 else 7_000
                 val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
                 writer.write(payload.toString())
