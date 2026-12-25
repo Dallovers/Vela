@@ -28,6 +28,7 @@ class ProactivePatrolWorker(appContext: Context, params: WorkerParameters) : Cor
         ProactiveRuntime.start(applicationContext)
         runCatching { app.notificationHistory.prune(System.currentTimeMillis()) }
         runCatching { ProactiveRuntime.submitCalendarSoon(app) }
+        runCatching { ProactiveRuntime.runScheduledRecon(app) }
         runCatching { ScreenshotWatcher.scanNow(applicationContext) }
         return try {
             runPatrol(app)
@@ -90,10 +91,14 @@ object ProactiveScheduler {
     fun hasScheduledRule(snapshot: ProactiveSnapshot): Boolean =
         snapshot.rules.any { it.enabled && it.source == SignalSource.SCHEDULE }
 
+    /** Periodic work also carries the v5 SMS / announcement lookup pass while its master switch is on. */
+    fun needsPeriodicWork(snapshot: ProactiveSnapshot): Boolean =
+        hasScheduledRule(snapshot) || snapshot.recon.enabled
+
     fun sync(context: Context, snapshot: ProactiveSnapshot) {
         val app = context.applicationContext
         val workManager = runCatching { WorkManager.getInstance(app) }.getOrNull() ?: return
-        if (!hasScheduledRule(snapshot)) {
+        if (!needsPeriodicWork(snapshot)) {
             runCatching { workManager.cancelUniqueWork(PERIODIC_WORK) }
             return
         }

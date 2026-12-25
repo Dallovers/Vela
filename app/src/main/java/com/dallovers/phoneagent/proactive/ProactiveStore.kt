@@ -105,6 +105,14 @@ data class ProactiveProposal(
     val conversationKey: String = "",
     /** Category tab bucket; [ProactiveCategory.ALL] means "classify on the fly" (legacy default). */
     val category: ProactiveCategory = ProactiveCategory.ALL,
+    /** Steps spent by the background read-only secondary-display recon (0 = no recon). */
+    val reconSteps: Int = 0,
+    /** What a direct lookup (web / SMS) or background recon learned, kept for badges and retry. */
+    val reconSummary: String = "",
+    /** True when background recon opened the origin app and may have cleared its unread badge. */
+    val mayHaveClearedOriginUnread: Boolean = false,
+    /** "web" or "sms" when direct lookup completed this item without opening any app. */
+    val directSource: String = "",
 ) {
     /** Alias kept in sync with Member C's vocabulary. */
     val aiSuggestion: String get() = assistantPitch
@@ -153,6 +161,14 @@ data class ProactiveChatMessage(
     val retryPrompt: String = "",
     /** True once the owner has seen this bubble (drops its unread badge). */
     val read: Boolean = false,
+    /** Mirrors the linked proposal: background recon steps (0 = no recon). */
+    val reconSteps: Int = 0,
+    /** Mirrors the linked proposal: short summary gathered by direct lookup or background recon. */
+    val reconSummary: String = "",
+    /** Mirrors the linked proposal: the origin app may have lost its unread badge. */
+    val mayHaveClearedOriginUnread: Boolean = false,
+    /** "web" / "sms" when the content came from a direct lookup; blank otherwise. */
+    val directSource: String = "",
 )
 
 /** One app the owner allows Vela to observe (notification history + keyword triggers). */
@@ -174,6 +190,8 @@ data class ProactiveSnapshot(
     val whitelist: List<WhitelistApp> = defaultWhitelist(),
     /** Conversational message stream (oldest -> newest) for the chat-style Proactive screen. */
     val chatMessages: List<ProactiveChatMessage> = emptyList(),
+    /** Owner settings for background autonomous lookup (SMS / web / read-only recon). */
+    val recon: ReconConfig = ReconConfig(),
 ) {
     val pendingProposals: List<ProactiveProposal>
         get() = proposals.filter { it.status == ProposalStatus.PENDING }
@@ -368,7 +386,24 @@ class ProactiveStore(private val storageFile: File) {
         return removed
     }
 
+    /** Updates the owner's background-lookup settings (SMS / web / read-only recon). */
     @Synchronized
+    fun updateReconConfig(transform: (ReconConfig) -> ReconConfig) {
+        update { current ->
+            val raw = transform(current.recon)
+            val sanitized = raw.copy(
+                webSources = raw.webSources.map { it.trim() }
+                    .filter { it.isNotBlank() && WebSnippetPolicy.isSafePublicUrl(it) }
+                    .distinct()
+                    .take(ReconConfig.MAX_WEB_SOURCES),
+                reconApps = raw.reconApps.map { it.trim() }
+                    .filter { ProactiveSignalPolicy.isValidPackageName(it) }
+                    .toSet(),
+            )
+            current.copy(recon = sanitized)
+        }
+    }
+
     fun hasProposal(proposalId: String): Boolean = _state.value.proposals.any { it.id == proposalId }
 
     /**
@@ -445,6 +480,13 @@ class ProactiveStore(private val storageFile: File) {
                                 themeKey = ProactiveMergePolicy.topicKey(
                                     target.title.ifBlank { target.situation.ifBlank { target.summary } },
                                 ),
+                                reconSteps = target.reconSteps,
+                                reconSummary = target.reconSummary,
+                                mayHaveClearedOriginUnread = target.mayHaveClearedOriginUnread,
+                                directSource = target.directSource,
+                                // A background recon that may have consumed the origin unread badge
+                                // keeps its reminder bubble unread until the owner handles it.
+                                read = if (target.mayHaveClearedOriginUnread) false else msg.read,
                             )
                         } else {
                             // A merged bubble already carries the newest update's wording.
@@ -718,6 +760,7 @@ class ProactiveStore(private val storageFile: File) {
             val logs = root.optJSONArray("actionLogs").toLogList()
             val signals = root.optJSONArray("signals").toSignalList()
             val whitelist = root.optJSONArray("whitelist")?.toWhitelistList() ?: ProactiveSnapshot.defaultWhitelist()
+            val recon = root.optJSONObject("recon")?.toReconConfig() ?: ReconConfig()
             val savedChats = root.optJSONArray("chatMessages").toChatMessageList()
             val chatMessages = if (savedChats.isNotEmpty()) {
                 savedChats
@@ -735,6 +778,7 @@ class ProactiveStore(private val storageFile: File) {
                 signals = signals,
                 whitelist = whitelist,
                 chatMessages = chatMessages,
+                recon = recon,
             )
         }.getOrElse { ProactiveSnapshot() }
     }
@@ -765,6 +809,10 @@ class ProactiveStore(private val storageFile: File) {
                             put("sourceApp", p.sourceApp)
                             put("conversationKey", p.conversationKey)
                             put("category", p.category.wireName)
+                            if (p.reconSteps > 0) put("reconSteps", p.reconSteps)
+                            if (p.reconSummary.isNotBlank()) put("reconSummary", p.reconSummary)
+                            if (p.mayHaveClearedOriginUnread) put("mayHaveClearedOriginUnread", true)
+                            if (p.directSource.isNotBlank()) put("directSource", p.directSource)
                             put("suggestedActions", JSONArray().apply {
                                 p.suggestedActions.forEach { option ->
                                     put(JSONObject().apply {
@@ -840,6 +888,10 @@ class ProactiveStore(private val storageFile: File) {
                             if (msg.fallbackReason.isNotBlank()) put("fallbackReason", msg.fallbackReason)
                             if (msg.retryPrompt.isNotBlank()) put("retryPrompt", msg.retryPrompt)
                             if (msg.read) put("read", true)
+                            if (msg.reconSteps > 0) put("reconSteps", msg.reconSteps)
+                            if (msg.reconSummary.isNotBlank()) put("reconSummary", msg.reconSummary)
+                            if (msg.mayHaveClearedOriginUnread) put("mayHaveClearedOriginUnread", true)
+                            if (msg.directSource.isNotBlank()) put("directSource", msg.directSource)
                             put("mergedUpdates", JSONArray().apply {
                                 msg.mergedUpdates.forEach { update ->
                                     put(JSONObject().apply {
@@ -853,6 +905,13 @@ class ProactiveStore(private val storageFile: File) {
                             })
                         })
                     }
+                })
+                put("recon", JSONObject().apply {
+                    put("enabled", snapshot.recon.enabled)
+                    put("smsEnabled", snapshot.recon.smsEnabled)
+                    put("webLookupEnabled", snapshot.recon.webLookupEnabled)
+                    put("webSources", JSONArray().apply { snapshot.recon.webSources.forEach { put(it) } })
+                    put("reconApps", JSONArray().apply { snapshot.recon.reconApps.forEach { put(it) } })
                 })
             }
             val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
@@ -890,6 +949,10 @@ class ProactiveStore(private val storageFile: File) {
                         sourceApp = obj.optString("sourceApp"),
                         conversationKey = obj.optString("conversationKey"),
                         category = ProactiveCategory.fromWire(obj.optString("category")) ?: ProactiveCategory.ALL,
+                        reconSteps = obj.optInt("reconSteps", 0).coerceAtLeast(0),
+                        reconSummary = obj.optString("reconSummary"),
+                        mayHaveClearedOriginUnread = obj.optBoolean("mayHaveClearedOriginUnread", false),
+                        directSource = obj.optString("directSource"),
                     )
                 )
             }
@@ -986,6 +1049,32 @@ class ProactiveStore(private val storageFile: File) {
         return result.take(ProactiveSignalPolicy.MAX_WHITELIST_APPS)
     }
 
+    private fun JSONObject.toReconConfig(): ReconConfig {
+        val sources = optJSONArray("webSources")?.let { array ->
+            buildList {
+                for (i in 0 until array.length()) {
+                    val url = array.optString(i).trim()
+                    if (url.isNotBlank() && WebSnippetPolicy.isSafePublicUrl(url) && none { it == url }) add(url)
+                }
+            }.take(ReconConfig.MAX_WEB_SOURCES)
+        }.orEmpty()
+        val apps = optJSONArray("reconApps")?.let { array ->
+            buildList {
+                for (i in 0 until array.length()) {
+                    val pkg = array.optString(i).trim()
+                    if (pkg.isNotBlank() && ProactiveSignalPolicy.isValidPackageName(pkg) && none { it == pkg }) add(pkg)
+                }
+            }
+        }?.toSet()
+        return ReconConfig(
+            enabled = optBoolean("enabled", ReconConfig().enabled),
+            smsEnabled = optBoolean("smsEnabled", false),
+            webLookupEnabled = optBoolean("webLookupEnabled", true),
+            webSources = sources,
+            reconApps = apps ?: ReconConfig.DEFAULT_RECON_APPS,
+        )
+    }
+
     private fun appendProposalChatMessage(
         existing: List<ProactiveChatMessage>,
         proposal: ProactiveProposal,
@@ -1025,6 +1114,10 @@ class ProactiveStore(private val storageFile: File) {
         themeKey = ProactiveMergePolicy.topicKey(
             proposal.title.ifBlank { proposal.situation.ifBlank { proposal.summary } },
         ),
+        reconSteps = proposal.reconSteps,
+        reconSummary = proposal.reconSummary,
+        mayHaveClearedOriginUnread = proposal.mayHaveClearedOriginUnread,
+        directSource = proposal.directSource,
     )
 
     private fun formatProposalChatText(proposal: ProactiveProposal): String {
@@ -1082,6 +1175,10 @@ class ProactiveStore(private val storageFile: File) {
                 fallbackReason = obj.optString("fallbackReason").take(160),
                 retryPrompt = obj.optString("retryPrompt").take(800),
                 read = obj.optBoolean("read", false),
+                reconSteps = obj.optInt("reconSteps", 0).coerceAtLeast(0),
+                reconSummary = obj.optString("reconSummary"),
+                mayHaveClearedOriginUnread = obj.optBoolean("mayHaveClearedOriginUnread", false),
+                directSource = obj.optString("directSource"),
             )
         }
         return messages.takeLast(MAX_CHAT_MESSAGES)

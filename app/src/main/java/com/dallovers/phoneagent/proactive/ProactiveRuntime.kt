@@ -1,6 +1,7 @@
 package com.dallovers.phoneagent.proactive
 
 import android.content.Context
+import android.os.BatteryManager
 import com.dallovers.phoneagent.AgentApplication
 import com.dallovers.phoneagent.UserUploadedFilesRegistry
 import com.dallovers.phoneagent.WorkspacePaths
@@ -11,10 +12,13 @@ import com.dallovers.phoneagent.autonomy.DigestKind
 import com.dallovers.phoneagent.autonomy.MemoryCandidate
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
 import com.dallovers.phoneagent.autonomy.applyCandidate
+import com.dallovers.phoneagent.secondary.ExecutionChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.Instant
@@ -22,6 +26,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Wires the proactive triggers at process start. Called from [AgentApplication.onCreate],
@@ -49,6 +54,11 @@ object ProactiveRuntime {
     @Volatile
     private var lastAutonomyPassAt = 0L
 
+    @Volatile
+    private var reconRunner: ProactiveReconRunner? = null
+    private val reconConsidered = ConcurrentHashMap.newKeySet<String>()
+    private val reconPassRunning = AtomicBoolean(false)
+
     fun start(context: Context) {
         val app = context.applicationContext as? AgentApplication ?: return
         runCatching { ScreenshotWatcher.register(app) }
@@ -63,6 +73,7 @@ object ProactiveRuntime {
                     runCatching { ScreenshotWatcher.register(app) }
                     runCatching { maybeCheckCalendarSoon(app, snapshot) }
                     runCatching { maybeRunAutonomyPass(app, snapshot) }
+                    runCatching { maybeReconNewProposals(app, snapshot) }
                 }
             }
             scope.launch {
@@ -73,6 +84,13 @@ object ProactiveRuntime {
             scope.launch {
                 lastCalendarCheckAt = System.currentTimeMillis()
                 runCatching { submitCalendarSoon(app) }
+            }
+            // v5 scheduled direct lookup: SMS inbox scan + subscribed announcement pages.
+            scope.launch {
+                while (isActive) {
+                    runCatching { runScheduledRecon(app) }
+                    delay(RECON_INTERVAL_MS)
+                }
             }
         }
     }
@@ -274,7 +292,210 @@ object ProactiveRuntime {
         }
     }
 
+    /**
+     * Watches newly surfaced pending proposals (Member B v5, task 4): only proposals from a
+     * recon-whitelisted app that are still incomplete are handed to the read-only secondary
+     * display recon. Every proposal is considered at most once so state updates never loop.
+     */
+    private fun maybeReconNewProposals(app: AgentApplication, snapshot: ProactiveSnapshot) {
+        val config = snapshot.recon
+        if (!config.enabled) return
+        snapshot.pendingProposals
+            .filter {
+                it.sourceApp in config.reconApps &&
+                    it.reconSteps == 0 &&
+                    !it.mayHaveClearedOriginUnread &&
+                    it.id !in reconConsidered
+            }
+            .take(MAX_RECON_PER_EMISSION)
+            .forEach { proposal ->
+                if (!reconConsidered.add(proposal.id)) return@forEach
+                scope.launch {
+                    runCatching { reconRunnerFor(app).consider(proposal) }
+                }
+            }
+    }
+
+    private fun reconRunnerFor(app: AgentApplication): ProactiveReconRunner =
+        reconRunner ?: synchronized(this) {
+            reconRunner ?: ProactiveReconRunner(
+                store = app.proactiveStore,
+                postNotification = { proposal -> runCatching { app.proactiveNotifications.notifyProposal(proposal) } },
+                secondaryReady = { runCatching { app.secondaryEngine.currentStatus().available }.getOrDefault(false) },
+                batteryPercent = { batteryPercent(app) },
+                quietNow = {
+                    ProactiveCategoryClassifier.inQuietHours(
+                        System.currentTimeMillis(),
+                        app.ownerMemoryStore.profile.value.quietHours,
+                    )
+                },
+                execute = { goal, onStep ->
+                    app.controller.executeProactivePhoneTask(
+                        request = goal,
+                        onStep = onStep,
+                        forceChannel = ExecutionChannel.SECONDARY_DISPLAY,
+                        readOnlyRecon = true,
+                        maxSteps = ReconPlanner.MAX_STEPS,
+                    )
+                },
+                clock = { System.currentTimeMillis() },
+            ).also { reconRunner = it }
+        }
+
+    private fun batteryPercent(context: Context): Int? = runCatching {
+        val manager = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return@runCatching null
+        val capacity = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        capacity.takeIf { it in 0..100 }
+    }.getOrNull()
+
+    /**
+     * One scheduled direct-lookup pass (Member B v5, tasks 2/3): scans the SMS inbox when
+     * enabled and fetches the owner's announcement pages plus public links found in recent
+     * notifications. Runs from [start]'s 15-minute loop and from [ProactivePatrolWorker].
+     * No-op while the master switch is off.
+     */
+    suspend fun runScheduledRecon(app: AgentApplication, now: Long = System.currentTimeMillis()) {
+        val config = app.proactiveStore.state.value.recon
+        if (!config.enabled) return
+        if (!reconPassRunning.compareAndSet(false, true)) return
+        try {
+            val quiet = ProactiveCategoryClassifier.inQuietHours(now, app.ownerMemoryStore.profile.value.quietHours)
+            val smsItems = if (config.smsEnabled) {
+                runCatching { SmsInboxReader.read(app, now) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            if (config.smsEnabled) {
+                runCatching { ingestSmsItems(app, smsItems, now, quiet) }
+            }
+            if (config.webLookupEnabled) {
+                val smsUrls = smsItems.flatMap { WebSnippetPolicy.extractUrls(it.body) }
+                val urls = (config.webSources + recentNotificationUrls(app, config.webSources, now) + smsUrls)
+                    .distinct()
+                    .take(MAX_URLS_PER_PASS)
+                for (url in urls) {
+                    runCatching { ingestWebSnippet(app, url, now, quiet) }
+                }
+            }
+        } finally {
+            reconPassRunning.set(false)
+        }
+    }
+
+    /** "立即巡检一次" from the rules sheet. Returns false when the master switch is off. */
+    fun runReconNow(context: Context): Boolean {
+        val app = context.applicationContext as? AgentApplication ?: return false
+        if (!app.proactiveStore.state.value.recon.enabled) return false
+        scope.launch { runCatching { runScheduledRecon(app) } }
+        return true
+    }
+
+    private fun ingestSmsItems(app: AgentApplication, items: List<SmsItem>, now: Long, quiet: Boolean) {
+        items.forEach { item ->
+            val id = SmsInboxReader.dedupKey(item.recordId)
+            if (app.proactiveStore.hasProposal(id)) return@forEach
+            val signal = SmsInboxReader.toSignal(item, now)
+            val proposal = SmsInboxReader.toProposal(item, now).let {
+                if (quiet) it.copy(category = ProactiveCategory.ARCHIVED) else it
+            }
+            app.proactiveStore.recordSignal(signal, proposal)
+            if (!quiet) runCatching { app.proactiveNotifications.notifyProposal(proposal) }
+        }
+    }
+
+    /** Public links found in the last 24h of notification history (never re-fetches subscribed pages). */
+    private fun recentNotificationUrls(app: AgentApplication, subscribed: List<String>, now: Long): List<String> {
+        val since = now - URL_LOOKBACK_MS
+        return app.notificationHistory.records.value
+            .asSequence()
+            .filter { it.postedAt >= since }
+            .take(30)
+            .flatMap { record -> WebSnippetPolicy.extractUrls("${record.title}\n${record.text}").asSequence() }
+            .filter { it !in subscribed }
+            .distinct()
+            .take(MAX_AUTO_URLS_PER_PASS)
+            .toList()
+    }
+
+    private suspend fun ingestWebSnippet(app: AgentApplication, url: String, now: Long, quiet: Boolean) {
+        if (!WebSnippetPolicy.isSafePublicUrl(url)) return
+        val id = "web-${WebSnippetPolicy.pageKey(url)}"
+        val existing = app.proactiveStore.state.value.proposals.firstOrNull { it.id == id }
+        if (existing != null && (existing.status != ProposalStatus.PENDING || existing.directSource != "web")) return
+        val snippet = (WebSnippetFetcher.fetch(url) as? WebFetchResult.Success)?.snippet ?: return
+        val digest = "${snippet.title}\n${snippet.text.take(300)}".trim()
+        if (existing != null && existing.reconSummary == digest.take(400)) return
+        val base = webProposal(id, url, snippet, now)
+        val proposal = if (quiet) base.copy(category = ProactiveCategory.ARCHIVED) else base
+        if (existing == null) {
+            app.proactiveStore.recordSignal(
+                ProactiveSignal(
+                    id = id,
+                    source = SignalSource.NOTIFICATION,
+                    sourceApp = proposal.sourceApp,
+                    title = proposal.title,
+                    content = snippet.text.take(8000),
+                    dedupKey = "web-${WebSnippetPolicy.pageKey(url)}",
+                    createdAt = now,
+                    sourceLabel = proposal.sourceLabel,
+                ),
+                proposal,
+            )
+        } else {
+            app.proactiveStore.upsertProposal(proposal)
+            app.proactiveStore.updateProposal(id) { proposal }
+        }
+        if (!quiet) runCatching { app.proactiveNotifications.notifyProposal(proposal) }
+    }
+
+    private fun webProposal(id: String, url: String, snippet: WebSnippet, now: Long): ProactiveProposal {
+        val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
+        val title = snippet.title.take(60).ifBlank { host.ifBlank { "公告网页更新" } }
+        val digest = snippet.text.replace('\n', ' ').trim().take(160)
+        val situation = "公告网页有更新：$title${if (digest.isNotBlank()) "——$digest" else ""}"
+        val base = ProactiveProposal(
+            id = id,
+            source = SignalSource.NOTIFICATION,
+            sourceLabel = "公告网页",
+            title = title,
+            summary = situation.take(220),
+            recommendedPrompt = "根据公告网页「$title」的内容（${digest.take(120)}），帮我提炼要点、判断有没有需要马上处理的事项，并列成待办清单。",
+            relatedAttachmentHint = "网页直抓摘要 · 仅读取公开页面",
+            level = AutonomyLevel.L2_PROPOSE,
+            preferSecondaryDisplay = true,
+            createdAt = now,
+            situation = situation.take(240),
+            assistantPitch = "我已经把页面「$title」读了一遍" +
+                (if (digest.isNotBlank()) "：${digest.take(80)}" else "") +
+                "。需要的话我帮你提炼要点、标出截止时间，或记进日历。",
+            suggestedActions = listOf(
+                ProposalActionOption(
+                    label = "帮我理一理",
+                    prompt = "请根据这个公告页面「$title」帮我梳理重点和下一步：${digest.take(120)}",
+                    kind = ProposalActionOption.KIND_CHAT,
+                ),
+                ProposalActionOption(
+                    label = "打开原网页",
+                    prompt = "帮我看看这个公告网页的完整内容并总结要点：$url",
+                    kind = ProposalActionOption.KIND_LINK,
+                ),
+            ),
+            conversationSeed = "公告网页有更新：$title。${digest.take(120)}",
+            contextSummary = "来源：$url\n${snippet.text}".take(2000),
+            sourceApp = "web:$host",
+            conversationKey = "web|$host|$id",
+            directSource = "web",
+            reconSummary = digest.take(400),
+        )
+        return base.copy(category = ProactiveCategoryClassifier.classify(base))
+    }
+
     private const val CALENDAR_APP = "calendar"
     private const val CALENDAR_CHECK_INTERVAL_MS = 60_000L
     private const val AUTONOMY_PASS_INTERVAL_MS = 120_000L
+    private const val RECON_INTERVAL_MS = 15L * 60L * 1000L
+    private const val URL_LOOKBACK_MS = 24L * 60L * 60L * 1000L
+    private const val MAX_URLS_PER_PASS = 8
+    private const val MAX_AUTO_URLS_PER_PASS = 3
+    private const val MAX_RECON_PER_EMISSION = 3
 }

@@ -1222,6 +1222,7 @@ fun ProactiveHubScreen(
             onDismiss = { showRules = false },
             quietHours = quietHours,
             feedback = feedback,
+            onRunRecon = { ProactiveRuntime.runReconNow(context) },
         )
     }
     if (showHistory && history != null) {
@@ -1911,6 +1912,11 @@ private fun VelaProactiveBubble(
     val attachment = remember(message.attachmentHint, linked?.relatedAttachmentHint) {
         ProactiveVisuals.attachmentName(message.attachmentHint.ifBlank { linked?.relatedAttachmentHint.orEmpty() })
     }
+    // v5 lookup badges: direct SMS / web lookup and background read-only recon on the secondary display.
+    val directSource = message.directSource.ifBlank { linked?.directSource.orEmpty() }
+    val reconSteps = if (message.reconSteps > 0) message.reconSteps else (linked?.reconSteps ?: 0)
+    val mayHaveClearedOriginUnread = message.mayHaveClearedOriginUnread || linked?.mayHaveClearedOriginUnread == true
+    val hasLookupBadge = directSource == "web" || directSource == "sms" || reconSteps > 0 || mayHaveClearedOriginUnread
     val urgency = remember(message.id, message.text, linked?.id, linked?.title, now) {
         ProactiveVisuals.urgency(linked, message.text, zonedNow)
     }
@@ -2000,12 +2006,15 @@ private fun VelaProactiveBubble(
                             )
                         }
                         // L3 highlight capsules
-                        if (deadline != null || attachment.isNotBlank()) {
+                        if (hasLookupBadge || deadline != null || attachment.isNotBlank()) {
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                if (directSource == "web" || directSource == "sms") DirectLookupCapsule()
+                                if (reconSteps > 0) ReconLookupCapsule(reconSteps)
+                                if (mayHaveClearedOriginUnread) OriginUnreadCapsule()
                                 if (deadline != null) DeadlineCapsule(deadline)
                                 if (attachment.isNotBlank()) AttachmentCapsule(attachment)
                             }
@@ -2148,6 +2157,54 @@ private fun AttachmentCapsule(name: String) {
             color = colors.onMintContainer,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+        )
+    }
+}
+
+/** Solid capsule: SMS inbox / announcement page was read directly, no app was opened. */
+@Composable
+private fun DirectLookupCapsule() {
+    val colors = VelaThemeTokens.colors
+    Surface(shape = RoundedCornerShape(10.dp), color = colors.mintContainer) {
+        Text(
+            text = "直连已补全",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onMintContainer,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+        )
+    }
+}
+
+/** Solid capsule: the virtual secondary display ran a read-only recon for [steps] steps. */
+@Composable
+private fun ReconLookupCapsule(steps: Int) {
+    val colors = VelaThemeTokens.colors
+    Surface(shape = RoundedCornerShape(10.dp), color = colors.skyContainer) {
+        Text(
+            text = "已后台预查 · ${steps}步",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.skyInfo,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+        )
+    }
+}
+
+/** Solid amber notice: the background recon opened the origin app and may have cleared its red dot. */
+@Composable
+private fun OriginUnreadCapsule() {
+    val colors = VelaThemeTokens.colors
+    Surface(shape = RoundedCornerShape(10.dp), color = colors.warningContainer) {
+        Text(
+            text = "Vela 已代你查看 · 原红点可能已消",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = colors.warning,
+            maxLines = 1,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
         )
     }
@@ -3045,6 +3102,8 @@ private fun ProactiveRulesSheet(
     onDismiss: () -> Unit,
     quietHours: String = "",
     feedback: ProactiveFeedbackLedger? = null,
+    /** "立即巡检一次": runs one direct-lookup pass (SMS / announcement pages); returns false when disabled. */
+    onRunRecon: (() -> Boolean)? = null,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
@@ -3061,6 +3120,7 @@ private fun ProactiveRulesSheet(
     var addingApp by remember { mutableStateOf(false) }
     var newPkg by remember { mutableStateOf("") }
     var newAppName by remember { mutableStateOf("") }
+    var newWebUrl by remember { mutableStateOf("") }
     val permissions = rememberProactivePermissionState()
     val listenerReady = permissions.listenerReady
     val postNotifyReady = permissions.postNotifyReady
@@ -3097,6 +3157,175 @@ private fun ProactiveRulesSheet(
             }
             // One-tap「默认权限」: unlock everything Vela needs without walking each row by hand.
             VelaQuickUnlockBlock()
+            // v5「后台自主检索与预查」: SMS / announcement direct lookup + secondary-display read-only recon.
+            VelaCard(containerColor = colors.bgCanvas) {
+                Text(
+                    text = "后台自主检索与预查",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = "直连读取短信 / 公开公告网页补全信息，必要时在虚拟副屏只读预查；全程不点通知栏、不抢主屏，摘要只进 Vela 主动建议。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("开启后台自主检索", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                        Text("总开关（默认关闭）", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                    }
+                    Switch(
+                        checked = snapshot.recon.enabled,
+                        onCheckedChange = { checked -> store.updateReconConfig { it.copy(enabled = checked) } },
+                    )
+                }
+                HorizontalDivider(color = colors.outlineSubtle)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("短信只读直查", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                        Text(
+                            "只读系统短信近 7 天，不改已读、不消红点；跳过验证码与营销短信，需先授权读取短信",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    Switch(
+                        checked = snapshot.recon.smsEnabled,
+                        onCheckedChange = { checked -> store.updateReconConfig { it.copy(smsEnabled = checked) } },
+                    )
+                }
+                HorizontalDivider(color = colors.outlineSubtle)
+                Text(
+                    text = "公告网页订阅（${snapshot.recon.webSources.size}/${ReconConfig.MAX_WEB_SOURCES}，仅抓公网 http/https 页面）",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textPrimary,
+                )
+                snapshot.recon.webSources.forEach { url ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = url,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = {
+                            store.updateReconConfig { config -> config.copy(webSources = config.webSources - url) }
+                        }) { Text("移除", color = colors.textSecondary) }
+                    }
+                }
+                val webUrlSafe = WebSnippetPolicy.isSafePublicUrl(newWebUrl)
+                OutlinedTextField(
+                    value = newWebUrl,
+                    onValueChange = { newWebUrl = it.trim().take(300) },
+                    label = { Text("添加公告网页 URL") },
+                    placeholder = { Text("https://jwc.example.edu.cn/notice") },
+                    singleLine = true,
+                    isError = newWebUrl.isNotBlank() && !webUrlSafe,
+                    supportingText = if (newWebUrl.isNotBlank() && !webUrlSafe) {
+                        { Text("只支持公网 http/https 页面（内网、回环地址会被拦截）") }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            val url = newWebUrl.trim()
+                            store.updateReconConfig { config ->
+                                if (!WebSnippetPolicy.isSafePublicUrl(url) || url in config.webSources ||
+                                    config.webSources.size >= ReconConfig.MAX_WEB_SOURCES
+                                ) {
+                                    config
+                                } else {
+                                    config.copy(webSources = config.webSources + url)
+                                }
+                            }
+                            newWebUrl = ""
+                        },
+                        enabled = webUrlSafe &&
+                            newWebUrl.trim() !in snapshot.recon.webSources &&
+                            snapshot.recon.webSources.size < ReconConfig.MAX_WEB_SOURCES,
+                        shape = RoundedCornerShape(999.dp),
+                    ) { Text("添加订阅") }
+                    Text(
+                        text = "只读抓取标题与正文摘要，不上传、不执行脚本",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                HorizontalDivider(color = colors.outlineSubtle)
+                Text(
+                    text = "副屏只读预查白名单",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textPrimary,
+                )
+                Text(
+                    text = "只对信息残缺的通知（如“发布了新作业 / 点击查看详情”）触发；副屏未就绪、免打扰、电量低于 20% 或 30 分钟冷却内自动跳过，绝不抢主屏。微信/QQ 默认关闭，防止预查消掉原 App 红点。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+                ReconPlanner.KNOWN_RECON_APPS.forEach { (pkg, label) ->
+                    val appEnabled = pkg in snapshot.recon.reconApps
+                    val offByDefault = pkg != ProactiveSignalPolicy.CHAOXING_PACKAGE
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = if (offByDefault) "$label · 默认关闭" else label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary,
+                            )
+                            Text(pkg, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                        }
+                        Switch(
+                            checked = appEnabled,
+                            onCheckedChange = { checked ->
+                                store.updateReconConfig { config ->
+                                    config.copy(
+                                        reconApps = if (checked) config.reconApps + pkg else config.reconApps - pkg,
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+                HorizontalDivider(color = colors.outlineSubtle)
+                Button(
+                    onClick = {
+                        val started = onRunRecon?.invoke() ?: false
+                        Toast.makeText(
+                            context,
+                            if (started) "已开始巡检：短信直查与公告网页抓取" else "先开启「后台自主检索」总开关",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("立即巡检一次") }
+            }
             VelaCard(containerColor = colors.bgCanvas) {
                 Text(
                     text = "监听与授权状态",

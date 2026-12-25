@@ -11,6 +11,7 @@ class QuickPermissionPlanTest {
         assertEquals(
             listOf(
                 QuickPermission.RUNTIME,
+                QuickPermission.READ_SMS,
                 QuickPermission.NOTIFICATION_LISTENER,
                 QuickPermission.ACCESSIBILITY,
                 QuickPermission.ALL_FILES,
@@ -19,13 +20,19 @@ class QuickPermissionPlanTest {
             QuickPermission.entries.toList(),
         )
         assertTrue(QuickPermission.RUNTIME.runtime)
-        assertTrue(QuickPermission.entries.drop(1).none { it.runtime })
+        assertTrue(QuickPermission.entries.drop(1).none { it.runtime && it != QuickPermission.READ_SMS })
+        // Optional READ_SMS is its own toggleable runtime dialog, not part of the grouped RUNTIME ask.
+        assertTrue(QuickPermission.READ_SMS.runtime)
+        assertTrue(QuickPermission.READ_SMS.optional)
+        assertEquals(android.Manifest.permission.READ_SMS, QuickPermission.READ_SMS.permission)
+        assertTrue(QuickPermission.entries.filter { it != QuickPermission.READ_SMS }.none { it.optional })
     }
 
     @Test
     fun pendingKeepsOnlyLockedGatesInUnlockOrder() {
         val ready = mapOf(
             QuickPermission.RUNTIME to true,
+            QuickPermission.READ_SMS to true,
             QuickPermission.NOTIFICATION_LISTENER to false,
             QuickPermission.ACCESSIBILITY to true,
             QuickPermission.ALL_FILES to false,
@@ -54,7 +61,12 @@ class QuickPermissionPlanTest {
         )
         val left = QuickPermissionPlan.pending(partial)
         assertEquals(
-            listOf(QuickPermission.ACCESSIBILITY, QuickPermission.ALL_FILES, QuickPermission.BATTERY),
+            listOf(
+                QuickPermission.READ_SMS,
+                QuickPermission.ACCESSIBILITY,
+                QuickPermission.ALL_FILES,
+                QuickPermission.BATTERY,
+            ),
             left,
         )
         assertFalse(left.contains(QuickPermission.RUNTIME))
@@ -64,6 +76,7 @@ class QuickPermissionPlanTest {
     fun queueOnlyKeepsChosenLockedGatesInUnlockOrder() {
         val ready = mapOf(
             QuickPermission.RUNTIME to true,
+            QuickPermission.READ_SMS to false,
             QuickPermission.NOTIFICATION_LISTENER to false,
             QuickPermission.ACCESSIBILITY to false,
             QuickPermission.ALL_FILES to true,
@@ -84,6 +97,11 @@ class QuickPermissionPlanTest {
                 ready,
                 setOf(QuickPermission.ACCESSIBILITY, QuickPermission.NOTIFICATION_LISTENER),
             ),
+        )
+        // The optional SMS gate is queued only when explicitly selected.
+        assertEquals(
+            listOf(QuickPermission.READ_SMS),
+            QuickPermissionPlan.queue(ready, setOf(QuickPermission.READ_SMS)),
         )
         // Choosing only gates that are already ready queues nothing.
         assertTrue(QuickPermissionPlan.queue(ready, setOf(QuickPermission.RUNTIME, QuickPermission.ALL_FILES)).isEmpty())

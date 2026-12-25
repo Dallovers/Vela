@@ -57,8 +57,16 @@ import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
  * Every permission gate Vela needs, in the order the guided「默认权限」pass unlocks them:
  * the runtime dialogs first, then the system pages that cannot be granted by a dialog.
  */
-internal enum class QuickPermission(val label: String, val runtime: Boolean = false) {
+internal enum class QuickPermission(
+    val label: String,
+    val runtime: Boolean = false,
+    /** Explicit runtime permission for optional single-permission gates (null = the RUNTIME group). */
+    val permission: String? = null,
+    /** Optional gates are not required for Vela to work and can be left unticked by the owner. */
+    val optional: Boolean = false,
+) {
     RUNTIME("通知、相册、日历与麦克风", runtime = true),
+    READ_SMS("读取短信（只读，可选；不消红点）", runtime = true, permission = Manifest.permission.READ_SMS, optional = true),
     NOTIFICATION_LISTENER("通知使用权"),
     ACCESSIBILITY("无障碍操作服务"),
     ALL_FILES("所有文件访问"),
@@ -112,6 +120,8 @@ internal fun Context.missingRuntimePermissions(): List<String> = buildList {
 
 internal fun Context.isQuickPermissionReady(permission: QuickPermission): Boolean = when (permission) {
     QuickPermission.RUNTIME -> missingRuntimePermissions().isEmpty()
+    QuickPermission.READ_SMS ->
+        checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
     QuickPermission.NOTIFICATION_LISTENER -> hasVelaNotificationListener()
     QuickPermission.ACCESSIBILITY -> enabledAccessibilityPackages().contains(packageName)
     QuickPermission.ALL_FILES -> Environment.isExternalStorageManager()
@@ -121,7 +131,7 @@ internal fun Context.isQuickPermissionReady(permission: QuickPermission): Boolea
 
 /** Opens the system page where [permission] is switched on; false when no such page could open. */
 internal fun Context.openQuickPermissionPage(permission: QuickPermission): Boolean = when (permission) {
-    QuickPermission.RUNTIME -> false
+    QuickPermission.RUNTIME, QuickPermission.READ_SMS -> false
     QuickPermission.NOTIFICATION_LISTENER -> startSettingsPage(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
     QuickPermission.ACCESSIBILITY -> startSettingsPage(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     QuickPermission.ALL_FILES ->
@@ -218,13 +228,17 @@ internal class QuickPermissionUnlocker(
         onChanged()
     }
 
-    /** Result of the runtime permission dialogs. */
+    /** Result of the runtime permission dialogs (the grouped RUNTIME gate or an optional single one). */
     fun onRuntimeResult(@Suppress("UNUSED_PARAMETER") granted: Map<String, Boolean>) {
-        if (!running || awaiting != QuickPermission.RUNTIME) return
+        val step = awaiting ?: return
+        if (!running || !step.runtime) return
         awaiting = null
         checkTick++
-        if (context.isQuickPermissionReady(QuickPermission.RUNTIME)) complete(QuickPermission.RUNTIME)
-        else fail("有些系统权限没有允许")
+        if (context.isQuickPermissionReady(step)) {
+            complete(step)
+        } else {
+            fail(if (step == QuickPermission.RUNTIME) "有些系统权限没有允许" else "「${step.label}」还没有开启")
+        }
     }
 
     /** Every ON_RESUME: returning from a settings page advances the pass or pauses it. */
@@ -249,13 +263,18 @@ internal class QuickPermissionUnlocker(
             }
             current = step
             if (step.runtime) {
-                val ask = context.missingRuntimePermissions().toTypedArray()
+                val ask = when (step) {
+                    QuickPermission.RUNTIME -> context.missingRuntimePermissions()
+                    else -> listOfNotNull(step.permission).filter {
+                        context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+                    }
+                }
                 if (ask.isEmpty()) {
                     pendingQueue.removeFirst()
                     continue
                 }
                 awaiting = step
-                launchRuntime(ask)
+                launchRuntime(ask.toTypedArray())
             } else {
                 awaiting = step
                 if (!context.openQuickPermissionPage(step)) {
