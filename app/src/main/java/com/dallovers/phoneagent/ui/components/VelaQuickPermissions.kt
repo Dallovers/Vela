@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -67,6 +69,10 @@ internal enum class QuickPermission(val label: String, val runtime: Boolean = fa
 internal object QuickPermissionPlan {
     fun pending(ready: Map<QuickPermission, Boolean>): List<QuickPermission> =
         QuickPermission.entries.filter { ready[it] != true }
+
+    /** Locked gates among [selected], in unlock order (already-ready gates are skipped). */
+    fun queue(ready: Map<QuickPermission, Boolean>, selected: Set<QuickPermission>): List<QuickPermission> =
+        QuickPermission.entries.filter { it in selected && ready[it] != true }
 }
 
 internal fun Context.hasVelaNotificationListener(): Boolean =
@@ -171,21 +177,34 @@ internal class QuickPermissionUnlocker(
         )
     }
 
-    fun start(onEnableInApp: (() -> Unit)? = null) {
+    /**
+     * Starts the guided pass over [selected] gates (null = every gate). Only the still-locked
+     * ones among them are queued, in unlock order.
+     */
+    fun start(selected: Set<QuickPermission>? = null, onEnableInApp: (() -> Unit)? = null) {
         if (running) return
-        onEnableInApp?.invoke()
+        val wanted = selected ?: QuickPermission.entries.toSet()
+        if (wanted.isEmpty()) {
+            message = "先勾选要解锁的权限"
+            return
+        }
         checkTick++
-        val missing = missing()
-        if (missing.isEmpty()) {
-            message = "全部权限已经解锁，无需再开启"
+        val queue = QuickPermissionPlan.queue(
+            QuickPermission.entries.associateWith { context.isQuickPermissionReady(it) },
+            wanted,
+        )
+        if (queue.isEmpty()) {
+            message = if (missing().isEmpty()) "全部权限已经解锁，无需再开启" else "所选权限已经解锁"
             onChanged()
             return
         }
+        // Turning on Vela's own result/reminder switch only matters when notifications are asked for.
+        if (QuickPermission.RUNTIME in wanted) onEnableInApp?.invoke()
         pendingQueue.clear()
-        pendingQueue.addAll(missing)
+        pendingQueue.addAll(queue)
         running = true
         unlockedCount = 0
-        totalCount = missing.size
+        totalCount = queue.size
         message = ""
         advance()
     }
@@ -261,7 +280,8 @@ internal class QuickPermissionUnlocker(
         awaiting = null
         running = false
         unlockedCount = totalCount
-        message = "全部权限已解锁 ✓"
+        checkTick++
+        message = if (missing().isEmpty()) "全部权限已解锁 ✓" else "所选 $totalCount 项已解锁 ✓"
         onChanged()
     }
 
@@ -327,13 +347,18 @@ fun VelaQuickUnlockBlock(
     val colors = VelaThemeTokens.colors
     val unlocker = rememberQuickPermissionUnlocker(onChanged = onChanged)
     val missing = unlocker.missing()
+    val missingSet = missing.toSet()
     val allReady = missing.isEmpty()
+    // All gates ticked by default, so the plain「一键解锁全部权限」path needs no extra taps.
+    var chosen by remember { mutableStateOf(QuickPermission.entries.toSet()) }
+    val chosenPending = missing.filter { it in chosen }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .semantics {
-                contentDescription = if (allReady) "默认权限：全部已解锁" else "默认权限：还有 ${missing.size} 项未解锁"
+                contentDescription = if (allReady) "默认权限：全部已解锁"
+                else "默认权限：还有 ${missing.size} 项未解锁，已勾选 ${chosenPending.size} 项"
             },
         shape = RoundedCornerShape(14.dp),
         color = if (allReady) colors.mintContainer else colors.surfaceElevated,
@@ -369,11 +394,80 @@ fun VelaQuickUnlockBlock(
                 text = if (allReady) {
                     "通知、相册、日历、麦克风、通知使用权、无障碍、文件与后台运行都已打开，Vela 可以完整工作。"
                 } else {
-                    "一键把 Vela 需要的权限全部解锁：先弹系统授权，再依次打开对应开关页，按提示允许即可。"
+                    "勾选要解锁的权限（默认全选），一次点击即先弹系统授权，再依次打开对应开关页，按提示允许即可。"
                 },
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                 color = if (allReady) colors.onMintContainer.copy(alpha = 0.85f) else colors.textSecondary,
             )
+            if (!allReady && !unlocker.running) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    QuickPermission.entries.forEach { permission ->
+                        val ready = permission !in missingSet
+                        val checked = permission in chosen
+                        Surface(
+                            onClick = {
+                                if (!ready) {
+                                    chosen = if (checked) chosen - permission else chosen + permission
+                                }
+                            },
+                            enabled = !ready,
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (checked && !ready) colors.mintContainer else colors.bgCanvas,
+                            border = BorderStroke(
+                                1.dp,
+                                if (checked && !ready) colors.mintPulse.copy(alpha = 0.45f) else colors.outlineSubtle,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics {
+                                    contentDescription = when {
+                                        ready -> "${permission.label}：已解锁"
+                                        checked -> "${permission.label}：已勾选"
+                                        else -> "${permission.label}：未勾选"
+                                    }
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(5.dp),
+                                    color = if (checked && !ready) colors.mintPulse else colors.bgCanvas,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (checked && !ready) colors.mintPulse else colors.outlineSubtle,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = if (checked && !ready) "✓" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.onMintPulse,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.width(16.dp),
+                                    )
+                                }
+                                Text(
+                                    text = permission.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (checked && !ready) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (ready) colors.textSecondary else colors.textPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (ready) {
+                                    Text(
+                                        text = "已解锁",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             when {
                 unlocker.running -> {
                     Row(
@@ -403,19 +497,29 @@ fun VelaQuickUnlockBlock(
                     }
                 }
                 !allReady -> {
+                    val canUnlock = chosenPending.isNotEmpty()
                     Surface(
-                        onClick = { unlocker.start(onEnableInAppNotifications) },
+                        onClick = { unlocker.start(chosenPending.toSet(), onEnableInAppNotifications) },
+                        enabled = canUnlock,
                         shape = RoundedCornerShape(999.dp),
-                        color = colors.mintPulse,
+                        color = if (canUnlock) colors.mintPulse else colors.outlineSubtle,
                         modifier = Modifier.semantics {
-                            contentDescription = "一键解锁全部权限（默认权限）"
+                            contentDescription = if (chosenPending.size == missing.size) {
+                                "一键解锁全部权限（默认权限）"
+                            } else {
+                                "解锁所选 ${chosenPending.size} 项权限"
+                            }
                         },
                     ) {
                         Text(
-                            text = "一键解锁全部权限",
+                            text = when {
+                                !canUnlock -> "先勾选要解锁的权限"
+                                chosenPending.size == missing.size -> "一键解锁全部权限"
+                                else -> "解锁所选 ${chosenPending.size} 项"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = colors.onMintPulse,
+                            color = if (canUnlock) colors.onMintPulse else colors.textSecondary,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                         )
                     }

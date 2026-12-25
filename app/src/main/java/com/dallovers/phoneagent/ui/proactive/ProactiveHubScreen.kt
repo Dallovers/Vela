@@ -698,23 +698,6 @@ fun ProactiveHubScreen(
         delay(2800L)
         if (highlightedMessageId == id) highlightedMessageId = null
     }
-    // Bubbles the owner is actually looking at count as read after a short dwell, so the
-    // unread badges really go away without having to reply or dismiss every reminder.
-    val visibleUnreadIds by remember(streamItems) {
-        derivedStateOf {
-            listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
-                (streamItems.getOrNull(info.index) as? ProactiveStreamItem.Bubble)
-                    ?.message
-                    ?.takeIf { it.role == "assistant" && !it.read && it.proposalId.isNotBlank() }
-                    ?.id
-            }
-        }
-    }
-    LaunchedEffect(visibleUnreadIds, activeCategory, showSearch) {
-        if (visibleUnreadIds.isEmpty() || showSearch) return@LaunchedEffect
-        delay(900L)
-        store.markMessagesRead(visibleUnreadIds)
-    }
     // 「↑ N 条未读」：oldest still-pending unread reminder in the current category. It is only
     // surfaced while that first unread sits above the viewport (e.g. the list opened at the
     // bottom), and disappears as soon as the bubble scrolls into view or everything is read.
@@ -722,6 +705,26 @@ fun ProactiveHubScreen(
         ProactiveStream.unreadMessages(snapshot.chatMessages, snapshot.proposals, activeCategory, quietHours)
             .map { it.id }
             .toSet()
+    }
+    // Reaching the top of the unread block reads the whole tab's unread set in one shot, so the
+    // badges drop straight to zero instead of ticking down bubble by bubble while scrolling up.
+    // While pinned at the bottom only the bubbles actually on screen count (a fresh arrival).
+    val readBatchIds by remember(streamItems, unreadIds) {
+        derivedStateOf {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            ProactiveStream.unreadReadBatch(
+                streamItems = streamItems,
+                unreadIds = unreadIds,
+                firstVisibleIndex = visible.firstOrNull()?.index ?: 0,
+                lastVisibleIndex = visible.lastOrNull()?.index ?: -1,
+                nearBottom = nearBottom,
+            )
+        }
+    }
+    LaunchedEffect(readBatchIds, activeCategory, showSearch) {
+        if (readBatchIds.isEmpty() || showSearch) return@LaunchedEffect
+        delay(900L)
+        store.markMessagesRead(readBatchIds)
     }
     val unreadAnchor by remember(streamItems, unreadIds, searchHit) {
         derivedStateOf {

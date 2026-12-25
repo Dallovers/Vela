@@ -3,6 +3,7 @@ package com.dallovers.phoneagent
 import com.dallovers.phoneagent.proactive.NotificationHistoryStore
 import com.dallovers.phoneagent.proactive.ProactiveChatMessage
 import com.dallovers.phoneagent.proactive.ProactiveNarration
+import com.dallovers.phoneagent.proactive.ProactiveReplyPolish
 import com.dallovers.phoneagent.proactive.ProactiveStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -88,7 +89,8 @@ internal class ProactiveChatResponder(
                 }
             }
             attempt.onSuccess { answer ->
-                if (answer.isNotBlank()) return ProactiveChatReply(answer.trim())
+                val polished = ProactiveReplyPolish.polish(answer.trim())
+                if (polished.isNotBlank()) return ProactiveChatReply(polished)
             }
             val failure = attempt.exceptionOrNull()
             if (failure is CancellationException) throw failure

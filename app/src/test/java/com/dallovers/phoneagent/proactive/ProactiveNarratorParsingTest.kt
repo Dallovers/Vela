@@ -216,6 +216,26 @@ class ProactiveNarratorParsingTest {
     }
 
     @Test
+    fun chatPromptAsksToSummarizeMessagesInsteadOfListingThem() {
+        val base = now.toInstant().toEpochMilli()
+        val records = listOf(
+            record("微信", "贺曹平", "有没有什么论文去AI化的软件", base - 60_000L),
+            record("微信", "贺曹平", "一个动画表情", base - 30_000L),
+        )
+        val messages = ProactiveNarration.chatMessages(
+            history = emptyList(),
+            userMessage = "能看到他给我发啥消息了吗",
+            recentNotifications = records,
+            now = base,
+            zone = zone,
+        )
+        val system = messages.getJSONObject(0).getString("content")
+        assertTrue(system.contains("合并成一句自然总结"))
+        assertTrue(system.contains("不要逐条罗列"))
+        assertTrue(system.contains("请合并成一句总结"))
+    }
+
+    @Test
     fun narrationJsonShapeMatchesExpectations() {
         val messages = ProactiveNarration.summaryMessages(emptyList(), now.toInstant().toEpochMilli(), zone)
         val system = JSONObject(messages.getJSONObject(0).toString()).getString("content")
