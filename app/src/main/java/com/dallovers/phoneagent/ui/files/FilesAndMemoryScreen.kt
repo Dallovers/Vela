@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -33,11 +34,16 @@ import com.dallovers.phoneagent.AgentController
 import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.AgentState
 import com.dallovers.phoneagent.WorkspaceFilesPage
+import com.dallovers.phoneagent.autonomy.BackupResult
 import com.dallovers.phoneagent.autonomy.FeedbackKind
 import com.dallovers.phoneagent.autonomy.MemorySource
+import com.dallovers.phoneagent.autonomy.OwnerMemoryBackupCodec
 import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
+import com.dallovers.phoneagent.autonomy.SafetyDecisionTracker
+import com.dallovers.phoneagent.autonomy.SafetyHabitAdvisor
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryItem
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
+import java.io.File
 import com.dallovers.phoneagent.memory.ApprovalPolicyMode
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.ui.components.VelaCard
@@ -59,6 +65,8 @@ fun FilesAndMemoryScreen(
     onBackHandler: ((() -> Unit)?) -> Unit,
     onChooseWorkspace: () -> Unit,
     modifier: Modifier = Modifier,
+    safetyDecisionTracker: SafetyDecisionTracker? = null,
+    safetyHabitAdvisor: SafetyHabitAdvisor? = null,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
         Box(
@@ -90,6 +98,8 @@ fun FilesAndMemoryScreen(
                 memoryStore = memoryStore,
                 shortTermMemoryStore = shortTermMemoryStore,
                 feedbackTracker = feedbackTracker,
+                safetyDecisionTracker = safetyDecisionTracker,
+                safetyHabitAdvisor = safetyHabitAdvisor,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -101,13 +111,28 @@ private fun OwnerMemoryPanel(
     memoryStore: OwnerMemoryStore,
     shortTermMemoryStore: ShortTermMemoryStore,
     feedbackTracker: ProposalFeedbackTracker,
+    safetyDecisionTracker: SafetyDecisionTracker?,
+    safetyHabitAdvisor: SafetyHabitAdvisor?,
     modifier: Modifier = Modifier,
 ) {
     val profile by memoryStore.profile.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
+    val context = LocalContext.current
+    val defaultTracker = remember(context) {
+        SafetyDecisionTracker(File(context.filesDir, "vela_safety_decisions.json"))
+    }
+    val defaultAdvisor = remember(context, safetyDecisionTracker) {
+        SafetyHabitAdvisor(
+            tracker = safetyDecisionTracker ?: defaultTracker,
+            storageFile = File(context.filesDir, "vela_safety_habits.json"),
+        )
+    }
+    val advisor = safetyHabitAdvisor ?: defaultAdvisor
+
     var memoryTick by remember { mutableIntStateOf(0) }
     val shortTermItems = remember(memoryTick) { shortTermMemoryStore.all() }
     val noiseInsights = remember(memoryTick) { feedbackTracker.detectNoiseInsights() }
+    val habitSuggestions = remember(memoryTick, profile) { advisor.suggestions(profile) }
 
     var editingProfile by remember { mutableStateOf(false) }
     var editingCourses by remember { mutableStateOf(false) }
@@ -117,6 +142,10 @@ private fun OwnerMemoryPanel(
     var promotingShortTerm by remember { mutableStateOf<Pair<ShortTermMemoryItem, String>?>(null) }
     var confirmClearShortTerm by remember { mutableStateOf(false) }
     var confirmRestoreSources by remember { mutableStateOf(false) }
+    var showExportBackup by remember { mutableStateOf(false) }
+    var showImportBackup by remember { mutableStateOf(false) }
+    var importDraft by remember { mutableStateOf("") }
+    var importError by remember { mutableStateOf("") }
 
     fun saveCourses(courses: List<String>) {
         memoryStore.updateBasicProfile(
@@ -162,7 +191,7 @@ private fun OwnerMemoryPanel(
                             color = Color.White,
                         )
                         Text(
-                            text = "本地加密存储，仅保存在本机",
+                            text = "已记 ${profile.courses.size} 门课 · ${profile.habitRules.size} 条习惯 · ${shortTermItems.size} 条近况 · 仅存本机",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White.copy(alpha = 0.72f),
                         )
@@ -420,6 +449,39 @@ private fun OwnerMemoryPanel(
                 )
             }
 
+            // Adaptive safety suggestions: hidden completely when there is nothing to ask.
+            if (habitSuggestions.isNotEmpty()) {
+                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
+                habitSuggestions.forEach { suggestion ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = suggestion.reason,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textPrimary,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                onClick = {
+                                    advisor.apply(suggestion, memoryStore)
+                                    memoryTick++
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text(suggestion.actionLabel) }
+                            TextButton(
+                                onClick = {
+                                    advisor.dismiss(suggestion)
+                                    memoryTick++
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text("暂不") }
+                        }
+                    }
+                }
+            }
+
             // Approval mode sleek selector tiles
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ApprovalPolicyMode.entries.forEach { mode ->
@@ -567,6 +629,25 @@ private fun OwnerMemoryPanel(
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 ) { Text("恢复全部静默来源", style = MaterialTheme.typography.labelMedium) }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    onClick = { showExportBackup = true },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) { Text("导出记忆备份", style = MaterialTheme.typography.labelMedium) }
+                TextButton(
+                    onClick = {
+                        importDraft = ""
+                        importError = ""
+                        showImportBackup = true
+                    },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) { Text("从备份恢复", style = MaterialTheme.typography.labelMedium) }
             }
         }
 
@@ -822,6 +903,82 @@ private fun OwnerMemoryPanel(
                 }) { Text("恢复") }
             },
             dismissButton = { TextButton(onClick = { confirmRestoreSources = false }) { Text("取消") } },
+        )
+    }
+
+    if (showExportBackup) {
+        val backupText = remember(profile, shortTermItems) {
+            OwnerMemoryBackupCodec.export(profile, shortTermItems)
+        }
+        AlertDialog(
+            onDismissRequest = { showExportBackup = false },
+            title = { Text("导出记忆备份（复制 JSON）") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "复制下面这段保存好，只含课程、习惯、安全边界和有效近况，不含聊天原文。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                    OutlinedTextField(
+                        value = backupText,
+                        onValueChange = {},
+                        readOnly = true,
+                        minLines = 5,
+                        maxLines = 8,
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showExportBackup = false }) { Text("完成") } },
+            dismissButton = { TextButton(onClick = { showExportBackup = false }) { Text("关闭") } },
+        )
+    }
+
+    if (showImportBackup) {
+        AlertDialog(
+            onDismissRequest = { showImportBackup = false },
+            title = { Text("从备份恢复（粘贴 JSON 导入）") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "恢复会替换本机现在的课程、习惯、安全边界和近期事项。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                    OutlinedTextField(
+                        value = importDraft,
+                        onValueChange = { importDraft = it },
+                        label = { Text("粘贴备份内容") },
+                        minLines = 4,
+                        maxLines = 8,
+                    )
+                    if (importError.isNotBlank()) {
+                        Text(
+                            text = importError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.danger,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        when (val result = OwnerMemoryBackupCodec.parse(importDraft)) {
+                            is BackupResult.Success -> {
+                                memoryStore.replaceFromBackup(result.payload.profile)
+                                shortTermMemoryStore.replaceAll(result.payload.shortTermMemories)
+                                memoryTick++
+                                importError = ""
+                                showImportBackup = false
+                            }
+                            is BackupResult.Invalid -> importError = result.reason
+                        }
+                    },
+                    enabled = importDraft.isNotBlank(),
+                ) { Text("恢复") }
+            },
+            dismissButton = { TextButton(onClick = { showImportBackup = false }) { Text("取消") } },
         )
     }
 }

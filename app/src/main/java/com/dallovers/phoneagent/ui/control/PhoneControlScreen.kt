@@ -46,6 +46,7 @@ import com.dallovers.phoneagent.ui.components.VelaBreathingDot
 import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaDualScreenIllustration
 import com.dallovers.phoneagent.ui.components.VelaPermissionRow
+import com.dallovers.phoneagent.ui.components.VelaQuickUnlockBlock
 import com.dallovers.phoneagent.ui.components.VelaSectionHeader
 import com.dallovers.phoneagent.ui.theme.VelaSpacing
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
@@ -289,6 +290,15 @@ fun PhoneControlScreen(
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                 ) { Text("刷新", style = MaterialTheme.typography.labelMedium) }
             }
+            // One-tap「默认权限」: unlock every gate in a guided pass (runtime dialogs, then the
+            // notification-listener / accessibility / files / battery pages one after another).
+            VelaQuickUnlockBlock(
+                onChanged = onRefreshEnvironment,
+                onEnableInAppNotifications = {
+                    controller.setNotificationsEnabled(true)
+                    notificationsOn = true
+                },
+            )
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
             VelaPermissionRow(
                 title = "无障碍操作服务",

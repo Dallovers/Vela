@@ -4,6 +4,7 @@ import android.app.Application
 import com.dallovers.phoneagent.autonomy.AmbientBriefingSynthesizer
 import com.dallovers.phoneagent.autonomy.AttachmentMatcher
 import com.dallovers.phoneagent.autonomy.CrossSourcePlanner
+import com.dallovers.phoneagent.autonomy.DailyOwnerDigestEngine
 import com.dallovers.phoneagent.autonomy.LlmMemoryLearner
 import com.dallovers.phoneagent.autonomy.LlmSignalInterpreter
 import com.dallovers.phoneagent.autonomy.MemoryPromptBridge
@@ -12,6 +13,7 @@ import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
 import com.dallovers.phoneagent.autonomy.ProposalPriority
 import com.dallovers.phoneagent.autonomy.QuietHours
 import com.dallovers.phoneagent.autonomy.RuntimeContext
+import com.dallovers.phoneagent.autonomy.SafetyDecisionTracker
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import com.dallovers.phoneagent.autonomy.SignalToProposalEngine
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
@@ -67,6 +69,10 @@ class AgentApplication : Application() {
         private set
     lateinit var crossSourcePlanner: CrossSourcePlanner
         private set
+    lateinit var dailyOwnerDigestEngine: DailyOwnerDigestEngine
+        private set
+    lateinit var safetyDecisionTracker: SafetyDecisionTracker
+        private set
     lateinit var feedbackTracker: ProposalFeedbackTracker
         private set
 
@@ -85,6 +91,8 @@ class AgentApplication : Application() {
         llmMemoryLearner = LlmMemoryLearner(client = llmClient)
         passiveMemoryObserver = PassiveMemoryObserver()
         crossSourcePlanner = CrossSourcePlanner(textClient = llmClient)
+        dailyOwnerDigestEngine = DailyOwnerDigestEngine(textClient = llmClient)
+        safetyDecisionTracker = SafetyDecisionTracker(File(filesDir, "vela_safety_decisions.json"))
         feedbackTracker = ProposalFeedbackTracker(storageFile = File(filesDir, "vela_feedback_tracker.json"))
 
         secondaryEngine = SecondaryDisplayEngine(this)
@@ -96,6 +104,7 @@ class AgentApplication : Application() {
             ownerMemoryStore = ownerMemoryStore,
             llmMemoryLearner = llmMemoryLearner,
             shortTermMemoryStore = shortTermMemoryStore,
+            safetyDecisionTracker = safetyDecisionTracker,
         )
         secondaryEngine.bindControllerHooks(
             onDisplayLost = { reason -> controller.interruptPhoneOperation(reason) },

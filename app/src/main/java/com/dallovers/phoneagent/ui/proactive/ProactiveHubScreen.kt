@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.res.painterResource
 import com.dallovers.phoneagent.R
@@ -68,6 +69,7 @@ import com.dallovers.phoneagent.proactive.*
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
 import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaPermissionRow
+import com.dallovers.phoneagent.ui.components.VelaQuickUnlockBlock
 import com.dallovers.phoneagent.ui.components.VelaStatusPill
 import com.dallovers.phoneagent.ui.theme.VelaSpacing
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
@@ -167,9 +169,13 @@ fun ProactiveHubScreen(
     var executionJob by remember { mutableStateOf<Job?>(null) }
     var executionStopping by remember { mutableStateOf(false) }
     var guideDismissed by rememberSaveable { mutableStateOf(false) }
-    var agendaExpanded by rememberSaveable { mutableStateOf(true) }
+    var agendaExpanded by rememberSaveable { mutableStateOf(false) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
     var initialScrollDone by remember { mutableStateOf(false) }
+    /** Bumped whenever the owner sends something: the stream must always follow their own turn. */
+    var followTick by remember { mutableIntStateOf(0) }
+    /** Key of the last streamed row, so a progress card turning into a reply still counts as news. */
+    var lastTailKey by remember { mutableStateOf("") }
     var lastScrollRows by remember { mutableIntStateOf(0) }
     var lastCategory by remember { mutableStateOf(ProactiveCategory.ALL) }
 
@@ -386,6 +392,7 @@ fun ProactiveHubScreen(
                 executionStopping = false
                 executionTitle = cleanGoal.take(48)
                 executionSteps = emptyList()
+                followTick++
                 executionJob = scope.launch {
                     var thrown: Throwable? = null
                     val outcome: ProactivePhoneOutcome? = try {
@@ -469,6 +476,7 @@ fun ProactiveHubScreen(
             replying = true
             streamingText = ""
             replySteps = emptyList()
+            followTick++
             val turn = ++replyTurn
             val delegate = chatDelegate
             replyJob = scope.launch {
@@ -531,6 +539,7 @@ fun ProactiveHubScreen(
             store.appendChatMessage(ProactiveChatMessage(role = "user", text = clean))
             draft = ""
             focus.clearFocus()
+            followTick++
             when {
                 // Explicit「操作手机」mode: whatever the owner types is handed straight to the
                 // phone agent (secondary display preferred) — no intent guessing, no missed triggers.
@@ -605,7 +614,8 @@ fun ProactiveHubScreen(
     // top edge of the newest row, so a bubble taller than the viewport still shows its tail.
     // Afterwards only auto-follow when the owner is already near the newest row, so scrolling
     // up through history is never yanked away by a new message or tool progress update.
-    LaunchedEffect(totalRows, focusProposalId, activeCategory) {
+    val tailKey = streamItems.lastOrNull()?.key ?: ""
+    LaunchedEffect(totalRows, tailKey, focusProposalId, activeCategory) {
         if (totalRows <= 0) return@LaunchedEffect
         if (focusProposalId != null) return@LaunchedEffect
         val categoryChanged = activeCategory != lastCategory
@@ -619,12 +629,28 @@ fun ProactiveHubScreen(
                 }
                 initialScrollDone = true
                 lastScrollRows = totalRows
+                lastTailKey = tailKey
             }
-            totalRows != lastScrollRows -> {
+            totalRows != lastScrollRows || tailKey != lastTailKey -> {
                 lastScrollRows = totalRows
+                lastTailKey = tailKey
+                // A progress/typing card swapped for the final reply keeps the row count but
+                // changes the tail key; following it when near the bottom keeps the tail in view.
                 if (nearBottom) runCatching { listState.animateToStreamEnd() }
             }
         }
+    }
+    // The owner's own turn always lands at the end, even when several rows (user bubble,
+    // progress card / reply card) appear at once and the list was pinned right at the bottom.
+    LaunchedEffect(followTick) {
+        if (followTick == 0) return@LaunchedEffect
+        if (focusProposalId != null) return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        runCatching { listState.jumpToStreamEnd() }
+        initialScrollDone = true
+        lastScrollRows = listState.layoutInfo.totalItemsCount
+        lastTailKey = streamItems.lastOrNull()?.key ?: ""
     }
     // Tapped system notification: jump to the matching bubble (switching tab when it is
     // hidden in 已归档 / another category) and highlight it briefly.
@@ -663,6 +689,7 @@ fun ProactiveHubScreen(
         initialScrollDone = true
         lastScrollRows = totalRows
         lastCategory = activeCategory
+        lastTailKey = streamItems.lastOrNull()?.key ?: ""
         runCatching { listState.animateScrollToItem(index) }
         onFocusConsumed()
     }
@@ -671,23 +698,6 @@ fun ProactiveHubScreen(
         delay(2800L)
         if (highlightedMessageId == id) highlightedMessageId = null
     }
-    // Bubbles the owner is actually looking at count as read after a short dwell, so the
-    // unread badges really go away without having to reply or dismiss every reminder.
-    val visibleUnreadIds by remember(streamItems) {
-        derivedStateOf {
-            listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
-                (streamItems.getOrNull(info.index) as? ProactiveStreamItem.Bubble)
-                    ?.message
-                    ?.takeIf { it.role == "assistant" && !it.read && it.proposalId.isNotBlank() }
-                    ?.id
-            }
-        }
-    }
-    LaunchedEffect(visibleUnreadIds, activeCategory, showSearch) {
-        if (visibleUnreadIds.isEmpty() || showSearch) return@LaunchedEffect
-        delay(900L)
-        store.markMessagesRead(visibleUnreadIds)
-    }
     // 「↑ N 条未读」：oldest still-pending unread reminder in the current category. It is only
     // surfaced while that first unread sits above the viewport (e.g. the list opened at the
     // bottom), and disappears as soon as the bubble scrolls into view or everything is read.
@@ -695,6 +705,26 @@ fun ProactiveHubScreen(
         ProactiveStream.unreadMessages(snapshot.chatMessages, snapshot.proposals, activeCategory, quietHours)
             .map { it.id }
             .toSet()
+    }
+    // Reaching the top of the unread block reads the whole tab's unread set in one shot, so the
+    // badges drop straight to zero instead of ticking down bubble by bubble while scrolling up.
+    // While pinned at the bottom only the bubbles actually on screen count (a fresh arrival).
+    val readBatchIds by remember(streamItems, unreadIds) {
+        derivedStateOf {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            ProactiveStream.unreadReadBatch(
+                streamItems = streamItems,
+                unreadIds = unreadIds,
+                firstVisibleIndex = visible.firstOrNull()?.index ?: 0,
+                lastVisibleIndex = visible.lastOrNull()?.index ?: -1,
+                nearBottom = nearBottom,
+            )
+        }
+    }
+    LaunchedEffect(readBatchIds, activeCategory, showSearch) {
+        if (readBatchIds.isEmpty() || showSearch) return@LaunchedEffect
+        delay(900L)
+        store.markMessagesRead(readBatchIds)
     }
     val unreadAnchor by remember(streamItems, unreadIds, searchHit) {
         derivedStateOf {
@@ -743,6 +773,28 @@ fun ProactiveHubScreen(
                 onClick = { showRules = true },
             )
             Spacer(Modifier.weight(1f))
+            val unreadTotal = unread[ProactiveCategory.ALL] ?: 0
+            if (unreadTotal > 0) {
+                Surface(
+                    onClick = { store.markAllRead() },
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.outlineSubtle),
+                    modifier = Modifier.semantics {
+                        contentDescription = "全部标为已读（$unreadTotal 条未读）"
+                    },
+                ) {
+                    Text(
+                        text = "全已读",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
+                }
+            }
             HeaderGlyphButton(
                 glyph = "search",
                 description = if (showSearch) "关闭搜索" else "搜索主动消息和通知历史",
@@ -760,57 +812,28 @@ fun ProactiveHubScreen(
             )
         }
 
-        // Row 2 = Single-row solid category pills + fixed compact「全部已读」at the right edge
+        // Row 2 = Full-width single-row solid category pills (never clips "日程")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = VelaSpacing.lg, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ProactiveCategory.tabs.forEach { tab ->
-                    CategoryPill(
-                        label = tab.label,
-                        selected = tab == activeCategory,
-                        badge = unread[tab] ?: 0,
-                        onClick = {
-                            selectedCategoryWire = tab.wireName
-                            if (showSearch) {
-                                showSearch = false
-                                searchQuery = ""
-                            }
-                        },
-                    )
-                }
-            }
-            val unreadTotal = unread[ProactiveCategory.ALL] ?: 0
-            if (unreadTotal > 0) {
-                Surface(
-                    onClick = { store.markAllRead() },
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.mintContainer,
-                    border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.45f)),
-                    modifier = Modifier.semantics {
-                        contentDescription = "全部标为已读（$unreadTotal 条未读）"
+            ProactiveCategory.tabs.forEach { tab ->
+                CategoryPill(
+                    label = tab.label,
+                    selected = tab == activeCategory,
+                    badge = unread[tab] ?: 0,
+                    onClick = {
+                        selectedCategoryWire = tab.wireName
+                        if (showSearch) {
+                            showSearch = false
+                            searchQuery = ""
+                        }
                     },
-                ) {
-                    Text(
-                        text = "全部已读",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onMintContainer,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
+                )
             }
         }
 
@@ -1437,7 +1460,7 @@ private fun CategoryPill(label: String, selected: Boolean, badge: Int, onClick: 
     }
 }
 
-/** Pinned「今日要事」bar: today/tomorrow deadlines with tick-off + one-tap calendar write. */
+/** Compact「今日要事」bar: collapsed to a slim 1-line strip by default so chat stays spacious. */
 @Composable
 private fun TodayAgendaCard(
     items: List<AgendaItem>,
@@ -1449,62 +1472,75 @@ private fun TodayAgendaCard(
 ) {
     val colors = VelaThemeTokens.colors
     val pendingCount = items.count { !it.done }
-    val shown = if (expanded) items.take(3) else items.take(1)
-    val remaining = items.size - shown.size
+    val shown = if (expanded) items.take(3) else emptyList()
+    val remaining = if (expanded) (items.size - shown.size).coerceAtLeast(0) else 0
+    val firstPending = items.firstOrNull { !it.done } ?: items.firstOrNull()
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = colors.surfaceCard,
-        border = BorderStroke(1.dp, colors.outlineSubtle),
+        border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
+        shadowElevation = if (colors.isDark) 0.dp else 1.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = VelaSpacing.lg, vertical = 3.dp),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = if (expanded) 10.dp else 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (pendingCount > 0) colors.warning else colors.mintPulse),
+                )
                 Text(
                     text = "今日要事",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = if (pendingCount > 0) "$pendingCount 件待办" else "都完成了",
+                    text = when {
+                        expanded -> if (pendingCount > 0) "$pendingCount 件待办" else "全部完成"
+                        firstPending != null && pendingCount > 0 ->
+                            "$pendingCount 件 · ${firstPending.deadlineLabel} ${firstPending.title}"
+                        else -> "今日待办已全部完成"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.weight(1f))
-                if (pendingCount > 0) {
+                if (expanded && pendingCount > 0) {
                     Surface(
                         onClick = onWriteAll,
                         shape = RoundedCornerShape(999.dp),
                         color = colors.mintPulse,
                     ) {
                         Text(
-                            text = "全部写进日历",
+                            text = "写进日历",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.onMintPulse,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
                 }
-                TextButton(
-                    onClick = onToggleExpanded,
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                ) {
-                    Text(
-                        text = if (expanded) "收起" else "展开",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary,
-                    )
-                }
+                Text(
+                    text = if (expanded) "收起 ⌃" else "展开 ⌄",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.mintPulse,
+                )
             }
             shown.forEach { item ->
                 val urgent = !item.done && item.deadlineAt - now in 0..12L * 60L * 60L * 1000L
@@ -2990,7 +3026,7 @@ private fun PermissionGuideCard(
                     )
                 }
                 TextButton(onClick = onOpenRules, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text("全部权限", style = MaterialTheme.typography.labelMedium, color = colors.onMintContainer)
+                    Text("一键全部解锁", style = MaterialTheme.typography.labelMedium, color = colors.onMintContainer)
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
@@ -3059,6 +3095,8 @@ private fun ProactiveRulesSheet(
                     color = colors.textSecondary,
                 )
             }
+            // One-tap「默认权限」: unlock everything Vela needs without walking each row by hand.
+            VelaQuickUnlockBlock()
             VelaCard(containerColor = colors.bgCanvas) {
                 Text(
                     text = "监听与授权状态",

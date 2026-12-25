@@ -114,6 +114,41 @@ object ProactiveStream {
         )
     }
 
+    /**
+     * Which unread ids become read for the current viewport:
+     *  - as soon as the oldest unread bubble is on screen (the owner scrolled up to the top of the
+     *    unread block), every unread id is cleared in one batch so the badge jumps straight to
+     *    zero instead of ticking down bubble by bubble on the way up;
+     *  - while pinned [nearBottom], only unread bubbles actually on screen are cleared (a reminder
+     *    that just arrived while the owner was reading the newest turn);
+     *  - otherwise (browsing history with the oldest unread still above the viewport) nothing is
+     *    cleared.
+     */
+    fun unreadReadBatch(
+        streamItems: List<ProactiveStreamItem>,
+        unreadIds: Set<String>,
+        firstVisibleIndex: Int,
+        lastVisibleIndex: Int,
+        nearBottom: Boolean,
+    ): Set<String> {
+        if (unreadIds.isEmpty() || firstVisibleIndex > lastVisibleIndex) return emptySet()
+        val oldestUnreadIndex = streamItems.indexOfFirst { item ->
+            item is ProactiveStreamItem.Bubble && item.message.id in unreadIds
+        }
+        if (oldestUnreadIndex < 0) return emptySet()
+        if (oldestUnreadIndex in firstVisibleIndex..lastVisibleIndex) return unreadIds
+        if (!nearBottom) return emptySet()
+        val from = firstVisibleIndex.coerceAtLeast(0)
+        val to = (lastVisibleIndex + 1).coerceAtMost(streamItems.size)
+        if (from >= to) return emptySet()
+        return streamItems.subList(from, to).mapNotNull { item ->
+            val message = (item as? ProactiveStreamItem.Bubble)?.message ?: return@mapNotNull null
+            message.id.takeIf {
+                message.role == "assistant" && !message.read && message.proposalId.isNotBlank()
+            }
+        }.toSet()
+    }
+
     /** "今天" / "昨天" / "12月19日" / "2025年12月19日". */
     fun dayLabel(
         timestamp: Long,

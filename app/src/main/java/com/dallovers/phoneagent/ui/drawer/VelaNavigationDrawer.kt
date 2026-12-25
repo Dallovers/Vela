@@ -368,31 +368,37 @@ internal fun VelaNavigationDrawerSheet(
                 }
             }
 
-            // 4. Fixed 3-Key Bottom Dock (全部功能 / 外观主题 / 设置)
+            // 4. Fixed 3-Key Solid Utility Dock (快捷工具 / 外观主题 / 设置)
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.surfaceElevated,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                DrawerBottomAction(
-                    glyph = "grid",
-                    label = "全部功能",
-                    onClick = onOpenAllFeatures,
-                    modifier = Modifier.weight(1f),
-                )
-                DrawerBottomAction(
-                    glyph = if (isDarkTheme) "sun" else "moon",
-                    label = if (isDarkTheme) "浅色主题" else "深色主题",
-                    onClick = onToggleTheme,
-                    modifier = Modifier.weight(1f),
-                )
-                DrawerBottomAction(
-                    glyph = "settings",
-                    label = "设置",
-                    onClick = onOpenSettings,
-                    modifier = Modifier.weight(1f),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DrawerBottomAction(
+                        glyph = "grid",
+                        label = "快捷工具",
+                        onClick = onOpenAllFeatures,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DrawerBottomAction(
+                        glyph = if (isDarkTheme) "sun" else "moon",
+                        label = if (isDarkTheme) "浅色" else "深色",
+                        onClick = onToggleTheme,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DrawerBottomAction(
+                        glyph = "settings",
+                        label = "设置",
+                        onClick = onOpenSettings,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
@@ -454,16 +460,26 @@ private fun DrawerSessionRow(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = if (selected) colors.surfaceElevated else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, colors.outlineSubtle) else null,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = if (managing) onToggle else onOpen)
-                .padding(start = if (managing) 4.dp else 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                .padding(start = if (managing) 4.dp else 10.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (!managing && selected) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(16.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.mintPulse),
+                )
+            }
             if (managing) {
                 Checkbox(
                     checked = checked,
@@ -485,7 +501,7 @@ private fun DrawerSessionRow(
                 Text(
                     text = timeText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary.copy(alpha = 0.78f),
+                    color = colors.textSecondary,
                 )
                 if (session.status == SessionStatus.RUNNING || session.question != null) {
                     Box(
@@ -504,7 +520,7 @@ private fun DrawerSessionRow(
                             .semantics { contentDescription = "对话操作" },
                         contentAlignment = Alignment.Center,
                     ) {
-                        AgentGlyph("more", color = colors.textSecondary.copy(alpha = if (selected) 0.85f else 0.4f), modifier = Modifier.size(15.dp))
+                        AgentGlyph("more", color = if (selected) colors.textPrimary else colors.textSecondary, modifier = Modifier.size(15.dp))
                     }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text(if (session.pinned) "取消置顶" else "置顶") }, onClick = { menu = false; onPin() })

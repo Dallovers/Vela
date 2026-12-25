@@ -269,6 +269,44 @@ class ProactiveStreamTest {
     }
 
     @Test
+    fun unreadReadBatchClearsWholeTabOnceOldestUnreadReachesTheViewport() {
+        val proposals = listOf(
+            proposal("p1", ProactiveCategory.STUDY),
+            proposal("p2", ProactiveCategory.SOCIAL),
+        )
+        val messages = listOf(
+            message("m1", timestamp = at(2026, 12, 20, 9, 0), proposalId = "p1"),
+            message("m2", timestamp = at(2026, 12, 20, 18, 0), proposalId = "p2"),
+            message("m3", timestamp = at(2026, 12, 21, 9, 0), proposalId = "p1"),
+        )
+        // [date capsule, m1, m2, date capsule, m3] -> bubbles at indexes 1, 2, 4
+        val items = ProactiveStream.withDateCapsules(messages, now, zone)
+        val allUnread = setOf("m1", "m2", "m3")
+
+        // Pinned at the bottom, only m3 visible: just the bubble on screen is read (fresh
+        // arrival); the older ones stay unread so the badge does not vanish without scrolling.
+        assertEquals(
+            setOf("m3"),
+            ProactiveStream.unreadReadBatch(items, allUnread, 4, 4, nearBottom = true),
+        )
+
+        // Scrolling up through history: m2 is on screen but the oldest unread (m1) is still
+        // above, so nothing is cleared — no one-by-one countdown on the way up.
+        assertTrue(ProactiveStream.unreadReadBatch(items, allUnread, 2, 3, nearBottom = false).isEmpty())
+
+        // Reaching the top of the unread block (m1 on screen) clears every unread at once.
+        assertEquals(allUnread, ProactiveStream.unreadReadBatch(items, allUnread, 1, 3, nearBottom = false))
+        // Same when the jump-to-unread pill lands on the oldest unread at the top edge.
+        assertEquals(allUnread, ProactiveStream.unreadReadBatch(items, allUnread, 1, 1, nearBottom = false))
+        // Even if the newest unread is still below the fold, the whole tab goes to zero together.
+        assertEquals(allUnread, ProactiveStream.unreadReadBatch(items, allUnread, 1, 2, nearBottom = false))
+
+        // Nothing unread / empty layout -> nothing to clear.
+        assertTrue(ProactiveStream.unreadReadBatch(items, emptySet(), 1, 3, nearBottom = false).isEmpty())
+        assertTrue(ProactiveStream.unreadReadBatch(items, allUnread, 0, -1, nearBottom = true).isEmpty())
+    }
+
+    @Test
     fun unreadMessagesFollowCurrentCategoryAndSkipReadOrArchived() {
         val proposals = listOf(
             proposal("p1", ProactiveCategory.STUDY),
