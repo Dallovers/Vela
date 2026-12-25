@@ -110,7 +110,7 @@ fun VelaAllFeaturesScreen(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.textPrimary,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
@@ -267,14 +267,14 @@ private fun FeatureSection(title: String, tiles: List<FeatureTile>) {
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.textPrimary,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = tile.subtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
-                                maxLines = 2,
+                                maxLines = 3,
                                 minLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -318,14 +318,14 @@ private fun CompactFeatureRow(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

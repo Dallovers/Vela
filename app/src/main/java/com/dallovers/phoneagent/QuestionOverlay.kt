@@ -5,7 +5,6 @@ import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.KeyguardManager
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Typeface
@@ -31,6 +30,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.dallovers.phoneagent.ui.theme.overlayPalette
 
 /**
  * Pure formatting & layout decision helpers for [QuestionOverlay], kept free of Android types
@@ -139,16 +139,18 @@ internal class QuestionOverlay(
             else -> service.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         }
 
-        // Vela Design Tokens (Tactile Ceramic Light & Midnight Signal Dark)
-        val surfaceCard = if (dark) Color.rgb(18, 34, 51) else Color.rgb(255, 253, 249)
-        val surfaceElevated = if (dark) Color.rgb(26, 47, 68) else Color.rgb(239, 234, 224)
-        val outlineSubtle = if (dark) Color.rgb(38, 66, 94) else Color.rgb(226, 220, 208)
-        val textPrimary = if (dark) Color.rgb(238, 243, 248) else Color.rgb(22, 34, 46)
-        val textSecondary = if (dark) Color.rgb(148, 168, 188) else Color.rgb(86, 101, 115)
-        val mintPulse = if (dark) Color.rgb(46, 229, 165) else Color.rgb(14, 159, 114)
-        val onMintPulse = if (dark) Color.rgb(5, 41, 29) else Color.rgb(255, 255, 255)
-        val mintContainer = if (dark) Color.rgb(16, 58, 51) else Color.rgb(223, 246, 236)
-        val onMintContainer = if (dark) Color.rgb(139, 245, 204) else Color.rgb(9, 92, 66)
+        // Vela UI 2.0 tokens (极净瓷白 / 黑曜深墨) mirrored from VelaTheme.kt
+        val palette = overlayPalette(dark)
+        val surfaceCard = palette.surfaceCard
+        val surfaceElevated = palette.surfaceElevated
+        val outlineSubtle = palette.outlineSubtle
+        val textPrimary = palette.textPrimary
+        val textSecondary = palette.textSecondary
+        val mintPulse = palette.mintPulse
+        val onMintPulse = palette.onMintPulse
+        val mintContainer = palette.mintContainer
+        val onMintContainer = palette.onMintContainer
+        val brandPrimary = palette.brandPrimary
 
         fun roundedShape(fill: Int, radiusDp: Int, strokeColor: Int = 0, strokeWidthDp: Int = 0) =
             GradientDrawable().apply {
@@ -217,7 +219,7 @@ internal class QuestionOverlay(
             background = roundedShape(
                 fill = surfaceCard,
                 radiusDp = if (collapsed) 999 else 24,
-                strokeColor = if (dark) Color.argb(115, 46, 229, 165) else outlineSubtle,
+                strokeColor = palette.cardBorder,
                 strokeWidthDp = 1,
             )
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -345,7 +347,7 @@ internal class QuestionOverlay(
                 val reasonToggle = TextView(service).apply {
                     text = "查看询问原因 ▾"
                     textSize = 12.5f
-                    setTextColor(if (dark) mintPulse else Color.rgb(14, 74, 102))
+                    setTextColor(brandPrimary)
                     setPadding(dp(2), dp(2), dp(8), dp(8))
                     guardedClick(this) {
                         val opening = reasonView.visibility == View.GONE
@@ -448,7 +450,7 @@ internal class QuestionOverlay(
                 text = if (savedDraft.isBlank()) "键盘输入" else "继续编辑"
                 textSize = 12f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(if (dark) mintPulse else Color.rgb(14, 74, 102))
+                setTextColor(brandPrimary)
                 setPadding(dp(8), dp(4), dp(6), dp(4))
             }
             collapsedInputPrompt.addView(promptHint, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))

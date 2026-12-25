@@ -172,7 +172,7 @@ fun PhoneControlScreen(
                             containerColor = colors.mintPulse,
                             contentColor = colors.onMintPulse,
                         ),
-                        modifier = Modifier.weight(1f).height(44.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     ) {
                         Text(
                             text = if (secondaryStatus.available) "偷看副屏" else "连接副屏",
@@ -183,9 +183,12 @@ fun PhoneControlScreen(
                         onClick = { showChannelSettings = !showChannelSettings },
                         shape = RoundedCornerShape(12.dp),
                         color = Color.White.copy(alpha = 0.14f),
-                        modifier = Modifier.weight(1f).height(44.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Text(
                                 text = if (showChannelSettings) "收起通道设置" else "通道设置",
                                 style = MaterialTheme.typography.labelLarge,

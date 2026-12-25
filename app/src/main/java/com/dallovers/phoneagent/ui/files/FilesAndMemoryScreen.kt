@@ -23,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -279,7 +281,9 @@ private fun OwnerMemoryPanel(
                                     text = "×",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = Color.White.copy(alpha = 0.7f),
-                                    modifier = Modifier.clickable { saveCourses(profile.courses.filterNot { it == course }) },
+                                    modifier = Modifier
+                                        .clickable { saveCourses(profile.courses.filterNot { it == course }) }
+                                        .semantics { contentDescription = "移除课程 $course" },
                                 )
                             }
                         }
@@ -388,7 +392,8 @@ private fun OwnerMemoryPanel(
                                         .clickable {
                                             shortTermMemoryStore.remove(item.content)
                                             memoryTick++
-                                        },
+                                        }
+                                        .semantics { contentDescription = "删除近期事项" },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     AgentGlyph("close", color = colors.textSecondary, modifier = Modifier.size(14.dp))
@@ -443,7 +448,8 @@ private fun OwnerMemoryPanel(
                             modifier = Modifier
                                 .size(28.dp)
                                 .clip(CircleShape)
-                                .clickable { memoryStore.removeHabitRule(habit.id) },
+                                .clickable { memoryStore.removeHabitRule(habit.id) }
+                                .semantics { contentDescription = "删除习惯规则" },
                             contentAlignment = Alignment.Center,
                         ) {
                             AgentGlyph("close", color = colors.danger, modifier = Modifier.size(14.dp))
