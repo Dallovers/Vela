@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -29,6 +30,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -194,6 +199,11 @@ internal fun ExecutionTraceCard(
         ExecutionTraceSummary.headline(task, preferSecondary, secondaryActive)
     }
     val stepRows = remember(task.progress) { ExecutionTraceSummary.rows(task) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "traceChevron",
+    )
 
     val pulseAlpha = if (running) {
         val transition = rememberInfiniteTransition(label = "tracePulse")
@@ -231,7 +241,8 @@ internal fun ExecutionTraceCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded }
+                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -256,14 +267,14 @@ internal fun ExecutionTraceCard(
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Medium,
                     color = if (running) colors.onMintContainer else colors.textPrimary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 AgentGlyph(
-                    name = if (expanded) "chevron_up" else "chevron_down",
+                    name = "chevron_down",
                     color = colors.textSecondary,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(15.dp).graphicsLayer { rotationZ = chevronRotation },
                 )
             }
 
@@ -303,6 +314,8 @@ internal fun ExecutionTraceCard(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.textPrimary,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 220.dp),
                                         )
                                     }
                                 }

@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dallovers.phoneagent.ui.chat.InlineMarkdownToken
@@ -40,6 +42,7 @@ import com.dallovers.phoneagent.ui.chat.MarkdownAlertKind
 import com.dallovers.phoneagent.ui.chat.MarkdownBlock
 import com.dallovers.phoneagent.ui.chat.MarkdownListItem
 import com.dallovers.phoneagent.ui.chat.MarkdownTableAlign
+import com.dallovers.phoneagent.ui.chat.MarkdownTableLayout
 import com.dallovers.phoneagent.ui.chat.VelaMarkdownParser
 import com.dallovers.phoneagent.ui.theme.VelaExtendedColors
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
@@ -56,7 +59,7 @@ internal fun narrativeText(text: String): String =
 @Composable
 internal fun MessageBody(text: String, modifier: Modifier = Modifier) {
     val colors = VelaThemeTokens.colors
-    val bodyColor = if (colors.isDark) Color(0xFFC2CDD9) else Color(0xFF334155)
+    val bodyColor = colors.textPrimary
     val blocks = remember(text) { VelaMarkdownParser.parseBlocks(text) }
 
     SelectionContainer {
@@ -95,7 +98,10 @@ private fun MarkdownHeadingView(heading: MarkdownBlock.Heading, colors: VelaExte
         else -> MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
     }
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = if (heading.level <= 2) 4.dp else 2.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .padding(top = if (heading.level <= 2) 4.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -103,7 +109,7 @@ private fun MarkdownHeadingView(heading: MarkdownBlock.Heading, colors: VelaExte
             Box(
                 Modifier
                     .width(3.5.dp)
-                    .height(16.dp)
+                    .fillMaxHeight()
                     .clip(RoundedCornerShape(999.dp))
                     .background(colors.mintPulse)
             )
@@ -118,7 +124,7 @@ private fun MarkdownHeadingView(heading: MarkdownBlock.Heading, colors: VelaExte
 
 @Composable
 private fun MarkdownListGroupView(items: List<MarkdownListItem>, colors: VelaExtendedColors) {
-    val bodyColor = if (colors.isDark) Color(0xFFC2CDD9) else Color(0xFF334155)
+    val bodyColor = colors.textPrimary
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         items.forEach { item ->
             Row(
@@ -244,14 +250,21 @@ private fun MarkdownCodeCard(block: MarkdownBlock.CodeBlock, colors: VelaExtende
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     AgentGlyph("code", color = colors.textSecondary, modifier = Modifier.size(14.dp))
                     Text(
                         text = block.language.ifBlank { "代码" },
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                         color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = if (copied) colors.mintContainer else Color.Transparent,
@@ -303,18 +316,14 @@ private fun MarkdownCodeCard(block: MarkdownBlock.CodeBlock, colors: VelaExtende
 @Composable
 private fun MarkdownTableCard(table: MarkdownBlock.Table, colors: VelaExtendedColors) {
     val colCount = table.headers.size
-    val columnWidths = remember(table) {
+    val fontScale = LocalDensity.current.fontScale
+    val columnWidths = remember(table, fontScale) {
         (0 until colCount).map { col ->
             val maxChars = maxOf(
                 table.headers.getOrElse(col) { "" }.length,
                 table.rows.maxOfOrNull { it.getOrElse(col) { "" }.length } ?: 0,
             )
-            when {
-                maxChars <= 6 -> 84.dp
-                maxChars <= 14 -> 132.dp
-                maxChars <= 26 -> 188.dp
-                else -> 240.dp
-            }
+            MarkdownTableLayout.columnWidthDp(maxChars, fontScale).dp
         }
     }
 
@@ -399,8 +408,8 @@ private fun rememberInlineAnnotated(text: String, colors: VelaExtendedColors): A
                         pushStyle(
                             SpanStyle(
                                 fontWeight = FontWeight.Bold,
-                                color = if (colors.isDark) Color(0xFFFFFFFF) else Color(0xFF0F172A),
-                                background = if (colors.isDark) Color(0xFF1A302B) else Color(0xFFE7F5EF),
+                                color = colors.textPrimary,
+                                background = colors.mintContainer,
                             )
                         )
                         append(token.text)

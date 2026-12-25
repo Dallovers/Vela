@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -30,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -122,7 +124,7 @@ fun VelaBrandMark(
     size: Dp = 28.dp,
 ) {
     val colors = VelaThemeTokens.colors
-    val leftWing = if (colors.isDark) Color(0xFF34D399) else Color(0xFF0F3D4C)
+    val leftWing = colors.brandPrimary
     val rightWing = colors.mintPulse
     Canvas(modifier.size(size)) {
         val w = this.size.width
@@ -339,8 +341,14 @@ fun VelaSegmentedControl(
             options.forEachIndexed { index, label ->
                 val selected = index == selectedIndex
                 Surface(
-                    onClick = { onSelect(index) },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .selectable(
+                            selected = selected,
+                            onClick = { onSelect(index) },
+                            role = Role.Tab,
+                        ),
                     shape = RoundedCornerShape(999.dp),
                     color = if (selected) colors.surfaceCard else Color.Transparent,
                     shadowElevation = if (selected && !colors.isDark) 2.dp else 0.dp,
@@ -378,7 +386,7 @@ fun VelaPermissionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -465,7 +473,7 @@ fun VelaSecondaryBanner(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Medium,
                 color = colors.onMintContainer,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
@@ -514,9 +522,12 @@ fun VelaBottomNavBar(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable { onSelect(dest.id) }
-                        .padding(vertical = 6.dp)
-                        .semantics { contentDescription = dest.label },
+                        .selectable(
+                            selected = selected,
+                            onClick = { onSelect(dest.id) },
+                            role = Role.Tab,
+                        )
+                        .padding(vertical = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -529,6 +540,7 @@ fun VelaBottomNavBar(
                                     .size(8.dp)
                                     .clip(CircleShape)
                                     .background(colors.mintPulse)
+                                    .semantics { contentDescription = "${dest.label}有 ${dest.badgeCount} 项待处理" }
                             )
                         }
                     }

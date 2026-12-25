@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -126,7 +127,7 @@ internal fun VelaNavigationDrawerSheet(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             showSearchBar = !showSearchBar
                             if (!showSearchBar) onSearchChange("")
                         }
@@ -140,7 +141,7 @@ internal fun VelaNavigationDrawerSheet(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(CircleShape)
-                            .clickable { filterMenu = true }
+                            .clickable(role = Role.Button) { filterMenu = true }
                             .semantics { contentDescription = "筛选与管理" },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -170,16 +171,16 @@ internal fun VelaNavigationDrawerSheet(
             }
 
             // 2. Prominent Full-Width "+ 开启新对话" Button (matches flagship reference)
-            val newChatBg = if (colors.isDark) Color(0xFF164354) else colors.brandPrimary
-            val newChatFg = Color.White
+            val newChatBg = colors.userBubble
+            val newChatFg = colors.onUserBubble
             Surface(
                 onClick = onNewChat,
                 shape = RoundedCornerShape(14.dp),
                 color = newChatBg,
-                modifier = Modifier.fillMaxWidth().height(46.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
@@ -200,10 +201,10 @@ internal fun VelaNavigationDrawerSheet(
                     shape = RoundedCornerShape(12.dp),
                     color = colors.surfaceElevated,
                     border = if (colors.isDark) BorderStroke(1.dp, colors.outlineSubtle) else null,
-                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -224,7 +225,11 @@ internal fun VelaNavigationDrawerSheet(
                         )
                         if (search.isNotEmpty()) {
                             Box(
-                                modifier = Modifier.size(22.dp).clip(CircleShape).clickable { onSearchChange("") },
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) { onSearchChange("") }
+                                    .semantics { contentDescription = "清空搜索" },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 AgentGlyph("close", color = colors.textSecondary, modifier = Modifier.size(13.dp))
@@ -495,7 +500,7 @@ private fun DrawerSessionRow(
                         modifier = Modifier
                             .size(26.dp)
                             .clip(CircleShape)
-                            .clickable { menu = true }
+                            .clickable(role = Role.Button) { menu = true }
                             .semantics { contentDescription = "对话操作" },
                         contentAlignment = Alignment.Center,
                     ) {
