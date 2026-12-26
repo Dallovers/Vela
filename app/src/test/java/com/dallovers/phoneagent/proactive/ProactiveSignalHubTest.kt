@@ -81,18 +81,27 @@ class ProactiveSignalHubTest {
     }
 
     @Test
-    fun nonWhitelistedAppAndSelfNotificationsAreRejected() {
+    fun anyAppIsAcceptedByDefaultAndOnlySelfOrMutedAppsAreRejected() {
         val store = enabledNotificationStore()
         val hub = ProactiveSignalHub(store, SignalDedupLedger(null))
         val foreign = hub.submit(
-            SignalSource.NOTIFICATION, "com.example.chat", "作业", "今晚截止", now = t0,
-        )
-        assertEquals(SignalOutcome.Suppressed(SuppressionReason.NOT_WHITELISTED), foreign)
+            SignalSource.NOTIFICATION, "com.example.chat", "作业", "今晚截止", now = t0, appLabel = "同学",
+        ) as SignalOutcome.Accepted
+        assertEquals("同学", foreign.proposal!!.sourceLabel)
         val self = hub.submit(
             SignalSource.NOTIFICATION, ProactiveSignalPolicy.SELF_PACKAGE, "作业", "今晚截止", now = t0,
         )
         assertEquals(SignalOutcome.Suppressed(SuppressionReason.SELF_NOTIFICATION), self)
-        assertTrue(store.state.value.proposals.isEmpty())
+
+        val mutedHub = ProactiveSignalHub(
+            store,
+            SignalDedupLedger(null),
+            mutedApps = { setOf("com.example.chat") },
+        )
+        val muted = mutedHub.submit(
+            SignalSource.NOTIFICATION, "com.example.chat", "作业", "明晚截止", now = t0 + 300_000L,
+        )
+        assertEquals(SignalOutcome.Suppressed(SuppressionReason.MUTED_APP), muted)
     }
 
     @Test
@@ -235,47 +244,48 @@ class ProactiveSignalHubTest {
     }
 
     @Test
-    fun customWhitelistAppIsAcceptedWithItsLabelAndRemovalStopsCapture() {
+    fun customAppUsesRealLabelAndMutingStopsCaptureImmediately() {
         val store = enabledNotificationStore()
-        store.addWhitelistApp("com.example.campus", "校园助手")
         val hub = ProactiveSignalHub(store, SignalDedupLedger(null))
         val accepted = hub.submit(
             SignalSource.NOTIFICATION, "com.example.campus", "作业提醒", "第三章作业 12月25日 截止", now = t0,
+            appLabel = "校园助手",
         ) as SignalOutcome.Accepted
         assertEquals("校园助手", accepted.signal.sourceLabel)
         assertEquals("校园助手", accepted.proposal!!.sourceLabel)
         assertTrue(accepted.proposal!!.recommendedPrompt.contains("校园助手"))
 
-        store.removeWhitelistApp("com.example.campus")
-        val blocked = hub.submit(
-            SignalSource.NOTIFICATION, "com.example.campus", "作业提醒", "第四章作业 12月28日 截止", now = t0 + 300_000L,
-        )
-        assertEquals(SignalOutcome.Suppressed(SuppressionReason.NOT_WHITELISTED), blocked)
+        // Unknown app without a resolved label never falls back to the raw package name.
+        val unnamed = hub.submit(
+            SignalSource.NOTIFICATION, "com.example.lab", "作业提醒", "第四章作业 12月28日 截止", now = t0 + 300_000L,
+        ) as SignalOutcome.Accepted
+        assertEquals("其他应用", unnamed.signal.sourceLabel)
+        assertTrue(unnamed.proposal!!.recommendedPrompt.contains("其他应用"))
 
-        // Removing a built-in app from the store whitelist also stops it immediately.
-        store.removeWhitelistApp("com.chaoxing.mobile")
-        val blockedBuiltIn = hub.submit(
+        // Muting an app (owner-editable muted list) stops capture immediately, built-ins included.
+        var muted = setOf("com.example.campus", "com.chaoxing.mobile")
+        val mutedHub = ProactiveSignalHub(store, SignalDedupLedger(null), mutedApps = { muted })
+        val stopped = mutedHub.submit(
             SignalSource.NOTIFICATION, "com.chaoxing.mobile", "作业提醒", "第五章作业 12月29日 截止", now = t0 + 600_000L,
         )
-        assertEquals(SignalOutcome.Suppressed(SuppressionReason.NOT_WHITELISTED), blockedBuiltIn)
+        assertEquals(SignalOutcome.Suppressed(SuppressionReason.MUTED_APP), stopped)
+        muted = emptySet()
+        val resumed = mutedHub.submit(
+            SignalSource.NOTIFICATION, "com.chaoxing.mobile", "作业提醒", "第六章作业 12月30日 截止", now = t0 + 900_000L,
+        )
+        assertTrue(resumed is SignalOutcome.Accepted)
     }
 
     @Test
-    fun explicitWhitelistParameterStillOverridesTheStore() {
+    fun explicitAppLabelOverridesTheKnownLabelMap() {
         val store = enabledNotificationStore()
-        val hub = ProactiveSignalHub(
-            store,
-            SignalDedupLedger(null),
-            whitelist = mapOf("com.example.custom" to "自定义应用"),
-        )
-        val blocked = hub.submit(
-            SignalSource.NOTIFICATION, "com.chaoxing.mobile", "作业提醒", "第三章作业 12月25日 截止", now = t0,
-        )
-        assertEquals(SignalOutcome.Suppressed(SuppressionReason.NOT_WHITELISTED), blocked)
+        val hub = ProactiveSignalHub(store, SignalDedupLedger(null))
         val accepted = hub.submit(
-            SignalSource.NOTIFICATION, "com.example.custom", "作业提醒", "第三章作业 12月25日 截止", now = t0,
+            SignalSource.NOTIFICATION, "com.chaoxing.mobile", "作业提醒", "第三章作业 12月25日 截止", now = t0,
+            appLabel = "学习通极速版",
         ) as SignalOutcome.Accepted
-        assertEquals("自定义应用", accepted.proposal!!.sourceLabel)
+        assertEquals("学习通极速版", accepted.signal.sourceLabel)
+        assertEquals("学习通极速版", accepted.proposal!!.sourceLabel)
     }
 
     @Test

@@ -7,6 +7,7 @@ import android.os.Parcelable
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.dallovers.phoneagent.AgentApplication
+import com.dallovers.phoneagent.overlay.VelaMascotOverlay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -15,17 +16,18 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
 /**
- * Whitelisted notification listener (Member B trigger #1, phase 2).
+ * App-wide notification listener (Member B trigger #1, v0.5).
  *
- * Two responsibilities, both on a single background thread:
- * 1. Silently record every whitelisted notification into [NotificationHistoryStore]
- *    (no keyword required; sensitive ones are filtered before storage). On connect it
- *    also pulls [activeNotifications] so unread items that arrived while the process was
- *    dead are backfilled.
- * 2. Forward the same raw fields to [ProactiveSignalHub] so keyword hits still produce a
- *    real-time focus card (rule / dedup / cooldown live in the hub).
- *
- * [ProactiveSignal.content] keeps the full body — nothing is truncated before the hub.
+ * v0.5 changes:
+ * - Every app is listened to by default; only the owner's muted list (AdBlockShieldStore) is skipped.
+ * - Real app names are resolved with PackageManager.getApplicationLabel (cached via [AppLabels]).
+ * - Notifications classified as marketing ads by the pluggable [AdShieldDecider]
+ *   ([ConservativeAdRules] by default) are silently cleared with cancelNotification(key)
+ *   when "自动清理广告通知" is on; cleared ads go to [AdBlockShieldStore]'s 24h inbox.
+ *   Verification codes, banking/payment, parcels, calendars and all chat apps are never
+ *   cleared (safety floor in [ConservativeAdRules.isProtected]).
+ * - Everything else is recorded in [NotificationHistoryStore] and forwarded to
+ *   [ProactiveSignalHub] (keyword hits produce proposals; rules/dedup/cooldown live in the hub).
  */
 class VelaNotificationListenerService : NotificationListenerService() {
     private val executor = Executors.newSingleThreadExecutor()
@@ -43,41 +45,63 @@ class VelaNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val posted = sbn ?: return
-        val extracted = extract(posted) ?: return
+        val app = application as? AgentApplication ?: return
         scope.launch {
-            runCatching {
-                val app = application as? AgentApplication ?: return@launch
-                app.notificationHistory.ingest(
-                    packageName = extracted.packageName,
-                    title = extracted.title,
-                    text = extracted.text,
-                    postedAt = extracted.postedAt,
-                    whitelist = app.proactiveStore.whitelistMap(),
-                )
-                app.proactiveHub.submit(
-                    source = SignalSource.NOTIFICATION,
-                    sourceApp = extracted.packageName,
-                    title = extracted.title,
-                    content = extracted.text,
-                    cooldownScope = "notification:${extracted.packageName}",
-                )
+            runCatching { handlePosted(app, posted) }
+        }
+    }
+
+    private fun handlePosted(app: AgentApplication, posted: StatusBarNotification) {
+        val extracted = extract(posted) ?: return
+        val muted = app.adBlockShield.mutedPackages()
+        if (extracted.packageName in muted) return
+        val label = AppLabels.get(app, extracted.packageName)
+        val input = AdNotificationInput(extracted.packageName, label, extracted.title, extracted.text)
+        val blocked = app.adShieldDecider.decide(input) == AdDecision.BLOCK &&
+            app.adBlockShield.state.value.autoCleanEnabled &&
+            !app.adBlockShield.isReleased(extracted.packageName, extracted.title, extracted.text)
+        if (blocked) {
+            val cleared = runCatching { cancelNotification(posted.key) }.isSuccess
+            if (cleared) {
+                app.adBlockShield.recordBlocked(extracted.packageName, label, extracted.title, extracted.text)
+                return
             }
         }
+        app.notificationHistory.ingest(
+            packageName = extracted.packageName,
+            title = extracted.title,
+            text = extracted.text,
+            postedAt = extracted.postedAt,
+            appLabel = label,
+            mutedPackages = muted,
+        )
+        app.proactiveHub.submit(
+            source = SignalSource.NOTIFICATION,
+            sourceApp = extracted.packageName,
+            title = extracted.title,
+            content = extracted.text,
+            cooldownScope = "notification:${extracted.packageName}",
+            appLabel = label,
+        )
+        runCatching { VelaMascotOverlay.pulseNewMessage() }
     }
 
     /** Pulls notifications already sitting in the shade when the listener (re)connects. */
     private fun backfillActiveNotifications() {
         val app = application as? AgentApplication ?: return
         val active = runCatching { activeNotifications }.getOrNull() ?: return
-        val whitelist = app.proactiveStore.whitelistMap()
+        val muted = app.adBlockShield.mutedPackages()
         active.forEach { posted ->
             val extracted = extract(posted) ?: return@forEach
+            if (extracted.packageName in muted) return@forEach
+            val label = AppLabels.get(app, extracted.packageName)
             app.notificationHistory.ingest(
                 packageName = extracted.packageName,
                 title = extracted.title,
                 text = extracted.text,
                 postedAt = extracted.postedAt,
-                whitelist = whitelist,
+                appLabel = label,
+                mutedPackages = muted,
             )
         }
     }

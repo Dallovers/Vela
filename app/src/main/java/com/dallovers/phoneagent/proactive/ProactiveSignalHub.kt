@@ -21,7 +21,7 @@ fun interface SignalProposalEngine {
 enum class SuppressionReason(val label: String) {
     SELF_NOTIFICATION("Vela 自身通知"),
     NO_RULE_ENABLED("没有启用对应主动规则"),
-    NOT_WHITELISTED("应用不在白名单"),
+    MUTED_APP("应用在屏蔽名单"),
     NO_KEYWORD("未命中关键词"),
     DUPLICATE("重复信号"),
     COOLDOWN("冷却窗口内"),
@@ -35,7 +35,7 @@ sealed interface SignalOutcome {
 /**
  * Single entry point that every trigger (notification listener, screenshot watcher,
  * patrol worker, calendar watcher) calls. It applies, in order: rule enabled check,
- * self/whitelist check, keyword pre-filter, dedup window, cooldown window, then hands the
+ * self/muted check, keyword pre-filter, dedup window, cooldown window, then hands the
  * signal to the proposal engine and records it in [ProactiveStore].
  *
  * [ProactiveSignal.content] keeps the full original body (no early truncation) because
@@ -44,8 +44,11 @@ sealed interface SignalOutcome {
 class ProactiveSignalHub(
     private val store: ProactiveStore,
     private val ledger: SignalDedupLedger = SignalDedupLedger(null),
-    /** Null means "follow the owner's editable whitelist in [ProactiveStore]". */
-    private val whitelist: Map<String, String>? = null,
+    /**
+     * Apps the owner muted (v0.5: all apps are accepted by default, only muted ones are
+     * dropped). Null means "follow the owner's muted list in [AdBlockShieldStore]".
+     */
+    private val mutedApps: () -> Set<String> = { emptySet() },
     private val notificationKeywords: List<String> = ProactiveSignalPolicy.NOTIFICATION_KEYWORDS,
     private val screenshotKeywords: List<String> = ProactiveSignalPolicy.SCREENSHOT_KEYWORDS,
     private val dedupWindowMs: Long = ProactiveSignalPolicy.DEFAULT_DEDUP_WINDOW_MS,
@@ -68,18 +71,21 @@ class ProactiveSignalHub(
         cooldownScope: String = "",
         dedupMaterial: String = "",
         cooldownWindowMs: Long = -1L,
+        /** Real app label resolved by the listener; blank falls back to the known-label map. */
+        appLabel: String = "",
     ): SignalOutcome {
         val rules = store.state.value.rules.filter { it.enabled && it.source == source }
         if (rules.isEmpty()) return SignalOutcome.Suppressed(SuppressionReason.NO_RULE_ENABLED)
 
         val cleanApp = sourceApp.trim().take(120)
-        val allowedApps = whitelist ?: store.whitelistMap()
+        val knownLabels = store.whitelistMap()
         if (source == SignalSource.NOTIFICATION) {
             if (cleanApp == ProactiveSignalPolicy.SELF_PACKAGE) {
                 return SignalOutcome.Suppressed(SuppressionReason.SELF_NOTIFICATION)
             }
-            if (!ProactiveSignalPolicy.isWhitelisted(cleanApp, allowedApps)) {
-                return SignalOutcome.Suppressed(SuppressionReason.NOT_WHITELISTED)
+            // v0.5: every app is listened to by default; only the owner's muted list is dropped.
+            if (cleanApp in mutedApps()) {
+                return SignalOutcome.Suppressed(SuppressionReason.MUTED_APP)
             }
         }
 
@@ -115,7 +121,7 @@ class ProactiveSignalHub(
             content = cleanContent,
             dedupKey = key,
             createdAt = now,
-            sourceLabel = allowedApps[cleanApp]?.takeIf { it.isNotBlank() }.orEmpty(),
+            sourceLabel = appLabel.trim().take(40).ifBlank { ProactiveSignalPolicy.appLabel(cleanApp, knownLabels) },
         )
         val rule = rules.first()
         val proposal = engine.propose(signal, rule)?.let { raw ->

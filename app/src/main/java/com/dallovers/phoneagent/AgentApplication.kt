@@ -20,6 +20,9 @@ import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import com.dallovers.phoneagent.autonomy.SignalToProposalEngine
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
+import com.dallovers.phoneagent.proactive.AdBlockShieldStore
+import com.dallovers.phoneagent.proactive.AdShieldDecider
+import com.dallovers.phoneagent.proactive.ConservativeAdRules
 import com.dallovers.phoneagent.proactive.NotificationHistoryStore
 import com.dallovers.phoneagent.proactive.ProactiveActions
 import com.dallovers.phoneagent.proactive.ProactiveCategory
@@ -51,6 +54,15 @@ class AgentApplication : Application() {
         get() = secondaryEngine
     lateinit var notificationHistory: NotificationHistoryStore
         private set
+    lateinit var adBlockShield: AdBlockShieldStore
+        private set
+
+    /**
+     * Pluggable ad-notification classifier. Defaults to the conservative built-in rules;
+     * Member C can assign a custom decider at startup without touching the listener.
+     */
+    @Volatile
+    var adShieldDecider: AdShieldDecider = ConservativeAdRules
     lateinit var feedbackLedger: ProactiveFeedbackLedger
         private set
     lateinit var proactiveHub: ProactiveSignalHub
@@ -128,6 +140,7 @@ class AgentApplication : Application() {
         )
 
         notificationHistory = NotificationHistoryStore(File(filesDir, "vela_notification_history.json"))
+        adBlockShield = AdBlockShieldStore(File(filesDir, "vela_ad_block_shield.json"))
         feedbackLedger = ProactiveFeedbackLedger(File(filesDir, "vela_proactive_feedback.json"))
         proactiveNarrator = ProactiveNarrator()
         proactiveNotifications = ProactiveNotifications(this)
@@ -142,6 +155,7 @@ class AgentApplication : Application() {
         proactiveHub = ProactiveSignalHub(
             store = proactiveStore,
             ledger = SignalDedupLedger(File(filesDir, "vela_proactive_dedup.json")),
+            mutedApps = { adBlockShield.mutedPackages() },
             engine = SignalProposalEngine { signal, _ ->
                 val runtime = RuntimeContext(
                     nowMillis = System.currentTimeMillis(),

@@ -112,6 +112,8 @@ fun ProactiveHubScreen(
     onExecuteProposal: (ProactiveProposal) -> Unit,
     modifier: Modifier = Modifier,
     history: NotificationHistoryStore? = null,
+    /** v0.5 ad-notification shield store (auto-clean switch, muted apps, 24h inbox). */
+    adBlockShield: com.dallovers.phoneagent.proactive.AdBlockShieldStore? = null,
     feedback: ProactiveFeedbackLedger? = null,
     onOpenChat: ((ProactiveProposal, String) -> Unit)? = null,
     summarizer: (suspend (List<NotificationRecord>) -> String?)? = null,
@@ -158,6 +160,8 @@ fun ProactiveHubScreen(
 
     var showRules by rememberSaveable { mutableStateOf(false) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
+    var showAdShield by rememberSaveable { mutableStateOf(false) }
+    var showMascotSheet by rememberSaveable { mutableStateOf(false) }
     var showLedger by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -1219,6 +1223,16 @@ fun ProactiveHubScreen(
                                 text = { Text(if (records.isNotEmpty()) "通知历史（${records.size} 条）" else "通知历史") },
                                 onClick = { toolMenu = false; showHistory = true },
                             )
+                            if (adBlockShield != null) {
+                                DropdownMenuItem(
+                                    text = { Text("广告通知清理") },
+                                    onClick = { toolMenu = false; showAdShield = true },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("桌面奶龙") },
+                                onClick = { toolMenu = false; showMascotSheet = true },
+                            )
                             DropdownMenuItem(
                                 text = { Text("整理已处理消息") },
                                 onClick = { toolMenu = false; confirmArchive = true },
@@ -1311,6 +1325,12 @@ fun ProactiveHubScreen(
             summarizer = summarizer,
             onDismiss = { showHistory = false },
         )
+    }
+    if (showAdShield && adBlockShield != null) {
+        AdShieldSheet(shield = adBlockShield, onDismiss = { showAdShield = false })
+    }
+    if (showMascotSheet) {
+        MascotSkinSheet(onDismiss = { showMascotSheet = false })
     }
     if (showLedger) {
         ProactiveLedgerSheet(logs = snapshot.actionLogs, onDismiss = { showLedger = false })
