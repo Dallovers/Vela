@@ -1,5 +1,6 @@
 package com.dallovers.phoneagent.proactive
 
+import com.dallovers.phoneagent.autonomy.AdFeedbackStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -69,5 +70,39 @@ class AdShieldRulesTest {
         assertTrue(ConservativeAdRules.isProtected(input("com.example.app", "", "")))
         assertEquals(AdDecision.ALLOW, ConservativeAdRules.decide(input("com.example.app", "", "")))
         assertFalse(ConservativeAdRules.isProtected(input("com.example.app", "限时秒杀", "立即抢购")))
+    }
+
+    @get:org.junit.Rule
+    val temp = org.junit.rules.TemporaryFolder()
+
+    @Test
+    fun bridgeUsesVisibleAppNameAndHonoursOwnerFeedback() {
+        val feedback = AdFeedbackStore(java.io.File(temp.root, "feedback.json"))
+        val bridge = NotificationAdBridge(feedback = feedback)
+        val ad = input("com.taobao.taobao", "限时秒杀", "全场满199减50，立即抢购！", label = "淘宝")
+        assertEquals(AdDecision.BLOCK, bridge.decide(ad))
+
+        // "误拦了，放行并记住" keyed by the visible app name lets that topic through.
+        feedback.alwaysAllow("淘宝", "限时秒杀")
+        assertEquals(AdDecision.ALLOW, bridge.decide(ad))
+
+        // "这类就是广告，以后自动拦" blocks an otherwise harmless-looking message from that app.
+        val plain = input("com.example.news", "今日推荐", "看看这条内容", label = "某新闻")
+        assertEquals(AdDecision.ALLOW, bridge.decide(plain))
+        feedback.blockAdsFrom("某新闻", "今日推荐")
+        assertEquals(AdDecision.BLOCK, bridge.decide(plain))
+    }
+
+    @Test
+    fun bridgeKeepsVerificationCodesAndChatMessages() {
+        val bridge = NotificationAdBridge()
+        assertEquals(
+            AdDecision.ALLOW,
+            bridge.decide(input("com.example.shop", "【限时福利】", "您的验证码是 482913，立减活动进行中", label = "某商城")),
+        )
+        assertEquals(
+            AdDecision.ALLOW,
+            bridge.decide(input("com.tencent.mm", "妈妈", "在吗，回来吃饭吗", label = "微信")),
+        )
     }
 }

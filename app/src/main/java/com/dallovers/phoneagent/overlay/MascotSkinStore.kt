@@ -5,203 +5,118 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
-import org.json.JSONArray
-import org.json.JSONObject
+import com.dallovers.phoneagent.autonomy.MascotSkinManifest
+import com.dallovers.phoneagent.autonomy.MascotSkinManifestParser
+import com.dallovers.phoneagent.autonomy.SkinKind
+import com.dallovers.phoneagent.autonomy.SkinParseResult
 import java.io.File
 import java.util.zip.ZipInputStream
 
-/** One sprite-sheet action: which row it lives on, how many frames it uses and its playback speed. */
-data class MascotAction(
-    val row: Int,
-    val frames: Int,
-    val fps: Float = 8f,
-)
-
 /**
- * Pet definition read from `pet.json`.
- *
- * The built-in nailong pack (assets/mascot/nailong) only ships `id / displayName /
- * spritesheetPath / spriteVersionNumber`, so missing fields fall back to the standard
- * Codex v2 layout: 8 columns × 11 rows, rows 0-8 = the nine standard actions, rows 9-10
- * reserved (used as static "rest"). Custom packs may override `columns`, `rows` and
- * `actions` (object map or array of `{name,row,frames,fps}`).
+ * One selectable mascot skin backed by Member C's [MascotSkinManifest] (v8 contract).
+ * [manifest] comes straight from [MascotSkinManifestParser]; this wrapper only remembers
+ * where the image bytes live (bundled assets, an imported pack folder, or a single file).
  */
-data class MascotPetSpec(
-    val id: String = "nailong",
-    val displayName: String = "奶龙",
-    val columns: Int = DEFAULT_COLUMNS,
-    val rows: Int = DEFAULT_ROWS,
-    val actions: Map<String, MascotAction> = defaultActions(),
-    val spriteFile: String = "spritesheet.webp",
+data class MascotSkinEntry(
+    val id: String,
+    val manifest: MascotSkinManifest,
+    /** Imported pack folder (grid skins) or the folder holding a single animated file. */
+    val directory: File? = null,
+    /** Non-null for the built-in asset skin, e.g. `mascot/nailong`. */
+    val assetBase: String? = null,
 ) {
-    fun action(name: String): MascotAction =
-        actions[name] ?: actions["idle"] ?: MascotAction(0, columns.coerceAtLeast(1), 6f)
+    val name: String get() = manifest.displayName
+    val isSingleImage: Boolean get() = manifest.kind == SkinKind.SINGLE_IMAGE
 
-    companion object {
-        const val DEFAULT_COLUMNS = 8
-        const val DEFAULT_ROWS = 11
-
-        /** Row map of the nailong pack (see README of Tomorins/nailong-codex-pet). */
-        fun defaultActions(columns: Int = DEFAULT_COLUMNS, rows: Int = DEFAULT_ROWS): Map<String, MascotAction> {
-            val map = linkedMapOf(
-                "idle" to MascotAction(0, columns, 6f),
-                "walkRight" to MascotAction(1, columns, 10f),
-                "walkLeft" to MascotAction(2, columns, 10f),
-                "laugh" to MascotAction(3, columns, 10f),
-                "happy" to MascotAction(4, columns, 10f),
-                "sad" to MascotAction(5, columns, 7f),
-                "thinking" to MascotAction(6, columns, 8f),
-                "working" to MascotAction(7, columns, 10f),
-                "review" to MascotAction(8, columns, 10f),
-                "rest" to MascotAction(9, columns, 0f),
-            )
-            return map.filterValues { it.row in 0 until rows }
-        }
-    }
-}
-
-object PetSpecParser {
-    private const val MAX_COLUMNS = 32
-    private const val MAX_ROWS = 64
-
-    /** Parses `pet.json`; returns null when the text is not a JSON object at all. */
-    fun parse(json: String): MascotPetSpec? = runCatching {
-        val root = JSONObject(json)
-        val columns = root.optInt("columns", MascotPetSpec.DEFAULT_COLUMNS)
-            .takeIf { it in 1..MAX_COLUMNS } ?: MascotPetSpec.DEFAULT_COLUMNS
-        val rows = root.optInt("rows", MascotPetSpec.DEFAULT_ROWS)
-            .takeIf { it in 1..MAX_ROWS } ?: MascotPetSpec.DEFAULT_ROWS
-        val spriteFile = root.optString("spritesheetPath").trim()
-            .substringAfterLast('/').substringAfterLast('\\')
-            .takeIf { it.isNotBlank() && it.length <= 80 } ?: "spritesheet.webp"
-        val id = root.optString("id").trim().take(32).ifBlank { "custom" }
-        val name = root.optString("displayName").trim().take(20).ifBlank { id }
-        val actions = linkedMapOf<String, MascotAction>()
-        root.optJSONObject("actions")?.let { obj ->
-            for (key in obj.keys()) {
-                obj.optJSONObject(key)?.let { readAction(it, columns, rows) }?.let { actions[key] = it }
-            }
-        }
-        root.optJSONArray("actions")?.let { array: JSONArray ->
-            for (i in 0 until array.length()) {
-                val item = array.optJSONObject(i) ?: continue
-                val key = item.optString("name").trim()
-                if (key.isEmpty()) continue
-                readAction(item, columns, rows)?.let { actions[key] = it }
-            }
-        }
-        MascotPetSpec(
-            id = id,
-            displayName = name,
-            columns = columns,
-            rows = rows,
-            actions = actions.ifEmpty { MascotPetSpec.defaultActions(columns, rows) },
-            spriteFile = spriteFile,
-        )
-    }.getOrNull()
-
-    private fun readAction(obj: JSONObject, columns: Int, rows: Int): MascotAction? {
-        val row = obj.optInt("row", -1)
-        if (row !in 0 until rows) return null
-        val frames = obj.optInt("frames", columns).coerceIn(1, columns)
-        val fps = obj.optDouble("fps", 8.0).toFloat().coerceIn(0f, 30f)
-        return MascotAction(row, frames, fps)
-    }
-}
-
-/** A selectable mascot look: either a sprite grid (`pet.json` + sheet) or one animated image. */
-sealed interface MascotSkin {
-    val id: String
-    val name: String
-
-    /** Grid sheet: default assets under [assetDir] or an imported pack in [directory]. */
-    data class SpriteGrid(
-        override val id: String,
-        override val name: String,
-        val spec: MascotPetSpec,
-        val directory: File?,
-        val assetDir: String?,
-    ) : MascotSkin
-
-    /** Single GIF / WebP (possibly animated) file imported by the owner. */
-    data class AnimatedFile(
-        override val id: String,
-        override val name: String,
-        val file: File,
-    ) : MascotSkin
+    /** File name of the image relative to its directory / asset base. */
+    val imageName: String get() = manifest.assetPath.substringAfterLast('/').substringAfterLast('\\')
 }
 
 /**
- * Local mascot skin storage (v0.5).
+ * Local mascot skin storage (v0.5, wired to Member C's v8 [MascotSkinManifestParser]).
  *
- * - Built-in default: `assets/mascot/nailong/{pet.json,spritesheet.webp}` (nailong, 8×11).
- * - Imported skins live in `filesDir/mascot_skins/` only — never written back to git/assets.
- * - The owner can import a single GIF / WebP / PNG, or a `.zip` containing
- *   `pet.json` + its spritesheet (a different `pet.json + spritesheet.webp` pack).
+ * - Built-in default: `assets/mascot/nailong/{pet.json,spritesheet.webp}` parsed through
+ *   [MascotSkinManifestParser.parse] with base dir `mascot/nailong` (8×11, 192×208 cells).
+ * - Imported skins live in `filesDir/mascot_skins/` only and are never committed to git.
+ * - The owner can import a single GIF / WebP / PNG (parsed as a SINGLE_IMAGE manifest) or a
+ *   `.zip` containing `pet.json` + its spritesheet (parsed as a SPRITESHEET manifest).
  */
 class MascotSkinStore(context: Context) {
     private val appContext = context.applicationContext
     private val rootDir = File(appContext.filesDir, "mascot_skins")
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val parser = MascotSkinManifestParser()
 
-    private val defaultSpec: MascotPetSpec by lazy {
+    private val defaultManifest: MascotSkinManifest by lazy {
         runCatching {
-            appContext.assets.open("$DEFAULT_ASSET_DIR/pet.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
-                .let(PetSpecParser::parse)
-        }.getOrNull() ?: MascotPetSpec()
+            val json = appContext.assets.open("$DEFAULT_ASSET_DIR/pet.json")
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            when (val parsed = parser.parse(json, DEFAULT_ASSET_DIR)) {
+                is SkinParseResult.Success -> parsed.manifest
+                is SkinParseResult.Invalid -> fallbackManifest()
+            }
+        }.getOrElse { fallbackManifest() }
     }
 
-    val defaultSkin: MascotSkin.SpriteGrid
-        get() = MascotSkin.SpriteGrid(
+    private fun fallbackManifest(): MascotSkinManifest =
+        (parser.parse(MascotSkinManifestParserFallbackJson) as? SkinParseResult.Success)?.manifest
+            ?: error("default mascot manifest unavailable")
+
+    val defaultSkin: MascotSkinEntry
+        get() = MascotSkinEntry(
             id = DEFAULT_SKIN_ID,
-            name = defaultSpec.displayName.ifBlank { "奶龙" },
-            spec = defaultSpec,
+            manifest = defaultManifest.copy(assetPath = "$DEFAULT_ASSET_DIR/${defaultManifest.assetPath.substringAfterLast('/')}"),
             directory = null,
-            assetDir = DEFAULT_ASSET_DIR,
+            assetBase = DEFAULT_ASSET_DIR,
         )
 
-    /** Default skin first, then imported packs and animated files (none of the custom ones are in git). */
-    fun skins(): List<MascotSkin> = listOf(defaultSkin) + listCustom()
+    /** Default skin first, then imported packs and single images (never in git). */
+    fun skins(): List<MascotSkinEntry> = listOf(defaultSkin) + listCustom()
 
-    private fun listCustom(): List<MascotSkin> {
+    private fun listCustom(): List<MascotSkinEntry> {
         rootDir.mkdirs()
-        val found = ArrayList<MascotSkin>()
+        val found = ArrayList<MascotSkinEntry>()
         rootDir.listFiles()?.forEach { entry ->
-            if (entry.isFile && entry.extension.lowercase() in ANIMATED_EXTENSIONS) {
-                found += MascotSkin.AnimatedFile(
-                    id = "file_${entry.name}",
-                    name = entry.nameWithoutExtension.take(16).ifBlank { "我的萌宠" },
-                    file = entry,
-                )
+            if (entry.isFile && entry.extension.lowercase() in IMAGE_EXTENSIONS) {
+                val parsed = parser.parseAssetPath(entry.name)
+                if (parsed is SkinParseResult.Success) {
+                    found += MascotSkinEntry(
+                        id = "file_${entry.name}",
+                        manifest = parsed.manifest.copy(displayName = entry.nameWithoutExtension.take(16).ifBlank { "我的萌宠" }),
+                        directory = entry.parentFile,
+                        assetBase = null,
+                    )
+                }
             } else if (entry.isDirectory) {
                 val petFile = File(entry, "pet.json")
                 if (!petFile.isFile) return@forEach
-                val spec = runCatching { PetSpecParser.parse(petFile.readText(Charsets.UTF_8)) }.getOrNull() ?: return@forEach
-                val sheet = File(entry, spec.spriteFile)
-                if (!sheet.isFile || sheet.length() <= 0L) return@forEach
-                found += MascotSkin.SpriteGrid(
+                val json = runCatching { petFile.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
+                val parsed = parser.parse(json)
+                if (parsed !is SkinParseResult.Success) return@forEach
+                val manifest = parsed.manifest
+                if (!File(entry, manifest.assetPath.substringAfterLast('/')).isFile) return@forEach
+                found += MascotSkinEntry(
                     id = "pack_${entry.name}",
-                    name = spec.displayName.take(16).ifBlank { "自定义萌宠" },
-                    spec = spec,
+                    manifest = manifest.copy(displayName = manifest.displayName.ifBlank { "自定义萌宠" }),
                     directory = entry,
-                    assetDir = null,
+                    assetBase = null,
                 )
             }
         }
         return found.sortedBy { it.id }
     }
 
-    fun currentSkin(): MascotSkin {
+    fun currentSkin(): MascotSkinEntry {
         val selected = prefs.getString(KEY_SELECTED, null)
         return skins().firstOrNull { it.id == selected } ?: defaultSkin
     }
 
-    fun select(skin: MascotSkin) {
+    fun select(skin: MascotSkinEntry) {
         prefs.edit().putString(KEY_SELECTED, skin.id).apply()
     }
 
     /** Imports one GIF / WebP / PNG file from a document [uri] and selects it. */
-    fun importImage(uri: Uri): Result<MascotSkin> = runCatching {
+    fun importImage(uri: Uri): Result<MascotSkinEntry> = runCatching {
         val resolver = appContext.contentResolver
         val mime = resolver.getType(uri).orEmpty().lowercase()
         val display = displayName(uri).orEmpty()
@@ -215,9 +130,7 @@ class MascotSkinStore(context: Context) {
         val target = File(rootDir, "mine_${System.currentTimeMillis()}.$ext")
         val input = resolver.openInputStream(uri) ?: error("打不开这个文件，换一个试试")
         try {
-            input.use { source ->
-                target.outputStream().use { out -> source.copyTo(out, 64 * 1024) }
-            }
+            input.use { source -> target.outputStream().use { out -> source.copyTo(out, 64 * 1024) } }
         } catch (error: Throwable) {
             target.delete()
             throw error
@@ -236,21 +149,32 @@ class MascotSkinStore(context: Context) {
             target.delete()
             error("这个图片打不开，换一张试试")
         }
+        val parsed = parser.parseAssetPath(target.name)
+        if (parsed !is SkinParseResult.Success) {
+            target.delete()
+            error("这个动图我认不出来，换一个试试")
+        }
         val name = display.substringBeforeLast('.').trim().take(16).ifBlank { "我的萌宠" }
-        val skin = MascotSkin.AnimatedFile(id = "file_${target.name}", name = name, file = target)
+        val skin = MascotSkinEntry(
+            id = "file_${target.name}",
+            manifest = parsed.manifest.copy(displayName = name),
+            directory = rootDir,
+            assetBase = null,
+        )
         select(skin)
         skin
     }
 
     /**
      * Imports a `.zip` pack containing `pet.json` + its spritesheet (any folder layout),
-     * validates it, stores it under `filesDir/mascot_skins/pack_<time>/` and selects it.
+     * validates it through [MascotSkinManifestParser], stores it under
+     * `filesDir/mascot_skins/pack_<time>/` and selects it.
      */
-    fun importPack(zipUri: Uri): Result<MascotSkin.SpriteGrid> = runCatching {
+    fun importPack(zipUri: Uri): Result<MascotSkinEntry> = runCatching {
         val resolver = appContext.contentResolver
         val input = resolver.openInputStream(zipUri) ?: error("打不开这个压缩包")
         var petJson: String? = null
-        val spriteEntries = linkedMapOf<String, ByteArray>()
+        val imageEntries = linkedMapOf<String, ByteArray>()
         var total = 0L
         ZipInputStream(input.buffered()).use { zip ->
             while (true) {
@@ -263,30 +187,37 @@ class MascotSkinStore(context: Context) {
                 if (total > MAX_PACK_BYTES) error("压缩包太大了，换一个小一点的")
                 when {
                     name.equals("pet.json", ignoreCase = true) && petJson == null -> petJson = String(bytes, Charsets.UTF_8)
-                    name.endsWith(".webp", ignoreCase = true) || name.endsWith(".png", ignoreCase = true) ->
-                        spriteEntries.putIfAbsent(name, bytes)
+                    name.endsWith(".webp", true) || name.endsWith(".png", true) || name.endsWith(".gif", true) ->
+                        imageEntries.putIfAbsent(name, bytes)
                 }
             }
         }
-        val spec = petJson?.let(PetSpecParser::parse) ?: error("压缩包里没有找到 pet.json")
-        val sheetBytes = spriteEntries[spec.spriteFile]
-            ?: spriteEntries.entries.firstOrNull { it.key.endsWith(".webp", true) }?.value
+        val rawJson = petJson ?: error("压缩包里没有找到 pet.json")
+        val parsed = parser.parse(rawJson)
+        if (parsed !is SkinParseResult.Success) {
+            val reason = (parsed as SkinParseResult.Invalid).reason
+            error(reason)
+        }
+        val manifest = parsed.manifest
+        val wantedName = manifest.assetPath.substringAfterLast('/').substringAfterLast('\\')
+        val sheetBytes = imageEntries[wantedName]
+            ?: imageEntries.entries.firstOrNull { it.key.endsWith(".webp", ignoreCase = true) }?.value
             ?: error("压缩包里没有找到精灵图 spritesheet.webp")
         rootDir.mkdirs()
         val dir = File(rootDir, "pack_${System.currentTimeMillis()}")
         if (!dir.mkdirs()) error("存不下了，清理一下手机空间再试")
         try {
-            File(dir, "pet.json").writeText(petJson, Charsets.UTF_8)
-            File(dir, spec.spriteFile).writeBytes(sheetBytes)
+            File(dir, "pet.json").writeText(rawJson, Charsets.UTF_8)
+            val imageFile = File(dir, wantedName.ifBlank { "spritesheet.webp" })
+            imageFile.writeBytes(sheetBytes)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(File(dir, spec.spriteFile).path, bounds)
+            BitmapFactory.decodeFile(imageFile.path, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("精灵图打不开，换个文件试试")
-            val skin = MascotSkin.SpriteGrid(
+            val skin = MascotSkinEntry(
                 id = "pack_${dir.name}",
-                name = spec.displayName.take(16).ifBlank { "自定义萌宠" },
-                spec = spec,
+                manifest = manifest,
                 directory = dir,
-                assetDir = null,
+                assetBase = null,
             )
             select(skin)
             skin
@@ -297,10 +228,12 @@ class MascotSkinStore(context: Context) {
     }
 
     /** Deletes an imported skin; the built-in default cannot be deleted. */
-    fun deleteSkin(skin: MascotSkin): Boolean {
-        val removed = when (skin) {
-            is MascotSkin.AnimatedFile -> skin.id.startsWith("file_") && skin.file.delete()
-            is MascotSkin.SpriteGrid -> skin.directory != null && skin.directory.deleteRecursively()
+    fun deleteSkin(skin: MascotSkinEntry): Boolean {
+        if (skin.id == DEFAULT_SKIN_ID) return false
+        val removed = when {
+            skin.id.startsWith("pack_") && skin.directory != null -> skin.directory.deleteRecursively()
+            skin.id.startsWith("file_") && skin.directory != null -> File(skin.directory, skin.imageName).delete()
+            else -> false
         }
         if (removed && prefs.getString(KEY_SELECTED, null) == skin.id) {
             prefs.edit().remove(KEY_SELECTED).apply()
@@ -308,15 +241,21 @@ class MascotSkinStore(context: Context) {
         return removed
     }
 
-    /** Decodes the spritesheet of a grid skin (kept on the heap by the overlay while visible). */
-    fun loadBitmap(skin: MascotSkin.SpriteGrid): Bitmap? = runCatching {
-        val stream = if (skin.assetDir != null) {
-            appContext.assets.open("${skin.assetDir}/${skin.spec.spriteFile}")
+    /** Decodes a grid spritesheet (bundled asset or imported pack). */
+    fun loadBitmap(skin: MascotSkinEntry): Bitmap? = runCatching {
+        val stream = if (skin.assetBase != null) {
+            appContext.assets.open("${skin.assetBase}/${skin.imageName}")
         } else {
-            File(skin.directory, skin.spec.spriteFile).inputStream()
+            File(skin.directory, skin.imageName).inputStream()
         }
         stream.use { BitmapFactory.decodeStream(it) }
     }.getOrNull()
+
+    /** The imported single-image file (GIF / WebP) for ImageDecoder playback, if any. */
+    fun animatedFile(skin: MascotSkinEntry): File? {
+        if (!skin.isSingleImage || skin.assetBase != null) return null
+        return File(skin.directory, skin.imageName)
+    }
 
     private fun displayName(uri: Uri): String? = runCatching {
         appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -345,6 +284,10 @@ class MascotSkinStore(context: Context) {
         private const val KEY_SELECTED = "selected_skin"
         private const val MAX_FILE_BYTES = 12L * 1024 * 1024
         private const val MAX_PACK_BYTES = 24L * 1024 * 1024
-        private val ANIMATED_EXTENSIONS = setOf("gif", "webp", "png")
+        private val IMAGE_EXTENSIONS = setOf("gif", "webp", "png")
+
+        /** Safe fallback if the bundled pet.json cannot be read. */
+        private const val MascotSkinManifestParserFallbackJson =
+            """{"id":"nailong","displayName":"奶龙","spriteVersionNumber":2,"spritesheetPath":"spritesheet.webp"}"""
     }
 }

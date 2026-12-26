@@ -4,7 +4,13 @@ import android.app.Application
 import com.dallovers.phoneagent.autonomy.AmbientBriefingSynthesizer
 import com.dallovers.phoneagent.autonomy.AttachmentMatcher
 import com.dallovers.phoneagent.autonomy.CrossSourcePlanner
+import com.dallovers.phoneagent.autonomy.AdFeedbackStore
 import com.dallovers.phoneagent.autonomy.DailyOwnerDigestEngine
+import com.dallovers.phoneagent.autonomy.ExpressPickupExtractor
+import com.dallovers.phoneagent.autonomy.ExpressPickupStore
+import com.dallovers.phoneagent.autonomy.NotificationAdClassifier
+import com.dallovers.phoneagent.autonomy.WatchdogEngine
+import com.dallovers.phoneagent.autonomy.WatchdogStore
 import com.dallovers.phoneagent.autonomy.LlmMemoryLearner
 import com.dallovers.phoneagent.autonomy.LlmSignalInterpreter
 import com.dallovers.phoneagent.autonomy.MailAccountStore
@@ -31,6 +37,7 @@ import com.dallovers.phoneagent.proactive.ProactiveNarrator
 import com.dallovers.phoneagent.proactive.ProactiveNotifications
 import com.dallovers.phoneagent.proactive.ProactiveRuntime
 import com.dallovers.phoneagent.proactive.ProactiveSignalHub
+import com.dallovers.phoneagent.proactive.NotificationAdBridge
 import com.dallovers.phoneagent.proactive.ProactiveSignalPolicy
 import com.dallovers.phoneagent.proactive.ProactiveStore
 import com.dallovers.phoneagent.proactive.ProposalActionOption as ProactiveUiActionOption
@@ -55,6 +62,16 @@ class AgentApplication : Application() {
     lateinit var notificationHistory: NotificationHistoryStore
         private set
     lateinit var adBlockShield: AdBlockShieldStore
+        private set
+    lateinit var adFeedbackStore: AdFeedbackStore
+        private set
+    lateinit var adBridge: NotificationAdBridge
+        private set
+    lateinit var watchdogEngine: WatchdogEngine
+        private set
+    lateinit var expressPickupStore: ExpressPickupStore
+        private set
+    lateinit var expressExtractor: ExpressPickupExtractor
         private set
 
     /**
@@ -141,6 +158,16 @@ class AgentApplication : Application() {
 
         notificationHistory = NotificationHistoryStore(File(filesDir, "vela_notification_history.json"))
         adBlockShield = AdBlockShieldStore(File(filesDir, "vela_ad_block_shield.json"))
+        adFeedbackStore = AdFeedbackStore(File(filesDir, "vela_ad_feedback.json"))
+        adBridge = NotificationAdBridge(
+            classifier = NotificationAdClassifier(),
+            feedback = adFeedbackStore,
+            recentSignals = { proactiveStore.state.value.signals.take(12) },
+        )
+        adShieldDecider = adBridge
+        watchdogEngine = WatchdogEngine(WatchdogStore(File(filesDir, "vela_watchdogs.json")))
+        expressPickupStore = ExpressPickupStore(File(filesDir, "vela_express_pickups.json"))
+        expressExtractor = ExpressPickupExtractor()
         feedbackLedger = ProactiveFeedbackLedger(File(filesDir, "vela_proactive_feedback.json"))
         proactiveNarrator = ProactiveNarrator()
         proactiveNotifications = ProactiveNotifications(this)

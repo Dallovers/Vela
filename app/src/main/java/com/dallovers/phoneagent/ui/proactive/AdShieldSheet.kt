@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dallovers.phoneagent.autonomy.AdFeedbackStore
 import com.dallovers.phoneagent.proactive.AdBlockShieldStore
 import com.dallovers.phoneagent.proactive.AdBlockedRecord
 import com.dallovers.phoneagent.ui.components.VelaCard
@@ -63,6 +64,7 @@ import java.util.Locale
 @Composable
 internal fun AdShieldSheet(
     shield: AdBlockShieldStore,
+    feedback: AdFeedbackStore? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = VelaThemeTokens.colors
@@ -213,14 +215,25 @@ internal fun AdShieldSheet(
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        TextButton(
-                            onClick = {
-                                if (shield.release(record.id)) {
-                                    Toast.makeText(context, "好的，这条放行，以后这类不再拦", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 2.dp),
-                        ) { Text("误拦了，放行并记住") }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = {
+                                    if (shield.release(record.id)) {
+                                        feedback?.alwaysAllow(record.appLabel, record.title)
+                                        Toast.makeText(context, "好的，这条放行，以后这类不再拦", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                            ) { Text("误拦了，放行并记住") }
+                            TextButton(
+                                onClick = {
+                                    feedback?.blockAdsFrom(record.appLabel, record.title)
+                                    shield.release(record.id, remember = false)
+                                    Toast.makeText(context, "记下了，以后这类广告直接拦", Toast.LENGTH_SHORT).show()
+                                },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) { Text("这类就是广告，以后自动拦") }
+                        }
                     }
                 }
             }
@@ -286,7 +299,7 @@ private fun AppPickerDialog(
         title = { Text("屏蔽哪个应用的通知？") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("点一下应用名就加上，不用记包名。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                Text("点一下应用名就加上，不用自己输入。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                 androidx.compose.material3.OutlinedTextField(
                     value = query,
                     onValueChange = { query = it.take(20) },

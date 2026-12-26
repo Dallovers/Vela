@@ -1,5 +1,10 @@
 package com.dallovers.phoneagent.proactive
 
+import com.dallovers.phoneagent.autonomy.AdClassificationContext
+import com.dallovers.phoneagent.autonomy.AdClassificationResult
+import com.dallovers.phoneagent.autonomy.AdFeedbackStore
+import com.dallovers.phoneagent.autonomy.NotificationAdClassifier
+import com.dallovers.phoneagent.autonomy.NotificationDecision
 import java.util.Locale
 
 /** Whether a notification should be allowed through or silently cleared as marketing spam. */
@@ -89,4 +94,49 @@ object ConservativeAdRules : AdShieldDecider {
         if (merged.isBlank()) return true
         return PROTECTED_WORDS.any { merged.contains(it, ignoreCase = true) }
     }
+}
+
+
+/**
+ * Adapter that plugs Member C's v8 [NotificationAdClassifier] into the listener through the
+ * pluggable [AdShieldDecider] contract. Every notification is classified into one of the
+ * four tiers; only [NotificationDecision.AD_BLOCK] becomes [AdDecision.BLOCK], and
+ * [AdFeedbackStore] rules ("这是广告，以后自动拦" / "误拦了，永远放行") are honoured by the classifier.
+ */
+class NotificationAdBridge(
+    private val classifier: NotificationAdClassifier = NotificationAdClassifier(),
+    private val feedback: AdFeedbackStore? = null,
+    private val recentSignals: () -> List<ProactiveSignal> = { emptyList() },
+    private val contactNames: () -> Set<String> = { emptySet() },
+) : AdShieldDecider {
+    fun classify(input: AdNotificationInput): AdClassificationResult {
+        // C's classifier keys marketing/chats apps and feedback rules by the visible app
+        // name ("微信", "淘宝"…), so hand it the resolved Chinese label rather than the package.
+        val visibleApp = input.appLabel.trim().ifBlank { input.packageName }
+        val signal = ProactiveSignal(
+            source = SignalSource.NOTIFICATION,
+            sourceApp = visibleApp,
+            title = input.title,
+            content = input.text,
+            dedupKey = "",
+            sourceLabel = visibleApp,
+        )
+        return classifier.classify(
+            signal,
+            AdClassificationContext(
+                nowMillis = System.currentTimeMillis(),
+                // History signals carry the package name in sourceApp; align them to the
+                // visible name so the burst detector compares like with like.
+                recentSignals = recentSignals().map { peer ->
+                    val label = peer.sourceLabel.trim()
+                    if (label.isNotEmpty()) peer.copy(sourceApp = label) else peer
+                },
+                feedback = feedback,
+                contactNames = contactNames(),
+            ),
+        )
+    }
+
+    override fun decide(input: AdNotificationInput): AdDecision =
+        if (classify(input).decision == NotificationDecision.AD_BLOCK) AdDecision.BLOCK else AdDecision.ALLOW
 }

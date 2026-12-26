@@ -114,6 +114,7 @@ fun ProactiveHubScreen(
     history: NotificationHistoryStore? = null,
     /** v0.5 ad-notification shield store (auto-clean switch, muted apps, 24h inbox). */
     adBlockShield: com.dallovers.phoneagent.proactive.AdBlockShieldStore? = null,
+    adFeedback: com.dallovers.phoneagent.autonomy.AdFeedbackStore? = null,
     feedback: ProactiveFeedbackLedger? = null,
     onOpenChat: ((ProactiveProposal, String) -> Unit)? = null,
     summarizer: (suspend (List<NotificationRecord>) -> String?)? = null,
@@ -1327,7 +1328,7 @@ fun ProactiveHubScreen(
         )
     }
     if (showAdShield && adBlockShield != null) {
-        AdShieldSheet(shield = adBlockShield, onDismiss = { showAdShield = false })
+        AdShieldSheet(shield = adBlockShield, feedback = adFeedback, onDismiss = { showAdShield = false })
     }
     if (showMascotSheet) {
         MascotSkinSheet(onDismiss = { showMascotSheet = false })

@@ -7,6 +7,7 @@ import android.os.Parcelable
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.dallovers.phoneagent.AgentApplication
+import com.dallovers.phoneagent.autonomy.NotificationDecision
 import com.dallovers.phoneagent.overlay.VelaMascotOverlay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -57,7 +58,14 @@ class VelaNotificationListenerService : NotificationListenerService() {
         if (extracted.packageName in muted) return
         val label = AppLabels.get(app, extracted.packageName)
         val input = AdNotificationInput(extracted.packageName, label, extracted.title, extracted.text)
-        val blocked = app.adShieldDecider.decide(input) == AdDecision.BLOCK &&
+        // Member C's v8 four-tier brain: URGENT_NOTIFY / TODAY_DIGEST / SILENT_ARCHIVE / AD_BLOCK.
+        val classification = app.adBridge.classify(input)
+        val isAdBlock = if (app.adShieldDecider === app.adBridge) {
+            classification.decision == NotificationDecision.AD_BLOCK
+        } else {
+            app.adShieldDecider.decide(input) == AdDecision.BLOCK
+        }
+        val blocked = isAdBlock &&
             app.adBlockShield.state.value.autoCleanEnabled &&
             !app.adBlockShield.isReleased(extracted.packageName, extracted.title, extracted.text)
         if (blocked) {
@@ -67,6 +75,11 @@ class VelaNotificationListenerService : NotificationListenerService() {
                 return
             }
         }
+        // Express pickup codes (Member C's Extractor + Store): any app's courier / locker notice.
+        runCatching {
+            val parsed = app.expressExtractor.parse("${extracted.title}\n${extracted.text}")
+            parsed.pickup?.let { app.expressPickupStore.upsert(it) }
+        }
         app.notificationHistory.ingest(
             packageName = extracted.packageName,
             title = extracted.title,
@@ -75,6 +88,9 @@ class VelaNotificationListenerService : NotificationListenerService() {
             appLabel = label,
             mutedPackages = muted,
         )
+        runCatching { VelaMascotOverlay.pulseNewMessage() }
+        // Ads (when auto-clean is off) and silently-archived notifications stay in history only.
+        if (isAdBlock || classification.decision == NotificationDecision.SILENT_ARCHIVE) return
         app.proactiveHub.submit(
             source = SignalSource.NOTIFICATION,
             sourceApp = extracted.packageName,
@@ -83,7 +99,6 @@ class VelaNotificationListenerService : NotificationListenerService() {
             cooldownScope = "notification:${extracted.packageName}",
             appLabel = label,
         )
-        runCatching { VelaMascotOverlay.pulseNewMessage() }
     }
 
     /** Pulls notifications already sitting in the shade when the listener (re)connects. */

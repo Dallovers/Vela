@@ -56,6 +56,17 @@ class AdBlockShieldStoreTest {
     }
 
     @Test
+    fun confirmingAsAdDismissesWithoutRememberingToAllow() {
+        val shield = store()
+        val blocked = shield.recordBlocked("com.example.shop", "某商城", "限时秒杀", "满199减50", now)!!
+        assertTrue(shield.release(blocked.id, remember = false))
+        assertTrue(shield.recentBlocked(now).isEmpty())
+        assertFalse(shield.isReleased("com.example.shop", "限时秒杀", "满199减50"))
+        // The same content is still treated as an ad next time it arrives.
+        assertNotNull(shield.recordBlocked("com.example.shop", "某商城", "限时秒杀", "满199减50", now + 1_000))
+    }
+
+    @Test
     fun muteListAndSwitchPersistAcrossReload() {
         val file = File(temp.root, "shield.json")
         val shield = store(file)

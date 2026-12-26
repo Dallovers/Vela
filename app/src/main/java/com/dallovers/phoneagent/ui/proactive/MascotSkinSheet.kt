@@ -27,7 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.dallovers.phoneagent.overlay.MascotSkin
+import com.dallovers.phoneagent.overlay.MascotSkinEntry
 import com.dallovers.phoneagent.overlay.MascotSkinStore
 import com.dallovers.phoneagent.overlay.VelaMascotOverlay
 import com.dallovers.phoneagent.ui.components.VelaCard
@@ -124,9 +124,10 @@ internal fun MascotSkinSheet(onDismiss: () -> Unit) {
                             color = colors.textPrimary,
                         )
                         Text(
-                            text = when (skin) {
-                                is MascotSkin.SpriteGrid -> if (skin.assetDir != null) "内置奶龙" else "精灵图皮肤"
-                                is MascotSkin.AnimatedFile -> "本地动图"
+                            text = when {
+                                skin.assetBase != null -> "内置奶龙"
+                                skin.isSingleImage -> "本地动图"
+                                else -> "精灵图皮肤"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary,
@@ -163,12 +164,12 @@ internal fun MascotSkinSheet(onDismiss: () -> Unit) {
                 enabled = !busy,
                 onClick = { imagePicker.launch(arrayOf("image/gif", "image/webp", "image/png")) },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("从手机里选一张动图（GIF / WebP）") }
+            ) { Text("从手机里选一张动图（支持常见动图格式）") }
             TextButton(
                 enabled = !busy,
                 onClick = { packPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("导入喜欢的桌宠包（压缩包里有 pet.json 和精灵图）") }
+            ) { Text("换一套自己喜欢的桌宠动画（选个皮肤包）") }
             Text(
                 text = "导入的皮肤只存在这台手机上，不会上传，也不会混进 Vela 的安装包。",
                 style = MaterialTheme.typography.labelSmall,

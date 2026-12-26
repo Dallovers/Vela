@@ -37,7 +37,12 @@ import android.widget.Toast
 import com.dallovers.phoneagent.AgentApplication
 import com.dallovers.phoneagent.MainActivity
 import com.dallovers.phoneagent.R
+import com.dallovers.phoneagent.autonomy.MascotSkinManifest
+import com.dallovers.phoneagent.autonomy.MascotState
 import com.dallovers.phoneagent.autonomy.QuietHours
+import com.dallovers.phoneagent.autonomy.SkinKind
+import com.dallovers.phoneagent.autonomy.WatchdogCreationResult
+import com.dallovers.phoneagent.autonomy.WatchdogEngine
 import com.dallovers.phoneagent.proactive.AppLabels
 import com.dallovers.phoneagent.proactive.AutonomyLevel
 import com.dallovers.phoneagent.proactive.CalendarDraft
@@ -48,6 +53,7 @@ import com.dallovers.phoneagent.proactive.ProactiveRuntime
 import com.dallovers.phoneagent.proactive.ProactiveSignalPolicy
 import com.dallovers.phoneagent.proactive.ReconConfig
 import com.dallovers.phoneagent.proactive.SignalSource
+import com.dallovers.phoneagent.proactive.WebSnippetPolicy
 import java.time.ZonedDateTime
 
 /** Mascot moods mapped onto the nailong pack: idle / thinking / working / happy / resting. */
@@ -87,8 +93,6 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
     private var actionAnimator: ValueAnimator? = null
     private var lastSnapshot = ScreenSnapshot("", "", "", emptyList())
     private var lastPanelKind: String = ""
-    private var lastWatchPlan: MascotWatchPlan? = null
-    private var lastDeadlineTitle: String = ""
 
     private val mascotWidth = dp(76)
     private val mascotHeight = dp(82)
@@ -585,55 +589,40 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
     }
 
     private fun requestWatch(snapshot: ScreenSnapshot) {
-        val plan = MascotWatchPlanner.plan(snapshot.packageName, snapshot.appLabel, snapshot.text, snapshot.urls)
-        lastWatchPlan = plan
-        if (plan.target is MascotWatchTarget.None) {
-            toast(plan.confirmation)
-            removePanel()
-            return
-        }
-        showConfirm("帮你盯着更新", plan.confirmation, "好，开始盯着", { commitWatch(plan) }, KIND_WATCH_CONFIRM)
-    }
-
-    private fun commitWatch(plan: MascotWatchPlan) {
-        removePanel()
         val app = service.application as? AgentApplication
         if (app == null) {
             toast("Vela 还没准备好，稍后再试一下")
+            removePanel()
             return
         }
-        runCatching {
-            when (val target = plan.target) {
-                is MascotWatchTarget.WebPage -> {
-                    app.proactiveStore.updateReconConfig { config ->
-                        config.copy(
-                            enabled = true,
-                            webLookupEnabled = true,
-                            webSources = (config.webSources + target.url).distinct().take(ReconConfig.MAX_WEB_SOURCES),
-                        )
-                    }
-                    runCatching { ProactiveRuntime.runReconNow(service) }
-                }
-                is MascotWatchTarget.AppReadOnly -> {
-                    app.proactiveStore.updateReconConfig { config ->
-                        config.copy(enabled = true, reconApps = config.reconApps + target.packageName)
-                    }
-                }
-                is MascotWatchTarget.NotificationsOnly -> {
-                    val store = app.proactiveStore
-                    if (store.state.value.rules.none { it.enabled && it.source == SignalSource.NOTIFICATION }) {
-                        store.addRule(
-                            title = "盯住新通知",
-                            source = SignalSource.NOTIFICATION,
-                            detail = "有新通知时先帮你留意，命中作业、截止这类提醒才说",
-                            level = AutonomyLevel.L2_PROPOSE,
-                        )
-                    }
-                }
-                MascotWatchTarget.None -> Unit
+        val engine: WatchdogEngine = app.watchdogEngine
+        val url = snapshot.urls.firstOrNull { WebSnippetPolicy.isSafePublicUrl(it) }.orEmpty()
+        val result = runCatching {
+            engine.createFromScreen(
+                packageName = snapshot.packageName,
+                appLabel = snapshot.appLabel,
+                screenText = snapshot.text,
+                detectedUrl = url,
+            )
+        }.getOrNull()
+        val column = panelColumn()
+        when (result) {
+            is WatchdogCreationResult.Created -> {
+                column.addView(panelHeader("已经帮你盯着了"))
+                column.addView(panelBody(result.confirmation))
+            }
+            is WatchdogCreationResult.Rejected -> {
+                column.addView(panelHeader("这个没法盯"))
+                column.addView(panelBody(result.reason))
+            }
+            null -> {
+                toast("刚才没看明白这一页，再点我试一下")
+                removePanel()
+                return
             }
         }
-        toast(plan.doneMessage.ifBlank { "记下了" })
+        column.addView(panelButton("好，知道了", emphasized = true) { removePanel() })
+        showPanel(column, KIND_WATCH_CONFIRM)
     }
 
     private fun requestReminder(snapshot: ScreenSnapshot) {
@@ -643,7 +632,6 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
             return
         }
         val title = snapshot.titleCandidate()
-        lastDeadlineTitle = title
         val deadline = runCatching { DeadlineParser.find(snapshot.text, ZonedDateTime.now()) }.getOrNull()
         if (deadline != null) {
             showConfirm(
@@ -782,12 +770,12 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
         private val dstRect = RectF()
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
-        private var skin: MascotSkin? = null
+        private var skinEntry: MascotSkinEntry? = null
+        private var manifest: MascotSkinManifest? = null
         private var spriteBitmap: Bitmap? = null
         private var animated: Drawable? = null
         private var mood: MascotMood = MascotMood.IDLE
         private var dragging = false
-        private var walkDirection = 0
         private var longPressed = false
         private var downRawX = 0f
         private var downRawY = 0f
@@ -803,24 +791,25 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
 
         fun isDraggingNow(): Boolean = dragging
 
-        fun loadSkin(newSkin: MascotSkin) {
+        fun loadSkin(newSkin: MascotSkinEntry) {
             recycleGraphics()
-            skin = newSkin
-            when (newSkin) {
-                is MascotSkin.SpriteGrid -> spriteBitmap = skinStore.loadBitmap(newSkin)
-                is MascotSkin.AnimatedFile -> {
-                    val drawable = runCatching {
-                        ImageDecoder.decodeDrawable(ImageDecoder.createSource(newSkin.file))
-                    }.getOrNull()
-                    animated = drawable
-                    if (drawable != null) {
-                        drawable.setCallback(this)
-                        if (drawable is AnimatedImageDrawable) {
-                            drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                            runCatching { drawable.start() }
-                        }
+            skinEntry = newSkin
+            manifest = newSkin.manifest
+            if (newSkin.isSingleImage) {
+                val file = skinStore.animatedFile(newSkin)
+                val drawable = file?.let { source ->
+                    runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(source)) }.getOrNull()
+                }
+                animated = drawable
+                if (drawable != null) {
+                    drawable.setCallback(this)
+                    if (drawable is AnimatedImageDrawable) {
+                        drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                        runCatching { drawable.start() }
                     }
                 }
+            } else {
+                spriteBitmap = skinStore.loadBitmap(newSkin)
             }
             invalidate()
         }
@@ -855,28 +844,40 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
         }
 
         override fun onDraw(canvas: Canvas) {
-            val currentSkin = skin ?: return
-            when (currentSkin) {
-                is MascotSkin.SpriteGrid -> drawGrid(canvas, currentSkin)
-                is MascotSkin.AnimatedFile -> drawAnimated(canvas)
+            val currentManifest = manifest ?: return
+            when (currentManifest.kind) {
+                SkinKind.SPRITESHEET -> drawGrid(canvas, currentManifest)
+                SkinKind.SINGLE_IMAGE -> drawAnimated(canvas)
             }
         }
 
-        private fun drawGrid(canvas: Canvas, grid: MascotSkin.SpriteGrid) {
+        private fun drawGrid(canvas: Canvas, skin: MascotSkinManifest) {
             val bitmap = spriteBitmap ?: return
             if (bitmap.isRecycled) return
-            val spec = grid.spec
-            val cellW = bitmap.width / spec.columns
-            val cellH = bitmap.height / spec.rows
-            if (cellW <= 0 || cellH <= 0) return
-            val action = spec.action(actionForCurrentMood())
-            val frames = action.frames.coerceAtLeast(1)
-            val frame = if (action.fps <= 0f) 0 else {
-                ((SystemClock.uptimeMillis() % (1000L * frames).coerceAtLeast(1L)) * action.fps / 1000f).toInt() % frames
+            val state = mascotStateFor(mood)
+            val action = skin.actionFor(state)
+            val frames = action.frameCount.coerceAtLeast(1)
+            val sleeping = mood == MascotMood.SLEEPING
+            val tick = if (sleeping || action.fps <= 0) 0 else {
+                ((SystemClock.uptimeMillis() * action.fps / 1000L) % frames).toInt()
             }
-            val col = frame.coerceIn(0, spec.columns - 1)
-            val row = action.row.coerceIn(0, spec.rows - 1)
-            srcRect.set(col * cellW, row * cellH, (col + 1) * cellW, (row + 1) * cellH)
+            val frame = action.frameAt(tick)
+            var cellW = skin.cellWidth
+            var cellH = skin.cellHeight
+            if (cellW <= 0 || cellH <= 0 ||
+                frame.column * cellW + cellW > bitmap.width || frame.row * cellH + cellH > bitmap.height
+            ) {
+                // Manifest cell size does not match this bitmap: fall back to an even grid.
+                cellW = bitmap.width / skin.columns.coerceAtLeast(1)
+                cellH = bitmap.height / skin.rows.coerceAtLeast(1)
+            }
+            if (cellW <= 0 || cellH <= 0) return
+            val col = (frame.column % skin.columns.coerceAtLeast(1)).coerceAtLeast(0)
+            val row = (frame.row % skin.rows.coerceAtLeast(1)).coerceAtLeast(0)
+            val left = col * cellW
+            val top = row * cellH
+            if (left + cellW > bitmap.width || top + cellH > bitmap.height) return
+            srcRect.set(left, top, left + cellW, top + cellH)
             val vw = width.toFloat()
             val vh = height.toFloat()
             if (vw <= 0f || vh <= 0f) return
@@ -885,8 +886,8 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
             val dh = cellH * scale
             dstRect.set((vw - dw) / 2f, (vh - dh) / 2f, (vw + dw) / 2f, (vh + dh) / 2f)
             canvas.drawBitmap(bitmap, srcRect, dstRect, paint)
-            if (action.fps > 0f) {
-                postInvalidateDelayed((1000f / action.fps).toLong().coerceAtLeast(33L))
+            if (!sleeping && action.fps > 0) {
+                postInvalidateDelayed((1000L / action.fps).coerceAtLeast(33L))
             }
         }
 
@@ -906,13 +907,12 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
             drawable.draw(canvas)
         }
 
-        private fun actionForCurrentMood(): String = when {
-            walkDirection != 0 -> if (walkDirection > 0) "walkRight" else "walkLeft"
-            mood == MascotMood.HAPPY -> "happy"
-            mood == MascotMood.THINKING -> "thinking"
-            mood == MascotMood.WORKING -> "working"
-            mood == MascotMood.SLEEPING -> "rest"
-            else -> "idle"
+        private fun mascotStateFor(current: MascotMood): MascotState = when (current) {
+            MascotMood.IDLE -> MascotState.IDLE
+            MascotMood.THINKING -> MascotState.THINKING
+            MascotMood.WORKING -> MascotState.WORKING
+            MascotMood.HAPPY -> MascotState.HAPPY
+            MascotMood.SLEEPING -> MascotState.SLEEPING
         }
 
         // Drawable.Callback — AnimatedImageDrawable asks us to redraw on every frame.
@@ -944,7 +944,6 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
                     downParamY = params.y
                     dragging = false
                     longPressed = false
-                    walkDirection = 0
                     cancelHalfHide()
                     removeCallbacks(longPressRunnable)
                     postDelayed(longPressRunnable, LONG_PRESS_MS)
@@ -965,15 +964,6 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
                         params.x = (downParamX + dx.toInt()).coerceIn(minX, maxX)
                         params.y = (downParamY + dy.toInt()).coerceIn(0, maxY)
                         runCatching { wm.updateViewLayout(this, params) }
-                        val newDirection = when {
-                            dx > touchSlop -> 1
-                            dx < -touchSlop -> -1
-                            else -> 0
-                        }
-                        if (newDirection != walkDirection) {
-                            walkDirection = newDirection
-                            invalidate()
-                        }
                     }
                     return true
                 }
@@ -981,8 +971,6 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
                     removeCallbacks(longPressRunnable)
                     val wasDragging = dragging
                     dragging = false
-                    walkDirection = 0
-                    invalidate()
                     if (longPressed) {
                         longPressed = false
                         return true

@@ -181,9 +181,14 @@ class AdBlockShieldStore(
      * so the same notification is never cleared again. Returns true when a record was found.
      */
     @Synchronized
-    fun release(recordId: String): Boolean {
+    fun release(recordId: String, remember: Boolean = true): Boolean {
         val target = _state.value.blocked.firstOrNull { it.id == recordId } ?: return false
-        val keys = (listOf(target.id) + _state.value.releasedKeys.filterNot { it == target.id }).take(MAX_RELEASED_KEYS)
+        val keys = if (remember) {
+            (listOf(target.id) + _state.value.releasedKeys.filterNot { it == target.id }).take(MAX_RELEASED_KEYS)
+        } else {
+            // Owner confirmed it really is an ad: drop it from the inbox without whitelisting it.
+            _state.value.releasedKeys
+        }
         _state.value = _state.value.copy(
             blocked = _state.value.blocked.filterNot { it.id == target.id },
             releasedKeys = keys,
