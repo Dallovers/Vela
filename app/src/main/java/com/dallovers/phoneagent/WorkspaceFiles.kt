@@ -37,6 +37,8 @@ class WorkspaceFiles(private val root: File, private val phoneBase: String? = nu
 
     internal fun existingFile(path: String): File = resolve(path).also { check(it.isFile && it.canRead()) { "文件已移动或不可读取" } }
 
+    fun exists(path: String): Boolean = runCatching { resolve(path).isFile }.getOrDefault(false)
+
     private fun bytes(path: String): ByteArray {
         val file = if (phoneBase == null) resolve(path) else existingFile(path)
         require(file.length() <= MAX_BYTES) { "仅支持 1 MB 以内的文本，可使用其他应用打开" }
@@ -119,8 +121,20 @@ class WorkspaceFiles(private val root: File, private val phoneBase: String? = nu
                 try {
                     temp.outputStream().use { it.write(data); it.fd.sync() }
                     check(read(name) == expected) { "保存期间原文件已变化" }
-                    java.nio.file.Files.move(temp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    try {
+                        java.nio.file.Files.move(
+                            temp.toPath(),
+                            target.toPath(),
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                        java.nio.file.Files.move(
+                            temp.toPath(),
+                            target.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    }
                 } finally { temp.delete() }
             }
         } else {
@@ -131,6 +145,43 @@ class WorkspaceFiles(private val root: File, private val phoneBase: String? = nu
             catch (error: Exception) { atomic.failWrite(stream); throw error }
         }
     }
+
+    fun importStream(name: String, input: java.io.InputStream): Long {
+        validateRelativePath(name)
+        val target = resolve(name)
+        check(target.parentFile?.isDirectory == true) { "上级文件夹不存在" }
+        require(!target.exists()) { "已有同名文件，请换个名字" }
+        val temp = File.createTempFile(".vela-import-", ".tmp", target.parentFile)
+        var total = 0L
+        try {
+            temp.outputStream().use { out ->
+                val buffer = ByteArray(16384)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    require(total <= MAX_READ_BYTES) { "单文件最大支持 50 MB" }
+                    out.write(buffer, 0, read)
+                }
+            }
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = false)
+                temp.delete()
+            }
+            return total
+        } catch (failure: Exception) {
+            temp.delete()
+            throw failure
+        }
+    }
+
+    fun deleteInternal(path: String) {
+        require(phoneBase == null) { "为保护原文件，不支持直接删除手机目录中的文件" }
+        validateRelativePath(path)
+        val target = resolve(path)
+        if (target.isFile) target.delete()
+    }
+
     companion object {
         const val MAX_READ_BYTES = 50L * 1024 * 1024
         const val MAX_BYTES = 1024 * 1024

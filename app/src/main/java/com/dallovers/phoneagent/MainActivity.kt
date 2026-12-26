@@ -1,55 +1,105 @@
 package com.dallovers.phoneagent
 
-import android.content.Intent
 import android.content.ClipboardManager
+import android.content.Intent
 import android.os.Bundle
-import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import android.widget.Toast
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dallovers.phoneagent.autonomy.MailAccountStore
+import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
+import com.dallovers.phoneagent.autonomy.SafetyDecisionTracker
+import com.dallovers.phoneagent.autonomy.SafetyHabitAdvisor
+import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
+import com.dallovers.phoneagent.memory.OwnerMemoryStore
+import com.dallovers.phoneagent.proactive.NotificationHistoryStore
+import com.dallovers.phoneagent.proactive.ProactiveFeedbackLedger
+import com.dallovers.phoneagent.proactive.ProactiveNarrator
+import com.dallovers.phoneagent.proactive.ProactiveNotifications
+import com.dallovers.phoneagent.proactive.ProactiveStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import com.dallovers.phoneagent.secondary.ExecutionChannel
+import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
+import com.dallovers.phoneagent.secondary.SecondaryPeekBottomSheet
+import com.dallovers.phoneagent.ui.components.LocalQuickPermissionShellBridge
+import com.dallovers.phoneagent.ui.components.VelaBottomNavBar
+import com.dallovers.phoneagent.ui.components.VelaCard
+import com.dallovers.phoneagent.ui.components.VelaNavDestination
+import com.dallovers.phoneagent.ui.components.VelaSecondaryBanner
+import com.dallovers.phoneagent.ui.control.PhoneControlScreen
+import com.dallovers.phoneagent.ui.demo.VelaDemoPlaybook
+import com.dallovers.phoneagent.ui.demo.VelaDemoStudioSheet
+import com.dallovers.phoneagent.ui.drawer.VelaNavigationDrawerSheet
+import com.dallovers.phoneagent.ui.files.FilesAndMemoryScreen
+import com.dallovers.phoneagent.ui.proactive.ProactiveHubScreen
+import com.dallovers.phoneagent.ui.settings.VelaAllFeaturesScreen
+import com.dallovers.phoneagent.ui.settings.VelaSettingsScreen
+import com.dallovers.phoneagent.ui.theme.VelaDarkColorScheme
+import com.dallovers.phoneagent.ui.theme.VelaLightColorScheme
+import com.dallovers.phoneagent.ui.theme.VelaTheme
+import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val pendingRoute = MutableStateFlow<String?>(null)
+    private val pendingProposal = MutableStateFlow<String?>(null)
+
+    override fun onResume() {
+        super.onResume()
+        (application as AgentApplication).controller.setForeground(true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        (application as AgentApplication).controller.setForeground(false)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         openSession(intent, (application as AgentApplication).controller)
     }
+
     override fun dump(prefix: String, fd: java.io.FileDescriptor?, writer: java.io.PrintWriter, args: Array<out String>?) {
         super.dump(prefix, fd, writer, args)
         (application as AgentApplication).controller.dump(writer)
@@ -61,32 +111,64 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
-        val controller = (application as AgentApplication).controller
-        openSession(intent, controller)
-        setContent { AgentScreen(controller) }
+        val app = application as AgentApplication
+        openSession(intent, app.controller)
+        setContent {
+            CompositionLocalProvider(
+                LocalQuickPermissionShellBridge provides app.secondaryEngine.shizukuBridge,
+            ) {
+                AgentScreen(
+                    controller = app.controller,
+                    proactiveStore = app.proactiveStore,
+                    memoryStore = app.ownerMemoryStore,
+                    shortTermMemoryStore = app.shortTermMemoryStore,
+                    feedbackTracker = app.feedbackTracker,
+                    safetyDecisionTracker = app.safetyDecisionTracker,
+                    safetyHabitAdvisor = app.safetyHabitAdvisor,
+                    mailAccountStore = app.mailAccountStore,
+                    secondaryEngine = app.secondaryEngine,
+                    notificationHistory = app.notificationHistory,
+                    feedbackLedger = app.feedbackLedger,
+                    narrator = app.proactiveNarrator,
+                    proactiveNotifications = app.proactiveNotifications,
+                    pendingRoute = pendingRoute,
+                    pendingProposal = pendingProposal,
+                )
+            }
+        }
     }
 
     private fun openSession(intent: Intent, controller: AgentController) {
+        val targetRoute = intent.getStringExtra(ProactiveNotifications.EXTRA_OPEN_ROUTE)
+        if (targetRoute == ProactiveNotifications.ROUTE_PROACTIVE) {
+            pendingRoute.value = VelaRoute.PROACTIVE.id
+            pendingProposal.value = intent.getStringExtra(ProactiveNotifications.EXTRA_PROPOSAL_ID)
+                ?.takeIf { it.isNotBlank() }
+            return
+        }
         intent.getStringExtra("questionSessionId")?.let(controller::openQuestionSession)
             ?: intent.getStringExtra("sessionId")?.let(controller::selectSession)
     }
 }
 
-internal val AgentColors = lightColorScheme(
-    primary = Color(0xFF4965AC), onPrimary = Color.White,
-    primaryContainer = Color(0xFFE5EBFB), onPrimaryContainer = Color(0xFF243B72),
-    background = Color(0xFFF7F8FA), surface = Color(0xFFFEFEFF),
-    surfaceVariant = Color(0xFFEBEEF5), onSurface = Color(0xFF202634),
-    onSurfaceVariant = Color(0xFF606A7D), outline = Color(0xFFC6CDDA), error = Color(0xFFAB3546),
-)
+internal val AgentColors = VelaLightColorScheme
+internal val AgentDarkColors = VelaDarkColorScheme
 
-internal val AgentDarkColors = darkColorScheme(
-    primary = Color(0xFFA4BCF8), onPrimary = Color(0xFF1D3157),
-    primaryContainer = Color(0xFF344260), onPrimaryContainer = Color(0xFFE3E9FC),
-    background = Color(0xFF191C22), surface = Color(0xFF242830),
-    surfaceVariant = Color(0xFF2D323C), onSurface = Color(0xFFE7EAF2),
-    onSurfaceVariant = Color(0xFFB0B7C6), outline = Color(0xFF667187), error = Color(0xFFFFB1B9),
-)
+internal enum class VelaRoute(val id: String, val title: String, val isPrimaryTab: Boolean) {
+    CHAT("chat", "对话", true),
+    PROACTIVE("proactive", "主动中心", true),
+    FILES("files", "文件与记忆", true),
+    SETTINGS("settings", "设置", true),
+    CONTROL("control", "手机操控与副屏", false),
+    ALL_FEATURES("all_features", "全部功能", false),
+    MODELS("models", "模型设置", false),
+    APPEARANCE("appearance", "外观主题", false),
+    LOGS("logs", "运行记录", false);
+
+    companion object {
+        fun fromId(id: String): VelaRoute = entries.firstOrNull { it.id == id } ?: CHAT
+    }
+}
 
 internal fun SessionStatus.label(): String = when (this) {
     SessionStatus.READY -> "待处理"
@@ -109,8 +191,27 @@ internal fun TaskStatus.label(): String = when (this) {
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-private fun AgentScreen(controller: AgentController) {
+private fun AgentScreen(
+    controller: AgentController,
+    proactiveStore: ProactiveStore,
+    memoryStore: OwnerMemoryStore,
+    shortTermMemoryStore: ShortTermMemoryStore,
+    feedbackTracker: ProposalFeedbackTracker,
+    safetyDecisionTracker: SafetyDecisionTracker,
+    safetyHabitAdvisor: SafetyHabitAdvisor,
+    mailAccountStore: MailAccountStore,
+    secondaryEngine: SecondaryDisplayEngine,
+    notificationHistory: NotificationHistoryStore,
+    feedbackLedger: ProactiveFeedbackLedger,
+    narrator: ProactiveNarrator,
+    proactiveNotifications: ProactiveNotifications,
+    pendingRoute: MutableStateFlow<String?>,
+    pendingProposal: MutableStateFlow<String?>,
+) {
     val state by controller.state.collectAsStateWithLifecycle()
+    val proactiveSnapshot by proactiveStore.state.collectAsStateWithLifecycle()
+    val ownerProfile by memoryStore.profile.collectAsStateWithLifecycle()
+    val secondarySnapshot by secondaryEngine.snapshot.collectAsStateWithLifecycle()
     val initial = remember { controller.loadSettings() }
     var endpoint by rememberSaveable { mutableStateOf(initial.endpoint) }
     var model by rememberSaveable { mutableStateOf(initial.model) }
@@ -118,18 +219,34 @@ private fun AgentScreen(controller: AgentController) {
     var key by remember { mutableStateOf(initial.apiKey) }
     var showKey by remember { mutableStateOf(false) }
     var keyPasteMessage by remember { mutableStateOf<String?>(null) }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var routeId by rememberSaveable { mutableStateOf(VelaRoute.CHAT.id) }
+    var previousRouteId by rememberSaveable { mutableStateOf(VelaRoute.CHAT.id) }
+    var filesSegment by rememberSaveable { mutableIntStateOf(0) }
+    val route = VelaRoute.fromId(routeId)
+    fun navigateTo(target: VelaRoute) {
+        if (target.id != routeId) {
+            previousRouteId = routeId
+            routeId = target.id
+        }
+    }
+    fun navigateBack() {
+        val backTarget = when (route) {
+            VelaRoute.CONTROL, VelaRoute.MODELS, VelaRoute.APPEARANCE, VelaRoute.LOGS ->
+                if (previousRouteId == VelaRoute.SETTINGS.id) VelaRoute.SETTINGS else VelaRoute.CHAT
+            else -> VelaRoute.CHAT
+        }
+        routeId = backTarget.id
+    }
     var menu by remember { mutableStateOf(false) }
     var detail by rememberSaveable { mutableIntStateOf(-1) }
     var search by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableIntStateOf(0) }
-    var accessibilityHelp by rememberSaveable { mutableStateOf<String?>(null) }
-    var advancedPhone by rememberSaveable { mutableStateOf(false) }
     var appearance by remember { mutableStateOf(controller.appearance()) }
     var profiles by remember { mutableStateOf(controller.modelProfiles()) }
     var profileName by rememberSaveable { mutableStateOf("") }
     var workspacePicker by remember { mutableStateOf(false) }
     var modelPicker by remember { mutableStateOf(false) }
+    var showDemoStudio by rememberSaveable { mutableStateOf(false) }
     var profileDelete by remember { mutableStateOf<ModelProfile?>(null) }
     var filesDirty by remember { mutableStateOf(false) }
     var filesBack by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -137,356 +254,712 @@ private fun AgentScreen(controller: AgentController) {
     var managing by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var deleteIds by remember { mutableStateOf(emptySet<String>()) }
+
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var envTick by remember { mutableIntStateOf(0) }
+    var showSecondaryPeek by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) envTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(envTick, state.connected) {
+        secondaryEngine.refreshEnvironment()
+    }
+    val secondaryStatus = secondarySnapshot.displayStatus
+    val serviceAvailability = remember(envTick, state.connected) {
+        if (state.connected) ServiceAvailability.READY
+        else ServiceAvailabilityRules.of(false, context.enabledAccessibilityPackages(), context.packageName)
+    }
+    val setupChecklist = remember(endpoint, model, key, serviceAvailability, ownerProfile) {
+        VelaDemoPlaybook.evaluateSetup(endpoint, model, key, serviceAvailability, ownerProfile)
+    }
+
     val useProfile: (ModelProfile) -> Unit = { profile ->
         if (!state.running && controller.saveSettings(profile.settings)) {
-            endpoint = profile.settings.endpoint; model = profile.settings.model
-            key = profile.settings.apiKey; thinking = profile.settings.thinking; modelPicker = false
+            endpoint = profile.settings.endpoint
+            model = profile.settings.model
+            key = profile.settings.apiKey
+            thinking = profile.settings.thinking
+            modelPicker = false
         }
     }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val drawerFocus = LocalFocusManager.current
     val uiScope = rememberCoroutineScope()
-    val context = LocalContext.current
     val settings = ModelSettings(endpoint.trim(), model.trim(), key, thinking)
-    val exportLogs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        if (uri != null) uiScope.launch {
-            val ok = runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(controller.exportRunLogs().toByteArray(Charsets.UTF_8)) } ?: error("无法写入")
-            } }.isSuccess
-            Toast.makeText(context, if (ok) "诊断日志已导出" else "日志导出失败，请换一个位置", Toast.LENGTH_SHORT).show()
+    val proactiveResponder = remember(controller, proactiveStore, notificationHistory, memoryStore, shortTermMemoryStore) {
+        ProactiveChatResponder(
+            controller = controller,
+            store = proactiveStore,
+            notificationHistory = notificationHistory,
+            ownerSummary = {
+                buildString {
+                    val longTerm = memoryStore.profile.value.toPromptSummary()
+                    if (longTerm.isNotBlank()) append(longTerm)
+                    val shortLines = runCatching { shortTermMemoryStore.promptLines() }.getOrDefault(emptyList())
+                    if (shortLines.isNotEmpty()) {
+                        if (isNotEmpty()) append("\n")
+                        append("【主人近期在忙】\n")
+                        append(shortLines.joinToString("\n"))
+                    }
+                }
+            },
+        )
+    }
+    val sendProactivePrompt: (String, ConversationMode) -> Unit = { raw, targetMode ->
+        controller.selectSession(null)
+        routeId = VelaRoute.CHAT.id
+        val ownerContext = ownerProfile.toPromptSummary()
+        val prompt = buildString {
+            append(raw)
+            if (ownerContext.isNotBlank()) {
+                append("\n\n【主人记忆参考】\n")
+                append(ownerContext)
+            }
+        }
+        if (!controller.sendMessage(prompt, settings, mode = targetMode)) {
+            controller.saveDraft(null, null, raw)
+            Toast.makeText(context, "已填入建议指令，请确认模型配置后发送", Toast.LENGTH_SHORT).show()
         }
     }
-    BackHandler(enabled = tab != 0) { tab = 0 }
+    val exportLogs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) uiScope.launch {
+            val ok = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(controller.exportRunLogs().toByteArray(Charsets.UTF_8)) } ?: error("无法写入")
+                }
+            }.isSuccess
+            Toast.makeText(context, if (ok) "运行记录已导出" else "导出失败，请换个位置再试", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    BackHandler(enabled = route != VelaRoute.CHAT) {
+        if (route == VelaRoute.FILES && filesBack != null && filesDirty) filesBack?.invoke()
+        else navigateBack()
+    }
     LaunchedEffect(drawer.currentValue) { if (drawer.currentValue == DrawerValue.Closed) drawerFocus.clearFocus() }
-    LaunchedEffect(state.selectedSessionId, state.questionNavigation) { tab = 0; detail = -1 }
+    LaunchedEffect(state.selectedSessionId, state.questionNavigation) {
+        // Proactive-side in-place execution selects its own session; keep the owner on the chat page.
+        if (pendingRoute.value == null && routeId != VelaRoute.PROACTIVE.id) {
+            routeId = VelaRoute.CHAT.id
+            detail = -1
+        }
+    }
+    val requestedRoute by pendingRoute.collectAsStateWithLifecycle()
+    val requestedFocusProposal by pendingProposal.collectAsStateWithLifecycle()
+    LaunchedEffect(requestedRoute) {
+        if (requestedRoute != null) {
+            routeId = requestedRoute!!
+            detail = -1
+            pendingRoute.value = null
+        }
+    }
+
     val useDark = appearance == "dark" || appearance == "system" && isSystemInDarkTheme()
     SideEffect {
         val bars = if (useDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-            else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
         (context as? ComponentActivity)?.enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
     }
-    MaterialTheme(colorScheme = if (useDark) AgentDarkColors else AgentColors) {
-        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-        if (deleteIds.isNotEmpty()) AlertDialog(onDismissRequest = { deleteIds = emptySet() }, title = { Text("删除 ${deleteIds.size} 个对话？") },
-            text = { Text("会删除所选对话的消息、问题和进度。工作区文件会保留。") },
-            confirmButton = { TextButton(onClick = { controller.deleteSessions(deleteIds); selectedIds = selectedIds - deleteIds; deleteIds = emptySet() }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { deleteIds = emptySet() }) { Text("取消") } })
+
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    VelaTheme(darkTheme = useDark) {
+        val colors = VelaThemeTokens.colors
+        if (deleteIds.isNotEmpty()) AlertDialog(
+            onDismissRequest = { deleteIds = emptySet() },
+            title = { Text("删除 ${deleteIds.size} 个对话？") },
+            text = { Text("会删除所选对话的消息、问题和进度，文件夹里的文件会保留。") },
+            confirmButton = {
+                TextButton(onClick = { controller.deleteSessions(deleteIds); selectedIds = selectedIds - deleteIds; deleteIds = emptySet() }) {
+                    Text("删除", color = colors.danger)
+                }
+            },
+            dismissButton = { TextButton(onClick = { deleteIds = emptySet() }) { Text("取消") } },
+        )
         if (workspacePicker) WorkspacePickerSheet(controller, state, onDismiss = { workspacePicker = false })
-        if (modelPicker) ModalBottomSheet(onDismissRequest = { modelPicker = false }) {
+        if (showDemoStudio) {
+            VelaDemoStudioSheet(
+                controller = controller,
+                state = state,
+                proactiveStore = proactiveStore,
+                memoryStore = memoryStore,
+                secondaryStatus = secondaryStatus,
+                onDismiss = { showDemoStudio = false },
+                onNavigateToProactive = { navigateTo(VelaRoute.PROACTIVE) },
+                onNavigateToChat = { routeId = VelaRoute.CHAT.id },
+                onNavigateToControl = { navigateTo(VelaRoute.CONTROL); envTick++ },
+            )
+        }
+        if (showSecondaryPeek) {
+            SecondaryPeekBottomSheet(
+                engine = secondaryEngine,
+                controller = controller,
+                state = state,
+                onOpenControl = { navigateTo(VelaRoute.CONTROL); envTick++ },
+                onDismiss = { showSecondaryPeek = false },
+            )
+        }
+        if (modelPicker) ModalBottomSheet(onDismissRequest = { modelPicker = false }, containerColor = colors.surfaceCard) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("选择模型", style = MaterialTheme.typography.titleLarge)
-                Text("当前：${model.ifBlank { "尚未设置" }}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("当前：${model.ifBlank { "尚未设置" }}", color = colors.textSecondary)
                 if (profiles.isEmpty()) Text("还没有保存的配置，可以先到模型设置添加。")
                 profiles.forEach { profile ->
                     OutlinedButton(onClick = { useProfile(profile) }, enabled = !state.running, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            Text(profile.name); Text(profile.settings.model, style = MaterialTheme.typography.bodySmall)
+                            Text(profile.name)
+                            Text(profile.settings.model, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
-                TextButton(onClick = { modelPicker = false; tab = 1 }) { Text("管理模型配置") }
+                TextButton(onClick = { modelPicker = false; routeId = VelaRoute.MODELS.id }) { Text("管理模型配置") }
                 Spacer(Modifier.height(20.dp))
             }
         }
-        profileDelete?.let { profile -> AlertDialog(onDismissRequest = { profileDelete = null }, title = { Text("删除这套配置？") },
-            text = { Text("只删除已保存的“${profile.name}”，当前正在使用的配置保留。") },
-            confirmButton = { TextButton(onClick = { controller.removeModelProfile(profile.id); profiles = controller.modelProfiles(); profileDelete = null }) { Text("删除") } },
-            dismissButton = { TextButton(onClick = { profileDelete = null }) { Text("取消") } }) }
-        ModalNavigationDrawer(drawerState = drawer, drawerContent = {
-            ModalDrawerSheet(modifier = Modifier.widthIn(max = 340.dp)) {
-                    Column(Modifier.fillMaxHeight().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("对话", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
-                            TextButton(onClick = { managing = !managing; selectedIds = emptySet() }) { Text(if (managing) "完成" else "管理") }
+        profileDelete?.let { profile ->
+            AlertDialog(
+                onDismissRequest = { profileDelete = null },
+                title = { Text("删除这套配置？") },
+                text = { Text("只删除已保存的“${profile.name}”，当前正在使用的配置保留。") },
+                confirmButton = {
+                    TextButton(onClick = { controller.removeModelProfile(profile.id); profiles = controller.modelProfiles(); profileDelete = null }) { Text("删除") }
+                },
+                dismissButton = { TextButton(onClick = { profileDelete = null }) { Text("取消") } },
+            )
+        }
+
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            gesturesEnabled = route == VelaRoute.CHAT,
+            drawerContent = {
+                VelaNavigationDrawerSheet(
+                    state = state,
+                    secondaryStatus = secondaryStatus,
+                    search = search,
+                    onSearchChange = { search = it },
+                    filter = filter,
+                    onFilterChange = { filter = it },
+                    folderFilter = folderFilter,
+                    onFolderFilterChange = { folderFilter = it },
+                    managing = managing,
+                    onToggleManaging = { managing = !managing; selectedIds = emptySet() },
+                    selectedIds = selectedIds,
+                    onToggleSelect = { id ->
+                        val item = state.sessions.firstOrNull { it.id == id }
+                        if (item?.status != SessionStatus.RUNNING) {
+                            selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
                         }
-                        Button(onClick = { controller.selectSession(null); tab = 0; uiScope.launch { drawer.close() } }, modifier = Modifier.fillMaxWidth()) { Text("新对话") }
-                        OutlinedTextField(search, { search = it }, placeholder = { Text("搜索对话") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp))
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("全部", "处理中", "等我回复", "已归档").forEachIndexed { index, label ->
-                                FilterChip(selected = filter == index, onClick = { filter = index }, label = { Text(label) })
+                    },
+                    onSelectAll = { selectedIds = it },
+                    onDeleteSelected = { deleteIds = it },
+                    onNewChat = { controller.selectSession(null); routeId = VelaRoute.CHAT.id; uiScope.launch { drawer.close() } },
+                    onOpenSession = { id -> controller.selectSession(id); routeId = VelaRoute.CHAT.id; uiScope.launch { drawer.close() } },
+                    onPinSession = { s -> controller.organizeSession(s.id, s.title, s.folder, !s.pinned) },
+                    onArchiveSession = { s -> controller.archiveSession(s.id, !s.archived) },
+                    onDeleteSession = { s -> deleteIds = setOf(s.id) },
+                    onOpenControl = { navigateTo(VelaRoute.CONTROL); envTick++; uiScope.launch { drawer.close() } },
+                    onOpenAllFeatures = { navigateTo(VelaRoute.ALL_FEATURES); uiScope.launch { drawer.close() } },
+                    onOpenSettings = { navigateTo(VelaRoute.SETTINGS); envTick++; uiScope.launch { drawer.close() } },
+                    isDarkTheme = useDark,
+                    onToggleTheme = {
+                        val next = if (useDark) "light" else "dark"
+                        controller.setAppearance(next)
+                        appearance = next
+                    },
+                    serviceAvailability = serviceAvailability,
+                )
+            },
+        ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .background(colors.bgCanvas)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                // UI 2.0 Flagship Minimal Top Header (only shown for Chat and sub-pages; Proactive/Files/Settings own their clean headers)
+                if (route == VelaRoute.CHAT) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable { uiScope.launch { drawer.open() } }
+                                .semantics { contentDescription = "打开对话列表" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AgentGlyph("menu", color = colors.textPrimary, modifier = Modifier.size(21.dp))
+                        }
+
+                        val modelLabel = remember(model, thinking) {
+                            val base = when {
+                                model.isBlank() -> "选择模型"
+                                model.contains("deepseek", ignoreCase = true) -> "DeepSeek"
+                                else -> model.substringAfterLast('/').take(18)
+                            }
+                            if (model.isNotBlank() && thinking) "$base · 深度思考" else base
+                        }
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { profiles = controller.modelProfiles(); modelPicker = true }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .semantics(mergeDescendants = true) {
+                                        liveRegion = LiveRegionMode.Polite
+                                        contentDescription = "当前模型 $modelLabel，点击切换"
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = modelLabel,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                AgentGlyph("chevron_down", color = colors.textSecondary, modifier = Modifier.size(14.dp))
                             }
                         }
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(selected = folderFilter == null, onClick = { folderFilter = null }, label = { Text("所有文件夹") })
-                            FilterChip(selected = folderFilter == "", onClick = { folderFilter = "" }, label = { Text("未分类") })
-                            state.sessions.map { it.folder }.filter { it.isNotBlank() }.distinct().sorted().forEach { folder ->
-                                FilterChip(selected = folderFilter == folder, onClick = { folderFilter = folder }, label = { Text(folder) })
+
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable { controller.selectSession(null); detail = -1 }
+                                .semantics { contentDescription = "新对话" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AgentGlyph("new", color = colors.textPrimary, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                } else if (!route.isPrimaryTab) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .clickable { navigateBack() }
+                                    .semantics { contentDescription = "返回" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AgentGlyph("back", color = colors.textPrimary, modifier = Modifier.size(21.dp))
                             }
+                            Text(
+                                text = route.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
-                        val listed = state.sessions.sortedWith(compareByDescending<TaskSession> { it.pinned }.thenByDescending { it.updatedAt }).filter {
-                            (folderFilter == null || it.folder == folderFilter) &&
-                            (search.isBlank() || it.title.contains(search, true) || it.goal.contains(search, true) || it.messages.any { message -> message.text.contains(search, true) }) &&
-                            (if (filter == 3) it.archived else !it.archived && (filter == 0 || filter == 1 && it.status == SessionStatus.RUNNING || filter == 2 && it.question != null))
-                        }
-                        if (listed.isEmpty()) Text("没有找到对话", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listed, key = { it.id }) { session ->
-                            SessionListItem(session, session.id == state.selectedSessionId, managing, session.id in selectedIds,
-                                onOpen = { controller.selectSession(session.id); tab = 0; uiScope.launch { drawer.close() } },
-                                onToggle = { if (session.status != SessionStatus.RUNNING) selectedIds = if (session.id in selectedIds) selectedIds - session.id else selectedIds + session.id },
-                                onPin = { controller.organizeSession(session.id, session.title, session.folder, !session.pinned) },
-                                onArchive = { controller.archiveSession(session.id, !session.archived) }, onDelete = { deleteIds = setOf(session.id) })
-                        }
-                        }
-                        if (managing) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(onClick = { selectedIds = listed.filter { it.status != SessionStatus.RUNNING }.map { it.id }.toSet() }) { Text("全选") }
-                            TextButton(onClick = { deleteIds = selectedIds }, enabled = selectedIds.isNotEmpty()) { Text("删除（${selectedIds.size}）", color = MaterialTheme.colorScheme.error) }
-                        }
-                        HorizontalDivider()
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(onClick = { tab = 2; uiScope.launch { drawer.close() } }) { Text("手机操控") }
-                            TextButton(onClick = { tab = 5; uiScope.launch { drawer.close() } }) { Text("文件") }
-                            TextButton(onClick = { tab = 3; uiScope.launch { drawer.close() } }) { Text("日志") }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(onClick = { tab = 1; uiScope.launch { drawer.close() } }) { Text("模型设置") }
-                            TextButton(onClick = { tab = 4; uiScope.launch { drawer.close() } }) { Text("外观") }
-                        }
-                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
                     }
                 }
 
-        }) {
-        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .navigationBarsPadding().imePadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalIconButton(onClick = { if (tab == 5) filesBack?.invoke() else if (tab != 0) tab = 0 else uiScope.launch { drawer.open() } }, modifier = Modifier.size(48.dp).semantics { contentDescription = if(tab != 0) "返回" else "打开对话列表" }) {
-                    AgentGlyph(if (tab != 0) "back" else "menu")
-                }
-                Surface(onClick = { if (tab == 0 && state.selectedSessionId != null) detail = 0 }, shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surface, modifier = Modifier.weight(1f)) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                        Text(when(tab) { 1 -> "模型设置"; 2 -> "手机操控"; 3 -> "运行记录"; 4 -> "外观"; 5 -> "文件"; else -> state.sessions.firstOrNull { it.id == state.selectedSessionId }?.title ?: "新对话" },
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(if(state.running) "正在处理" else if(state.connected) "本机已连接" else "操作服务未连接", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Live Secondary Display Micro-Status Strip in Chat (shown only when connected or running, zero duplicate text)
+                if (route == VelaRoute.CHAT && (secondaryStatus.available || secondarySnapshot.runningTask || state.secondaryPracticeStatus.contains("正在"))) {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)) {
+                        VelaSecondaryBanner(
+                            text = when {
+                                secondarySnapshot.runningTask && secondarySnapshot.stepSummary.isNotBlank() ->
+                                    "副屏 #${secondaryStatus.displayId} · ${secondarySnapshot.stepSummary}"
+                                state.running && state.secondaryPracticeStatus.isNotBlank() -> state.secondaryPracticeStatus
+                                else -> "后台副屏已就绪 · ${secondaryStatus.transport}"
+                            },
+                            actionLabel = if (secondaryStatus.available) "偷看" else "管理",
+                            pulsing = state.running || secondarySnapshot.runningTask,
+                            onAction = {
+                                if (secondaryStatus.available) showSecondaryPeek = true
+                                else routeId = VelaRoute.CONTROL.id
+                            },
+                        )
                     }
                 }
-                if (tab == 0) FilledTonalIconButton(onClick = { controller.selectSession(null); detail = -1 }, modifier = Modifier.size(48.dp).semantics { contentDescription = "新对话" }) { AgentGlyph("new") }
-                Box {
-                    if (tab == 0) TextButton(onClick = { profiles = controller.modelProfiles(); modelPicker = true }) { Text(if (model.isBlank()) "选模型" else "模型 ▾") }
-                    else IconButton(onClick = { menu = true }, modifier = Modifier.semantics { contentDescription = "页面菜单" }) { AgentGlyph("more") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        listOf("对话", "模型设置", "手机操控", "运行记录", "外观", "文件").forEachIndexed { index, label ->
-                            DropdownMenuItem(text = { Text(label) }, enabled = !filesDirty, onClick = { tab = index; menu = false })
+
+                // Main Content Area
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when (route) {
+                        VelaRoute.CHAT -> Column(Modifier.fillMaxSize()) {
+                            SessionWorkspace(
+                                controller = controller,
+                                state = state,
+                                settings = settings,
+                                onModel = { profiles = controller.modelProfiles(); modelPicker = true },
+                                onPhone = { routeId = VelaRoute.CONTROL.id },
+                                detail = detail,
+                                onDetail = { detail = it },
+                                onWorkspace = { workspacePicker = true },
+                                onFiles = { id -> controller.chooseWorkspace(id); routeId = VelaRoute.FILES.id },
+                                preferredSecondary = ownerProfile.preferredChannel == ExecutionChannel.SECONDARY_DISPLAY,
+                                secondaryAvailable = secondaryStatus.available,
+                                onToggleSecondary = {
+                                    val next = if (ownerProfile.preferredChannel == ExecutionChannel.SECONDARY_DISPLAY) {
+                                        ExecutionChannel.MAIN_SCREEN
+                                    } else ExecutionChannel.SECONDARY_DISPLAY
+                                    memoryStore.setPreferredChannel(next)
+                                },
+                                setupChecklist = setupChecklist,
+                                onOpenMemory = { filesSegment = 1; navigateTo(VelaRoute.FILES) },
+                                onOpenDemoStudio = { showDemoStudio = true },
+                            )
                         }
-                    }
-                }
-            }
-            if (tab == 0) {
-                SessionWorkspace(controller, state, settings, onModel = { profiles = controller.modelProfiles(); modelPicker = true }, onPhone = { tab = 2 }, detail = detail, onDetail = { detail = it }, onWorkspace = { workspacePicker = true }, onFiles = { id -> controller.chooseWorkspace(id); tab = 5 })
-            } else if (tab == 5) {
-                key(state.activeWorkspaceId) {
-                    WorkspaceFilesPage(Modifier.weight(1f), onClose = { tab = 0 }, onDirtyChanged = { filesDirty = it }, onBackHandler = { filesBack = it },
-                        controller = controller, workspaceId = state.activeWorkspaceId,
-                        workspaceName = state.workspaces.firstOrNull { it.id == state.activeWorkspaceId }?.name ?: "工作区",
-                        onChooseWorkspace = { workspacePicker = true })
-                }
-            } else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (tab == 2 && !state.connected) {
-                    AgentCard("开启本机操作服务") {
-                        Text("助手就在这台手机上运行。首次使用需要在系统无障碍页面开启“Vela 操作服务”。")
-                        Text("OPPO 开启路径", style = MaterialTheme.typography.titleSmall)
-                        Text("1. 打开下方的系统无障碍设置\n2. 点击“已下载的应用”\n3. 找到“Vela 操作服务”并开启\n4. 返回助手，确认顶部显示服务已连接")
-                        Button(onClick = {
-                            accessibilityHelp = try {
-                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                null
-                            } catch (_: android.content.ActivityNotFoundException) {
-                                "无法自动打开，请手动前往系统设置，搜索“无障碍”，再找到“Vela 操作服务”。"
-                            } catch (_: SecurityException) {
-                                "系统限制了此入口，请手动在系统设置中搜索“无障碍”。"
-                            }
-                        }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("打开系统无障碍设置") }
-                        Text("打开的是系统授权页面；开启后请返回本应用。其他品牌的入口可能叫“已安装的服务”。",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        accessibilityHelp?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    }
-                }
-                if (tab == 2) AgentCard("任务中的提问") {
-                    Text(state.overlayStatus)
-                    Text("任务需要补充或遇到阻塞时，会在当前页面显示待答浮层；普通完成回复不会弹窗。")
-                    state.pendingPhoneQuestion()?.let { pending ->
-                        OutlinedButton(onClick = { controller.openQuestionSession(pending.id) }) { Text("打开待答会话") }
-                        OutlinedButton(onClick = { controller.refreshQuestionOverlay() }, enabled = state.connected) { Text("重新显示待答浮层") }
-                    }
-                    OutlinedButton(onClick = { controller.createRecoveryPractice() }, enabled = state.connected && !state.running && state.sessions.none { it.question != null }) { Text("检查浮层与中断恢复") }
-                }
-                if (state.running) {
-                    Text(state.status, style = MaterialTheme.typography.bodyMedium)
-                    OutlinedButton(onClick = { controller.stop("会话已暂停") }) { Text("暂停任务") }
-                }
-                if (!state.running && tab in listOf(1, 2, 3) && state.status !in listOf("操作服务已连接", "请先开启操作服务", "回复已完成", "正在回复")) {
-                    Text(state.status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                }
-                when (tab) {
-                    1 -> AgentCard("模型配置") {
-                        Text("聊天可使用文字模型；手机助手需要支持图片输入的模型。兼容 OpenAI 聊天接口。")
-                        if (profiles.isNotEmpty()) {
-                            Text("已保存的配置", style = MaterialTheme.typography.titleSmall)
-                            profiles.forEach { profile ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    OutlinedButton(onClick = { useProfile(profile) }, enabled = !state.running, modifier = Modifier.weight(1f)) {
-                                        Text(profile.name + " · " + profile.settings.model, maxLines = 2)
-                                    }
-                                    TextButton(onClick = { profileDelete = profile }, enabled = !state.running) { Text("删除") }
-                                }
-                            }
-                        }
-                        OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, enabled = !state.running,
-                            label = { Text("API 基础地址") }, placeholder = { Text("https://api.deepseek.com") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = model, onValueChange = { model = it }, enabled = !state.running,
-                            label = { Text("模型名称") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
-                            singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(value = key, onValueChange = { key = it; keyPasteMessage = null }, enabled = !state.running,
-                            label = { Text("API key") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                Row {
-                                    TextButton(onClick = {
-                                        val clipboard = context.getSystemService(ClipboardManager::class.java).primaryClip
-                                        val pasted = clipboard?.takeIf { it.itemCount > 0 }
-                                            ?.getItemAt(0)?.text?.toString()?.trim()
-                                        if (pasted.isNullOrEmpty()) {
-                                            keyPasteMessage = "剪贴板里没有文字，请先复制密钥"
-                                        } else {
-                                            key = pasted
-                                            keyPasteMessage = "密钥已粘贴，请保存配置"
-                                        }
-                                    }, enabled = !state.running) { Text("粘贴") }
-                                    TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "隐藏" else "显示") }
+
+                        VelaRoute.PROACTIVE -> ProactiveHubScreen(
+                            store = proactiveStore,
+                            secondaryStatus = secondaryStatus,
+                            onExecuteProposal = { proposal -> sendProactivePrompt(proposal.recommendedPrompt, ConversationMode.PHONE) },
+                            history = notificationHistory,
+                            feedback = feedbackLedger,
+                            onOpenChat = { _, message -> sendProactivePrompt(message, ConversationMode.CHAT) },
+                            summarizer = { records -> narrator.summarize(controller.loadSettings(), records) },
+                            chatDelegate = proactiveResponder,
+                            onTestNotification = { proactiveNotifications.notifyTestMessage() },
+                            pendingFileWrite = state.pendingFileWrite,
+                            onResolveFileWrite = { id, approved -> controller.resolveFileWrite(id, approved) },
+                            phoneRunner = ProactivePhoneRunner { request, context, onQuestion, onStep, preferSecondary ->
+                                controller.executeProactivePhoneTask(
+                                    request = request,
+                                    context = context,
+                                    onStep = onStep,
+                                    onQuestion = onQuestion,
+                                    forceChannel = if (preferSecondary) ExecutionChannel.SECONDARY_DISPLAY else null,
+                                )
+                            },
+                            quietHours = ownerProfile.quietHours,
+                            preferredSecondary = ownerProfile.preferredChannel == ExecutionChannel.SECONDARY_DISPLAY,
+                            onStopPhoneTask = { controller.stop("已停止手机操作") },
+                            focusProposalId = requestedFocusProposal,
+                            onFocusConsumed = { pendingProposal.value = null },
+                        )
+
+                        VelaRoute.CONTROL -> PhoneControlScreen(
+                            controller = controller,
+                            state = state,
+                            memoryStore = memoryStore,
+                            secondaryEngine = secondaryEngine,
+                            secondaryStatus = secondaryStatus,
+                            onRefreshEnvironment = { envTick++ },
+                            onOpenLogs = { routeId = VelaRoute.LOGS.id },
+                        )
+
+                        VelaRoute.FILES -> FilesAndMemoryScreen(
+                            controller = controller,
+                            state = state,
+                            memoryStore = memoryStore,
+                            shortTermMemoryStore = shortTermMemoryStore,
+                            feedbackTracker = feedbackTracker,
+                            selectedSegment = filesSegment,
+                            onSelectSegment = { filesSegment = it },
+                            onCloseFiles = { routeId = VelaRoute.CHAT.id },
+                            onDirtyChanged = { filesDirty = it },
+                            onBackHandler = { filesBack = it },
+                            onChooseWorkspace = { workspacePicker = true },
+                            safetyDecisionTracker = safetyDecisionTracker,
+                            safetyHabitAdvisor = safetyHabitAdvisor,
+                            mailAccountStore = mailAccountStore,
+                        )
+
+                        VelaRoute.ALL_FEATURES -> VelaAllFeaturesScreen(
+                            currentSession = state.sessions.firstOrNull { it.id == state.selectedSessionId },
+                            pendingProactiveCount = proactiveSnapshot.pendingProposals.size,
+                            secondaryAvailable = secondaryStatus.available,
+                            onOpenCurrentChat = { navigateTo(VelaRoute.CHAT) },
+                            onOpenSessionDetail = { routeId = VelaRoute.CHAT.id; detail = 0 },
+                            onOpenProactive = { navigateTo(VelaRoute.PROACTIVE) },
+                            onOpenControl = { navigateTo(VelaRoute.CONTROL); envTick++ },
+                            onOpenFiles = { filesSegment = 0; navigateTo(VelaRoute.FILES) },
+                            onOpenMemory = { filesSegment = 1; navigateTo(VelaRoute.FILES) },
+                            onOpenModels = { navigateTo(VelaRoute.MODELS) },
+                            onOpenAppearance = { navigateTo(VelaRoute.APPEARANCE) },
+                            onOpenLogs = { navigateTo(VelaRoute.LOGS) },
+                            onOpenSettings = { navigateTo(VelaRoute.SETTINGS); envTick++ },
+                            onOpenDemoStudio = { showDemoStudio = true },
+                        )
+
+                        VelaRoute.SETTINGS -> VelaSettingsScreen(
+                            state = state,
+                            currentModel = model,
+                            thinkingEnabled = thinking,
+                            appearance = appearance,
+                            activeWorkspaceName = state.workspaces.firstOrNull { it.id == state.activeWorkspaceId }?.name ?: "默认文件夹",
+                            runLogSizeBytes = controller.runLogSize(),
+                            ownerProfile = ownerProfile,
+                            proactiveSnapshot = proactiveSnapshot,
+                            secondaryStatus = secondaryStatus,
+                            onOpenModels = { navigateTo(VelaRoute.MODELS) },
+                            onOpenControl = { navigateTo(VelaRoute.CONTROL); envTick++ },
+                            onOpenProactive = { navigateTo(VelaRoute.PROACTIVE) },
+                            onOpenFiles = { filesSegment = 0; navigateTo(VelaRoute.FILES) },
+                            onOpenMemory = { filesSegment = 1; navigateTo(VelaRoute.FILES) },
+                            onOpenAppearance = { navigateTo(VelaRoute.APPEARANCE) },
+                            onOpenLogs = { navigateTo(VelaRoute.LOGS) },
+                            serviceAvailability = serviceAvailability,
+                            onOpenDemoStudio = { showDemoStudio = true },
+                        )
+
+                        VelaRoute.MODELS -> ModelSettingsContent(
+                            state = state,
+                            profiles = profiles,
+                            endpoint = endpoint,
+                            onEndpoint = { endpoint = it },
+                            model = model,
+                            onModel = { model = it },
+                            key = key,
+                            onKey = { key = it; keyPasteMessage = null },
+                            showKey = showKey,
+                            onShowKey = { showKey = !showKey },
+                            keyPasteMessage = keyPasteMessage,
+                            onPasteKey = {
+                                val clipboard = context.getSystemService(ClipboardManager::class.java).primaryClip
+                                val pasted = clipboard?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.trim()
+                                if (pasted.isNullOrEmpty()) keyPasteMessage = "剪贴板里没有文字，请先复制密钥"
+                                else {
+                                    key = pasted
+                                    keyPasteMessage = "密钥已粘贴，请保存配置"
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth())
-                        keyPasteMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                        Text("密钥加密保存在这台手机。", style = MaterialTheme.typography.bodyMedium)
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("深度思考", style = MaterialTheme.typography.titleSmall)
-                                Text("DeepSeek 官方接口适用，判断更充分，等待也会更久。", style = MaterialTheme.typography.bodySmall)
-                            }
-                            Switch(checked = thinking, onCheckedChange = { thinking = it }, enabled = !state.running,
-                                modifier = Modifier.semantics { contentDescription = "深度思考" })
-                        }
-                        Button(onClick = { controller.saveSettings(settings) }, enabled = !state.running,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("保存配置") }
-                        HorizontalDivider()
-                        OutlinedTextField(profileName, { profileName = it.take(40) }, label = { Text("配置名称") }, placeholder = { Text("比如：日常聊天、手机操控") }, enabled = !state.running,
-                            supportingText = { Text("同名配置会更新，密钥仍加密保存在本机。") }, modifier = Modifier.fillMaxWidth())
-                        OutlinedButton(onClick = {
-                            if (controller.saveModelProfile(profileName, settings)) { profiles = controller.modelProfiles(); profileName = "" }
-                        }, enabled = !state.running && profileName.isNotBlank() && endpoint.isNotBlank() && model.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("保存为常用配置") }
-                        OutlinedButton(onClick = {
-                            if (controller.saveSettings(settings)) controller.testModel(settings)
-                        }, enabled = !state.running && endpoint.isNotBlank() && model.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("测试图片请求") }
-                    }
-                    4 -> AgentCard("选择你喜欢的外观") {
-                        Text("外观立即生效，重新打开应用也会保留。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色").forEach { (value, label) ->
-                            Surface(onClick = { controller.setAppearance(value); appearance = value }, shape = RoundedCornerShape(12.dp),
-                                color = if (appearance == value) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
-                                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    RadioButton(selected = appearance == value, onClick = null); Spacer(Modifier.width(12.dp)); Text(label)
+                            thinking = thinking,
+                            onThinking = { thinking = it },
+                            profileName = profileName,
+                            onProfileName = { profileName = it.take(40) },
+                            onUseProfile = useProfile,
+                            onDeleteProfile = { profileDelete = it },
+                            onSave = { controller.saveSettings(settings) },
+                            onSaveProfile = {
+                                if (controller.saveModelProfile(profileName, settings)) {
+                                    profiles = controller.modelProfiles()
+                                    profileName = ""
                                 }
-                            }
-                        }
+                            },
+                            onTest = { if (controller.saveSettings(settings)) controller.testModel(settings) },
+                        )
+
+                        VelaRoute.APPEARANCE -> AppearanceSettingsContent(
+                            appearance = appearance,
+                            onSelect = { controller.setAppearance(it); appearance = it },
+                        )
+
+                        VelaRoute.LOGS -> RunLogsContent(
+                            controller = controller,
+                            state = state,
+                            onExport = { exportLogs.launch("PhoneAgent-运行日志.jsonl") },
+                        )
                     }
-                    2 -> {
-                        AgentCard("让助手帮你操作手机") {
-                            Text(if (state.connected) "本机操作服务已连接，可以读取屏幕并完成你交代的事。" else "开启本机操作服务后，就可以让助手帮忙看屏幕、点击和输入。")
-                            Text("第一次用？先试试练习页", style = MaterialTheme.typography.titleSmall)
-                            Text("填写一段文字，遇到问题先问你，再完成一次模拟发送。只更新本地计数。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            ActionButton("试一下本地练习", !state.running && state.connected) {
-                                context.startActivity(Intent(context, PracticeActivity::class.java))
-                            }
-                        }
-                        AgentCard("操作权限") {
-                            Text("屏幕读取、点击与输入都由本应用的“Vela 操作服务”提供。你可以随时在系统设置中关闭。", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(if (state.connected) "操作服务已连接" else "操作服务未连接", color = MaterialTheme.colorScheme.primary)
-                            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                                ActionButton("允许任务提醒", !state.running) {
-                                    (context as? ComponentActivity)?.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 41)
+                }
+
+                // Bottom 4-Tab Bar (auto-hidden when keyboard is open or inside sub-pages)
+                if (route.isPrimaryTab && !imeVisible) {
+                    VelaBottomNavBar(
+                        destinations = listOf(
+                            VelaNavDestination(VelaRoute.CHAT.id, "对话", "chat"),
+                            VelaNavDestination(VelaRoute.PROACTIVE.id, "主动", "spark", badgeCount = proactiveSnapshot.pendingProposals.size),
+                            VelaNavDestination(VelaRoute.FILES.id, "文件", "folder"),
+                            VelaNavDestination(VelaRoute.SETTINGS.id, "设置", "settings"),
+                        ),
+                        selectedId = route.id,
+                        onSelect = { targetId ->
+                            if (!filesDirty) {
+                                if (targetId == VelaRoute.CHAT.id && routeId == VelaRoute.CHAT.id) {
+                                    val current = state.sessions.firstOrNull { it.id == state.selectedSessionId }
+                                    if (current?.fileChatDirectory != null && current.messages.isEmpty() && current.tasks.isEmpty()) {
+                                        controller.deleteSession(current.id)
+                                        controller.selectSession(null)
+                                    }
                                 }
+                                routeId = targetId
+                                if (targetId == VelaRoute.SETTINGS.id) envTick++
+                            } else {
+                                Toast.makeText(context, "请先保存或放弃当前文件的修改", Toast.LENGTH_SHORT).show()
                             }
-                            Text("有问题等你回答时，允许助手提醒你。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelSettingsContent(
+    state: AgentState,
+    profiles: List<ModelProfile>,
+    endpoint: String,
+    onEndpoint: (String) -> Unit,
+    model: String,
+    onModel: (String) -> Unit,
+    key: String,
+    onKey: (String) -> Unit,
+    showKey: Boolean,
+    onShowKey: () -> Unit,
+    keyPasteMessage: String?,
+    onPasteKey: () -> Unit,
+    thinking: Boolean,
+    onThinking: (Boolean) -> Unit,
+    profileName: String,
+    onProfileName: (String) -> Unit,
+    onUseProfile: (ModelProfile) -> Unit,
+    onDeleteProfile: (ModelProfile) -> Unit,
+    onSave: () -> Unit,
+    onSaveProfile: () -> Unit,
+    onTest: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        VelaCard {
+            Text("模型配置", style = MaterialTheme.typography.titleMedium)
+            Text("日常聊天用文字模型就行；让 Vela 看屏幕、操作手机时，需要选支持图片的模型。兼容常见的 OpenAI 格式接口。", style = MaterialTheme.typography.bodySmall, color = VelaThemeTokens.colors.textSecondary)
+            if (profiles.isNotEmpty()) {
+                Text("已保存的配置", style = MaterialTheme.typography.titleSmall)
+                profiles.forEach { profile ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = { onUseProfile(profile) }, enabled = !state.running, modifier = Modifier.weight(1f)) {
+                            Text(profile.name + " · " + profile.settings.model, maxLines = 2)
                         }
-                        TextButton(onClick = { advancedPhone = !advancedPhone }) { Text(if (advancedPhone) "收起基础动作测试" else "基础动作测试") }
-                        if (advancedPhone) {
-                        AgentCard("检查基础动作") {
-                            Text("动作延迟 2 秒执行，请先切换到练习页面。")
-                            ActionButton("看看当前屏幕", !state.running && state.connected) { controller.captureScreen() }
-                            ActionButton("打开系统设置", !state.running && state.connected) { controller.manualAction(AgentAction("open_settings", "打开设置")) }
-                            ActionButton("点击屏幕中心", !state.running && state.connected) { controller.manualAction(AgentAction("tap", "点击中心", x = .5, y = .5)) }
-                            ActionButton("长按屏幕中心", !state.running && state.connected) { controller.manualAction(AgentAction("long_press", "长按中心", x = .5, y = .5, duration = 800)) }
-                            ActionButton("向下翻页", !state.running && state.connected) { controller.manualAction(AgentAction("scroll", "向下翻页", direction = "down")) }
-                            ActionButton("向上翻页", !state.running && state.connected) { controller.manualAction(AgentAction("scroll", "向上翻页", direction = "up")) }
-                            ActionButton("返回上一页", !state.running && state.connected) { controller.manualAction(AgentAction("back", "返回")) }
-                            ActionButton("回到桌面", !state.running && state.connected) { controller.manualAction(AgentAction("home", "回桌面")) }
-                            ActionButton("在已聚焦输入框填写测试文字", !state.running && state.connected) {
-                                controller.manualAction(AgentAction("type_text", "填写测试文字", text = "手机助手 Hello"))
-                            }
-                        }
-                        ScreenshotCard(state, controller::clearScreenshot)
-                        }
+                        TextButton(onClick = { onDeleteProfile(profile) }, enabled = !state.running) { Text("删除") }
                     }
-                    3 -> AgentCard("保存在手机的运行日志") {
-                        val savedLogs by produceState(initialValue = emptyList<String>(), key1 = tab) {
-                            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { controller.recentRunLogs().asReversed() }
-                        }
-                        Text("每一步的观察、决策、提交状态和服务连接会自动保存，最多保留 14 天、约 2 MB。不会保存密钥、输入正文、原始推理或截图。")
-                        Text("当前 ${controller.runLogSize()} 字节", style = MaterialTheme.typography.bodySmall)
-                        controller.runLogError()?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        OutlinedButton(onClick = { exportLogs.launch("PhoneAgent-运行日志.jsonl") }, enabled = !state.running) { Text("导出诊断日志") }
-                        Text("本次运行详情", style = MaterialTheme.typography.titleMedium)
-                        if (state.logs.isEmpty()) Text("执行任务后，这里显示最近步骤和错误信息。")
-                        state.logs.asReversed().forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                        TextButton(onClick = { controller.clearLogs() }, enabled = !state.running) { Text("清空本次显示") }
-                        HorizontalDivider()
-                        Text("最近保存的诊断事件", style = MaterialTheme.typography.titleMedium)
-                        savedLogs.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+            OutlinedTextField(
+                value = endpoint,
+                onValueChange = onEndpoint,
+                enabled = !state.running,
+                label = { Text("接口地址") },
+                placeholder = { Text("https://api.deepseek.com") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = model,
+                onValueChange = onModel,
+                enabled = !state.running,
+                label = { Text("模型名称") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = key,
+                onValueChange = onKey,
+                enabled = !state.running,
+                label = { Text("访问密钥（API Key）") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    Row {
+                        TextButton(onClick = onPasteKey, enabled = !state.running) { Text("粘贴") }
+                        TextButton(onClick = onShowKey) { Text(if (showKey) "隐藏" else "显示") }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            keyPasteMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Text("密钥只会加密保存在这台手机里。", style = MaterialTheme.typography.bodySmall, color = VelaThemeTokens.colors.textSecondary)
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("深度思考", style = MaterialTheme.typography.titleSmall)
+                    Text("DeepSeek 官方接口适用；想得更细，但要多等一会儿。", style = MaterialTheme.typography.bodySmall, color = VelaThemeTokens.colors.textSecondary)
+                }
+                Switch(checked = thinking, onCheckedChange = onThinking, enabled = !state.running, modifier = Modifier.semantics { contentDescription = "深度思考" })
+            }
+            Button(onClick = onSave, enabled = !state.running, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(999.dp)) { Text("保存配置") }
+            HorizontalDivider(color = VelaThemeTokens.colors.outlineSubtle)
+            OutlinedTextField(
+                value = profileName,
+                onValueChange = onProfileName,
+                label = { Text("配置名称") },
+                placeholder = { Text("比如：日常聊天、手机操控") },
+                enabled = !state.running,
+                supportingText = { Text("同名配置会更新，密钥仍加密保存在本机。") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedButton(
+                onClick = onSaveProfile,
+                enabled = !state.running && profileName.isNotBlank() && endpoint.isNotBlank() && model.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(999.dp),
+            ) { Text("保存为常用配置") }
+            OutlinedButton(
+                onClick = onTest,
+                enabled = !state.running && endpoint.isNotBlank() && model.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                shape = RoundedCornerShape(999.dp),
+            ) { Text("测试图片请求") }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceSettingsContent(appearance: String, onSelect: (String) -> Unit) {
+    val colors = VelaThemeTokens.colors
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        VelaCard {
+            Text("选择你喜欢的外观", style = MaterialTheme.typography.titleMedium)
+            Text("浅色是干净的瓷白色，深色是护眼的黑曜色；选好立刻生效，也会一直记住。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            listOf("system" to "跟随系统", "light" to "浅色 · 极净瓷白", "dark" to "深色 · 黑曜深墨").forEach { (value, label) ->
+                val selected = appearance == value
+                Surface(
+                    onClick = { onSelect(value) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) colors.mintContainer else colors.surfaceElevated,
+                    border = BorderStroke(1.dp, if (selected) colors.mintPulse else colors.outlineSubtle),
+                ) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = selected, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                     }
                 }
             }
         }
     }
 }
-}
-}
 
 @Composable
-private fun AgentCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            content()
-        }
+private fun RunLogsContent(controller: AgentController, state: AgentState, onExport: () -> Unit) {
+    val savedLogs by produceState(initialValue = emptyList<String>()) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { controller.recentRunLogs().asReversed() }
     }
-}
-
-@Composable
-private fun ActionButton(label: String, enabled: Boolean, onClick: () -> Unit) {
-    Surface(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge,
-                color = if(enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val colors = VelaThemeTokens.colors
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        VelaCard {
+            Text("保存在手机的运行日志", style = MaterialTheme.typography.titleMedium)
+            Text("每一步的观察、决策、提交状态和服务连接都会自动记下，最多保留 14 天、约 2 MB。不会记录密钥、你输入的内容、思考过程或截图。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            Text("当前 ${controller.runLogSize()} 字节", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+            controller.runLogError()?.let { Text(it, color = colors.danger) }
+            OutlinedButton(onClick = onExport, enabled = !state.running, shape = RoundedCornerShape(999.dp)) { Text("导出运行记录") }
+            Text("本次运行详情", style = MaterialTheme.typography.titleSmall)
+            if (state.logs.isEmpty()) Text("执行任务后，这里显示最近步骤和错误信息。", color = colors.textSecondary)
+            state.logs.asReversed().forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+            TextButton(onClick = { controller.clearLogs() }, enabled = !state.running) { Text("清空本次显示") }
+            HorizontalDivider(color = colors.outlineSubtle)
+            Text("最近记下的运行事件", style = MaterialTheme.typography.titleSmall)
+            savedLogs.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary) }
         }
-    }
-}
-
-@Composable
-private fun ScreenshotCard(state: AgentState, onClear: () -> Unit) {
-    val bitmap = state.screenshot ?: return
-    val orientation = if (bitmap.width > bitmap.height) "横屏" else "竖屏"
-    AgentCard("最近截图 · $orientation · ${bitmap.width} × ${bitmap.height}") {
-        Image(bitmap.asImageBitmap(), contentDescription = "手机最近一次屏幕截图",
-            modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp))
-        TextButton(onClick = onClear, enabled = !state.running) { Text("清除截图预览") }
     }
 }
