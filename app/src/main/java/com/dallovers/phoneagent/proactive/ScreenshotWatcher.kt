@@ -239,7 +239,7 @@ object ScreenshotWatcher {
         if (!ScreenshotOcrStitcher.needsTiling(size.height)) {
             val bitmap = decodeFull(context, uri) ?: return ""
             return try {
-                recognizeBitmap(bitmap)
+                ScreenshotOcrStitcher.composeBlocks(recognizeBlocks(bitmap))
             } finally {
                 bitmap.recycle()
             }
@@ -247,23 +247,27 @@ object ScreenshotWatcher {
         val decoder = runCatching {
             context.contentResolver.openInputStream(uri)?.use { BitmapRegionDecoder.newInstance(it, false) }
         }.getOrNull() ?: return decodeFullFallback(context, uri)
-        val parts = ArrayList<String>()
+        val tiles = ArrayList<OcrTile>()
         try {
             for (range in ScreenshotOcrStitcher.tileRanges(size.height)) {
                 val region = Rect(0, range.first, size.width, range.last + 1)
                 val tile = runCatching {
                     decoder.decodeRegion(region, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 })
                 }.getOrNull() ?: continue
-                try {
-                    parts += recognizeBitmap(tile)
+                val lines = try {
+                    ScreenshotOcrStitcher.composeLines(recognizeBlocks(tile)).map { line ->
+                        // Tile-local boxes -> full-screenshot coordinates for seam cutting.
+                        line.copy(top = line.top + range.first, bottom = line.bottom + range.first)
+                    }
                 } finally {
                     tile.recycle()
                 }
+                tiles += OcrTile(start = range.first, end = range.last + 1, lines = lines)
             }
         } finally {
             runCatching { decoder.recycle() }
         }
-        return ScreenshotOcrStitcher.stitch(parts)
+        return ScreenshotOcrStitcher.stitchTiles(tiles)
     }
 
     private suspend fun decodeFullFallback(context: Context, uri: Uri): String {
@@ -272,14 +276,14 @@ object ScreenshotWatcher {
             context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
         }.getOrNull() ?: return ""
         return try {
-            recognizeBitmap(bitmap)
+            ScreenshotOcrStitcher.composeBlocks(recognizeBlocks(bitmap))
         } finally {
             bitmap.recycle()
         }
     }
 
-    /** Runs ML Kit and rebuilds reading order from block/line boxes. */
-    private suspend fun recognizeBitmap(bitmap: Bitmap): String {
+    /** Runs ML Kit and returns its block/line boxes (bitmap-local coordinates). */
+    private suspend fun recognizeBlocks(bitmap: Bitmap): List<OcrBlockBox> {
         val blocks = suspendCancellableCoroutine { continuation ->
             runCatching {
                 recognizer.process(InputImage.fromBitmap(bitmap, 0))
@@ -289,7 +293,7 @@ object ScreenshotWatcher {
                             OcrBlockBox(
                                 block.lines.mapNotNull { line ->
                                     val box = line.boundingBox ?: return@mapNotNull null
-                                    OcrLineBox(line.text, box.top, box.left)
+                                    OcrLineBox(line.text, box.top, box.left, box.bottom)
                                 },
                             )
                         }
@@ -298,7 +302,7 @@ object ScreenshotWatcher {
                     .addOnFailureListener { if (continuation.isActive) continuation.resume(emptyList<OcrBlockBox>()) }
             }.onFailure { if (continuation.isActive) continuation.resume(emptyList<OcrBlockBox>()) }
         }
-        return ScreenshotOcrStitcher.composeBlocks(blocks)
+        return blocks
     }
 
     private fun loadState(file: File): ScanState {

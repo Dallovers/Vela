@@ -30,6 +30,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -124,11 +125,15 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
 
     fun pulseHappy() {
         handler.post {
-            if (!attached) return@post
+            if (!attached || mascotView == null) return@post
+            // While half-hidden only a sliver is on screen, so the laugh would be invisible.
+            // Peek fully out for the pulse, then tuck back to the edge once the laugh ends.
+            if (halfHidden) peekOut()
             happyUntil = SystemClock.uptimeMillis() + HAPPY_PULSE_MS
             applyMood()
             handler.removeCallbacks(moodRevertRunnable)
             handler.postDelayed(moodRevertRunnable, HAPPY_PULSE_MS + 40L)
+            if (!panelOpen) scheduleHalfHide()
         }
     }
 
@@ -340,10 +345,21 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
 
     private fun readScreen(): ScreenSnapshot {
         val roots = ArrayList<AccessibilityNodeInfo>()
-        runCatching { service.rootInActiveWindow?.let { roots += it } }
-        if (roots.isEmpty()) {
-            runCatching {
-                service.windows.orEmpty().forEach { window -> window.root?.let { roots += it } }
+        val activeRoot = runCatching { service.rootInActiveWindow }.getOrNull()
+        if (activeRoot != null) roots += activeRoot
+        // rootInActiveWindow only exposes the top-most window; in browsers / apps with a
+        // bottom sheet (e.g. "设为默认浏览器") the page behind it is a sibling application
+        // window of the same package, so collect those too (never our own overlay).
+        runCatching {
+            val activePkg = activeRoot?.packageName?.toString().orEmpty()
+            val activeWindowId = activeRoot?.windowId ?: -1
+            service.windows.orEmpty().forEach { window ->
+                if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) return@forEach
+                if (window.id == activeWindowId) return@forEach
+                val root = window.root ?: return@forEach
+                val pkg = root.packageName?.toString().orEmpty()
+                if (activePkg.isNotEmpty() && pkg != activePkg) return@forEach
+                roots += root
             }
         }
         if (roots.isEmpty()) return ScreenSnapshot("", "", "", emptyList())
@@ -595,6 +611,13 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
             removePanel()
             return
         }
+        // Never let the mascot watch Vela's own screen (the snapshot would just be this app's
+        // UI text and the "update" would be meaningless). Ask the owner to switch first.
+        if (snapshot.packageName == service.packageName || snapshot.packageName.isBlank()) {
+            toast("这是 Vela 自己的页面，先打开想让我盯着的内容再点我")
+            removePanel()
+            return
+        }
         val engine: WatchdogEngine = app.watchdogEngine
         val url = snapshot.urls.firstOrNull { WebSnippetPolicy.isSafePublicUrl(it) }.orEmpty()
         val result = runCatching {
@@ -721,14 +744,18 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
             return false
         }
         val manager = service.getSystemService(android.app.NotificationManager::class.java) ?: return false
+        // IMPORTANCE_DEFAULT (not LOW): phone ROMs (vivo/OriginOS etc.) hide LOW channels inside a
+        // collapsed "silent notifications" group, so the owner could not find the recall entry.
+        // Sound is still explicitly cleared below, so it shows quietly in the normal shade.
         val channel = android.app.NotificationChannel(
             RECALL_CHANNEL_ID,
             "桌面奶龙",
-            android.app.NotificationManager.IMPORTANCE_LOW,
+            android.app.NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
             description = "把藏在通知栏里的奶龙叫回屏幕"
             setShowBadge(false)
             setSound(null, null)
+            enableVibration(false)
         }
         manager.createNotificationChannel(channel)
         val intent = Intent(service, MainActivity::class.java)
