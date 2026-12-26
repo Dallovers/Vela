@@ -75,26 +75,34 @@ class DailyOwnerDigestEngine(
         val lines = mutableListOf<String>()
         tasks.forEachIndexed { index, task ->
             val slot = slots.getOrNull(index)
-            val slotPart = if (slot != null) "，建议放进 **${slot.label}**" else ""
+            val detailPart = if (task.detail.isNotBlank()) "：${task.detail}" else ""
+            val slotPart = if (slot != null) "，建议安排在 **${slot.label}**" else ""
             val attachmentPart = if (task.attachmentName.isNotBlank()) {
                 "，手边有《${task.attachmentName}》"
             } else ""
             val line = if (index == 0) {
-                "· **${task.title}**$slotPart$attachmentPart"
+                "· **${task.title}**$detailPart$slotPart$attachmentPart"
             } else {
-                "· ${task.title}$slotPart$attachmentPart"
+                "· ${task.title}$detailPart$slotPart$attachmentPart"
             }
             lines += shortenLine(line, 96)
         }
-        val fallback = listOf("早安，今天有 ${tasks.size} 件想先提醒你：") + lines
-            .take(2)
+        val header = if (tasks.size == 1) {
+            "早安～今天有 1 件事想先提醒你："
+        } else {
+            "早安～今天有 ${tasks.size} 件事想先提醒你："
+        }
+        val fallback = listOf(header) + lines.take(2)
         return polish(clamp(fallback), context)
     }
 
     fun generateEveningWrapUp(context: DailyDigestContext): String? {
         val done = context.completedTitles.map { it.trim() }.toSet()
         val pending = buildList {
-            addAll(context.pendingTitles.map { it.trim() }.filter { it.isNotBlank() && it !in done })
+            addAll(
+                context.pendingTitles.map { it.trim() }
+                    .filter { it.isNotBlank() && it !in done && !isNoiseTask(it) },
+            )
             priorityTasks(context).forEach { task ->
                 val alreadyDone = done.any {
                     it == task.title || it.contains(task.title.take(6)) || task.title.contains(it.take(6))
@@ -130,10 +138,16 @@ class DailyOwnerDigestEngine(
         val vocabulary = ctx.profile.courses +
             ctx.shortTermMemories.mapNotNull { it.topic.takeIf(String::isNotBlank) }
         val fused = CrossSourceSignalFusion.mergeDuplicates(ctx.signals, ctx.nowMillis, vocabulary)
-        val memoryLines = ctx.shortTermMemories.filter { !it.isExpired(ctx.nowMillis) }.map { it.content }
+        val memoryLines = ctx.shortTermMemories
+            .filter { !it.isExpired(ctx.nowMillis) }
+            .map { it.content.trim() }
+            .filter { it.isNotBlank() && !isNoiseTask(it) }
         val out = mutableListOf<DigestTask>()
         for (item in fused) {
             val signal = item.primary
+            // Vela's own scheduled-patrol briefs are operational logs, never the owner's to-dos.
+            if (signal.source == SignalSource.SCHEDULE) continue
+            if (isNoiseTask(signal.title)) continue
             val text = signal.title + " " + signal.content
             val deadline = DEADLINE_WORDS.any { text.contains(it, ignoreCase = true) }
             val nearMemory = memoryLines.any { text.contains(it.take(6)) || it.contains(signal.title.take(6)) }
@@ -150,10 +164,11 @@ class DailyOwnerDigestEngine(
                     .orEmpty()
                 core.isNotBlank() && text.contains(core)
             }?.name.orEmpty()
-            val title = cleanTitle(signal.title).let { base ->
+            val baseTitle = cleanTitle(signal.title)
+            val title = baseTitle.let { base ->
                 if (item.isMultiSource) "$base（${item.sourceSummary()}）".take(26) else base
             }
-            out += DigestTask(title, score, attachment)
+            out += DigestTask(title, score, attachment, signalDetail(signal, baseTitle))
         }
         memoryLines.forEach { content ->
             if (out.any { it.title.contains(content.take(6)) || content.contains(it.title.take(6)) }) return@forEach
@@ -163,11 +178,39 @@ class DailyOwnerDigestEngine(
         return out.distinctBy { it.title }.sortedByDescending { it.score }.take(2)
     }
 
+    /** Vela's own rules / patrol logs must never be read back to the owner as personal to-dos. */
+    private fun isNoiseTask(text: String): Boolean = NOISE_TASK.containsMatchIn(text)
+
+    /** A short detail from the notification body so a bare group name isn't left dangling. */
+    private fun signalDetail(signal: ProactiveSignal, title: String): String {
+        var detail = signal.content.trim().replace(Regex("\\s+"), " ")
+        if (detail.isBlank() || detail == signal.title.trim()) return ""
+        val rawTitle = signal.title.trim()
+        if (rawTitle.isNotEmpty() && detail.startsWith(rawTitle)) {
+            detail = detail.removePrefix(rawTitle)
+        } else if (title.isNotBlank() && detail.startsWith(title)) {
+            detail = detail.removePrefix(title)
+        }
+        detail = detail.trimStart('：', ':', '，', ',', '。', ' ', '-', '—', '·', '\n')
+        if (detail.isBlank() || detail.startsWith("http://") || detail.startsWith("https://")) return ""
+        val sentences = detail.split('。', '\n', '；', ';', '！', '!')
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+        val pick = sentences.firstOrNull { s ->
+            DEADLINE_WORDS.any { s.contains(it, ignoreCase = true) }
+        } ?: sentences.firstOrNull() ?: return ""
+        return pick.take(26)
+    }
+
     private fun polish(fallback: String, context: DailyDigestContext): String {
         if (textClient == null) return fallback
         val raw = try {
             textClient.complete(
-                "把下面这段提醒改得更像朋友随口说的（不超过120字、最多3行、保留 **重点** 标记、不新增事实、不要用性质/起因/背景/结论这类词）：\n$fallback",
+                "下面是一条给手机主人的提醒草稿。请把它改得更自然、更好懂（像朋友发来的消息），并遵守：\n" +
+                    "1. 说清楚是什么事、什么时候、要做什么；不要用「顺手提两嘴」「提两嘴」「说两句」这类让人看不懂的口水话，不要用分号把几件事挤成一句；\n" +
+                    "2. 保留草稿里的全部具体信息（事项名、时间、文件名和 **加粗** 的重点），每条事项单独一行，不新增事实、不改变原意；\n" +
+                    "3. 最多 3 行、总共不超过 120 字；不要出现「性质：/起因：/背景：/结论：」这类词。\n" +
+                    "草稿：\n$fallback",
                 timeoutMs,
             )
         } catch (t: Throwable) {
@@ -175,19 +218,41 @@ class DailyOwnerDigestEngine(
         }
         if (raw.isNullOrBlank()) return fallback
         val candidate = clamp(listOf(raw.trim()))
-        if (candidate.contains(Regex("""(性质|起因|背景|结论)："""))) return fallback
-        return candidate
+        return if (isFaithfulPolish(fallback, candidate)) candidate else fallback
     }
 
-    private fun clamp(lines: List<String>): String =
-        lines.take(3).joinToString("\n").take(120).let { ensureBalancedBold(it) }
+    /** Rejects model rewrites that lose the draft's facts or turn it into cryptic chatter. */
+    private fun isFaithfulPolish(fallback: String, candidate: String): Boolean {
+        if (candidate.isBlank()) return false
+        if (OFFICIAL_HEADER.containsMatchIn(candidate)) return false
+        if (CHATTY_FILLER.containsMatchIn(candidate)) return false
+        if (fallback.contains("**") && !candidate.contains("**")) return false
+        val bulletCount = fallback.lines().count { it.trimStart().startsWith("·") }
+        if (bulletCount >= 2) {
+            if (candidate.contains('；') || candidate.contains(';')) return false
+            if (candidate.lines().count { it.isNotBlank() } < 2) return false
+        }
+        val normalize: (String) -> String = { it.replace('：', ':').replace(Regex("\\s+"), "") }
+        val candidateFlat = normalize(candidate)
+        val clocks = Regex("""\d{1,2}:\d{2}""").findAll(normalize(fallback)).map { it.value }.toSet()
+        if (clocks.any { it !in candidateFlat }) return false
+        val titles = Regex("""《([^》]+)》""").findAll(fallback).map { normalize(it.groupValues[1]) }.toSet()
+        if (titles.any { it !in candidateFlat }) return false
+        return true
+    }
+
+    private fun clamp(lines: List<String>): String {
+        val joined = lines.take(3).joinToString("\n")
+        val cut = if (joined.length > 118) joined.take(118) else joined
+        return ensureBalancedBold(cut)
+    }
 
     private fun shortenLine(line: String, maxChars: Int): String =
         ensureBalancedBold(line.take(maxChars))
 
     private fun ensureBalancedBold(text: String): String {
         var result = text
-        if (result.count { it == '*' } % 2 != 0) result = result.dropLastWhile { it == '*' }
+        if (Regex("""\*\*""").findAll(result).count() % 2 != 0) result += "**"
         return result.trimEnd()
     }
 
@@ -203,7 +268,12 @@ class DailyOwnerDigestEngine(
         return "%02d:%02d".format(Locale.getDefault(), cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))
     }
 
-    private data class DigestTask(val title: String, val score: Int, val attachmentName: String)
+    private data class DigestTask(
+        val title: String,
+        val score: Int,
+        val attachmentName: String,
+        val detail: String = "",
+    )
 
     private companion object {
         val DEADLINE_WORDS = listOf(
@@ -211,5 +281,12 @@ class DailyOwnerDigestEngine(
             "取件", "快递", "到期", "续费", "发车", "航班", "车票", "检票", "报到", "回执",
             "导师", "教务", "面试", "会议", "待取",
         )
+        val NOISE_TASK = Regex(
+            "副屏静默|静默巡检|副屏巡检|白名单|免打扰|勿扰|通知使用权|无障碍|所有文件访问|电池优化|" +
+                "每日节奏|早安规划|晚安收尾|提醒偏好|主动规则|后台自主检索|预查|规则设置|" +
+                "(记得放|放到).{0,14}后|再提醒我|以后.{0,8}提醒",
+        )
+        val OFFICIAL_HEADER = Regex("""(性质|起因|背景|结论)：""")
+        val CHATTY_FILLER = Regex("""顺手提两嘴|提两嘴|说两嘴|顺手说两句|提一嘴|说一嘴|整两句|唠两句""")
     }
 }

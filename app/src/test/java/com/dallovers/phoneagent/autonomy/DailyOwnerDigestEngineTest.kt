@@ -193,6 +193,81 @@ class DailyOwnerDigestEngineTest {
     }
 
     @Test
+    fun morningPlanSkipsVelaOwnRulesAndExplainsBareTitles() {
+        val patrolSignal = ProactiveSignal(
+            source = SignalSource.SCHEDULE,
+            sourceApp = "system:schedule",
+            title = "每晚 20:00 副屏静默巡检 · 20:00 巡检",
+            content = "当前有 2 项待确认建议、3 条主动规则启用中。",
+            dedupKey = "patrol",
+        )
+        val plan = DailyOwnerDigestEngine().generateMorningPlan(
+            DailyDigestContext(
+                signals = listOf(patrolSignal, sig("桌游社活动报名", "今晚 7 点桌游局，报名截止今晚")),
+                profile = OwnerMemoryProfile(),
+                shortTermMemories = listOf(
+                    ShortTermMemoryItem("每晚 20:00 副屏静默巡检", "近况", now, now + 3 * 24 * 3600_000L),
+                    ShortTermMemoryItem("记得放上午 08:00 后再提醒", "近况", now, now + 3 * 24 * 3600_000L),
+                ),
+                nowMillis = now,
+            ),
+        )!!
+        assertTrue(plan.contains("桌游社活动报名"))
+        assertTrue(plan.contains("今晚 7 点桌游局"))
+        assertFalse(plan.contains("巡检"))
+        assertFalse(plan.contains("副屏"))
+        assertFalse(plan.contains("记得放"))
+        assertCleanCopy(plan)
+    }
+
+    @Test
+    fun llmPolishRejectsCrypticRunOnRewrite() {
+        val engine = DailyOwnerDigestEngine(
+            textClient = FakeClient("早啊，顺手提两嘴：桌游社报名记得放上午08:00后；每晚20:00副屏静默巡检。"),
+        )
+        val plan = engine.generateMorningPlan(
+            DailyDigestContext(
+                signals = listOf(sig("桌游社活动报名", "今晚 7 点桌游局，报名截止今晚")),
+                profile = OwnerMemoryProfile(),
+                nowMillis = now,
+            ),
+        )!!
+        assertFalse(plan.contains("顺手提两嘴"))
+        assertTrue(plan.contains("桌游社活动报名"))
+        assertTrue(plan.contains("建议安排在"))
+        assertTrue(plan.contains("今晚 7 点桌游局"))
+        assertCleanCopy(plan)
+    }
+
+    @Test
+    fun llmPolishMustKeepDraftFactsLikeTimesAndFiles() {
+        val ctx = DailyDigestContext(
+            todayEvents = listOf(
+                slot("早读", todayAt(8), 2),
+                slot("高等数学", todayAt(10), 2),
+                slot("班会", todayAt(17), 1),
+            ),
+            signals = listOf(sig("线性代数作业提醒", "线性代数作业今天截止")),
+            attachments = listOf(IndexedAttachment("线性代数-第2章讲义.pdf", "行列式")),
+            profile = OwnerMemoryProfile(),
+            nowMillis = now,
+        )
+        val draft = DailyOwnerDigestEngine().generateMorningPlan(ctx)!!
+        assertTrue(draft.contains("12:00–17:00"))
+        // Rewrite that drops the recommended time, file name and bold markers is rejected.
+        val dropped = DailyOwnerDigestEngine(textClient = FakeClient("今天记得写线性代数作业哦"))
+            .generateMorningPlan(ctx)!!
+        assertEquals(draft, dropped)
+        // A faithful rewrite that keeps time, file name and **bold** is accepted.
+        val faithful = DailyOwnerDigestEngine(
+            textClient = FakeClient("早安～**线性代数作业**今天截止，建议 **12:00–17:00** 写，手边有《线性代数-第2章讲义.pdf》"),
+        ).generateMorningPlan(ctx)!!
+        assertTrue(faithful.contains("12:00–17:00"))
+        assertFalse(faithful.contains("早安～今天有"))
+        assertCleanCopy(faithful)
+    }
+
+    @Test
     fun buildDigestReturnsCompatibleProposal() {
         val proposal = DailyOwnerDigestEngine().buildDigest(
             DigestKind.MORNING,
