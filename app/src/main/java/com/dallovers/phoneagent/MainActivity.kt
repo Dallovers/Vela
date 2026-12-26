@@ -53,6 +53,7 @@ import com.dallovers.phoneagent.autonomy.SafetyDecisionTracker
 import com.dallovers.phoneagent.autonomy.SafetyHabitAdvisor
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
+import com.dallovers.phoneagent.overlay.VelaMascotOverlay
 import com.dallovers.phoneagent.proactive.NotificationHistoryStore
 import com.dallovers.phoneagent.proactive.ProactiveFeedbackLedger
 import com.dallovers.phoneagent.proactive.ProactiveNarrator
@@ -84,6 +85,8 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val pendingRoute = MutableStateFlow<String?>(null)
     private val pendingProposal = MutableStateFlow<String?>(null)
+    /** Prompt handed over by the floating mascot: text + whether to send it right away. */
+    private val pendingMascot = MutableStateFlow<Pair<String, Boolean>?>(null)
 
     override fun onResume() {
         super.onResume()
@@ -128,17 +131,21 @@ class MainActivity : ComponentActivity() {
                     mailAccountStore = app.mailAccountStore,
                     secondaryEngine = app.secondaryEngine,
                     notificationHistory = app.notificationHistory,
+                    adBlockShield = app.adBlockShield,
+                    adFeedback = app.adFeedbackStore,
                     feedbackLedger = app.feedbackLedger,
                     narrator = app.proactiveNarrator,
                     proactiveNotifications = app.proactiveNotifications,
                     pendingRoute = pendingRoute,
                     pendingProposal = pendingProposal,
+                    pendingMascot = pendingMascot,
                 )
             }
         }
     }
 
     private fun openSession(intent: Intent, controller: AgentController) {
+        handleMascotExtras(intent)
         val targetRoute = intent.getStringExtra(ProactiveNotifications.EXTRA_OPEN_ROUTE)
         if (targetRoute == ProactiveNotifications.ROUTE_PROACTIVE) {
             pendingRoute.value = VelaRoute.PROACTIVE.id
@@ -148,6 +155,21 @@ class MainActivity : ComponentActivity() {
         }
         intent.getStringExtra("questionSessionId")?.let(controller::openQuestionSession)
             ?: intent.getStringExtra("sessionId")?.let(controller::selectSession)
+    }
+
+    /** Handles intents coming from the floating mascot: recall from the shade / hand over a prompt. */
+    private fun handleMascotExtras(intent: Intent) {
+        if (intent.getBooleanExtra(VelaMascotOverlay.EXTRA_RECALL_MASCOT, false)) {
+            VelaMascotOverlay.cancelRecallNotification(this)
+            val recalled = PhoneAccessibilityService.recallMascot()
+            if (!recalled) {
+                Toast.makeText(this, "Vela 的辅助服务还没打开，奶龙暂时回不到屏幕上", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val prompt = intent.getStringExtra(VelaMascotOverlay.EXTRA_MASCOT_PROMPT)
+        if (!prompt.isNullOrBlank()) {
+            pendingMascot.value = prompt to intent.getBooleanExtra(VelaMascotOverlay.EXTRA_MASCOT_AUTO_SEND, false)
+        }
     }
 }
 
@@ -202,11 +224,14 @@ private fun AgentScreen(
     mailAccountStore: MailAccountStore,
     secondaryEngine: SecondaryDisplayEngine,
     notificationHistory: NotificationHistoryStore,
+    adBlockShield: com.dallovers.phoneagent.proactive.AdBlockShieldStore,
+    adFeedback: com.dallovers.phoneagent.autonomy.AdFeedbackStore,
     feedbackLedger: ProactiveFeedbackLedger,
     narrator: ProactiveNarrator,
     proactiveNotifications: ProactiveNotifications,
     pendingRoute: MutableStateFlow<String?>,
     pendingProposal: MutableStateFlow<String?>,
+    pendingMascot: MutableStateFlow<Pair<String, Boolean>?>,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val proactiveSnapshot by proactiveStore.state.collectAsStateWithLifecycle()
@@ -356,6 +381,19 @@ private fun AgentScreen(
             routeId = requestedRoute!!
             detail = -1
             pendingRoute.value = null
+        }
+    }
+    val requestedMascot by pendingMascot.collectAsStateWithLifecycle()
+    LaunchedEffect(requestedMascot) {
+        val request = requestedMascot ?: return@LaunchedEffect
+        pendingMascot.value = null
+        detail = -1
+        routeId = VelaRoute.CHAT.id
+        if (request.second) {
+            sendProactivePrompt(request.first, ConversationMode.CHAT)
+        } else {
+            controller.selectSession(null)
+            controller.saveDraft(null, null, request.first)
         }
     }
 
@@ -631,6 +669,8 @@ private fun AgentScreen(
                             secondaryStatus = secondaryStatus,
                             onExecuteProposal = { proposal -> sendProactivePrompt(proposal.recommendedPrompt, ConversationMode.PHONE) },
                             history = notificationHistory,
+                            adBlockShield = adBlockShield,
+                            adFeedback = adFeedback,
                             feedback = feedbackLedger,
                             onOpenChat = { _, message -> sendProactivePrompt(message, ConversationMode.CHAT) },
                             summarizer = { records -> narrator.summarize(controller.loadSettings(), records) },

@@ -4,17 +4,18 @@ package com.dallovers.phoneagent.proactive
 enum class IngestDecision {
     RECORD,
     SKIP_SELF,
-    SKIP_NOT_WHITELISTED,
+    SKIP_MUTED,
     SKIP_EMPTY,
     SKIP_SENSITIVE,
 }
 
 /**
- * Pure filter for local notification history.
+ * Pure filter for local notification history (v0.5: all apps by default + muted list).
  *
- * Sensitive content (verification codes, bank/payment/login messages, long card numbers)
- * never enters the rolling history at all; other long digit sequences are masked before
- * storage. Everything stays on-device.
+ * Every app's notifications are eligible unless the owner muted that app. Sensitive content
+ * (verification codes, bank/payment/login messages, long card numbers) never enters the
+ * rolling history at all; other long digit sequences are masked before storage. Everything
+ * stays on-device.
  */
 object SensitiveNotificationFilter {
     private val OTP_PATTERN = Regex(
@@ -32,10 +33,10 @@ object SensitiveNotificationFilter {
         packageName: String,
         title: String,
         text: String,
-        whitelist: Map<String, String> = ProactiveSignalPolicy.WHITELIST_APPS,
+        mutedPackages: Set<String> = emptySet(),
     ): IngestDecision = when {
         packageName == ProactiveSignalPolicy.SELF_PACKAGE -> IngestDecision.SKIP_SELF
-        !ProactiveSignalPolicy.isWhitelisted(packageName, whitelist) -> IngestDecision.SKIP_NOT_WHITELISTED
+        packageName in mutedPackages -> IngestDecision.SKIP_MUTED
         title.isBlank() && text.isBlank() -> IngestDecision.SKIP_EMPTY
         isSensitive(title, text) -> IngestDecision.SKIP_SENSITIVE
         else -> IngestDecision.RECORD

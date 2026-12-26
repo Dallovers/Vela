@@ -70,8 +70,24 @@ object ProactiveSignalPolicy {
     fun isWhitelisted(packageName: String, whitelist: Map<String, String> = WHITELIST_APPS): Boolean =
         whitelist.containsKey(packageName)
 
-    fun appLabel(packageName: String, whitelist: Map<String, String> = WHITELIST_APPS): String =
-        whitelist[packageName]?.takeIf { it.isNotBlank() } ?: packageName.ifBlank { "系统" }
+    /**
+     * Friendly app label. Never returns a raw package name: known apps use the built-in map
+     * (or the owner-editable map), everything else shows「其他应用」/「系统」.
+     */
+    fun appLabel(packageName: String, whitelist: Map<String, String> = WHITELIST_APPS): String {
+        val pkg = packageName.trim()
+        whitelist[pkg]?.takeIf { it.isNotBlank() }?.let { return it }
+        WHITELIST_APPS[pkg]?.takeIf { it.isNotBlank() }?.let { return it }
+        return fallbackLabel(pkg)
+    }
+
+    /** Human fallback used when no real app name could be resolved. */
+    fun fallbackLabel(packageName: String): String = when {
+        packageName.isBlank() -> "系统"
+        packageName.startsWith("system:") -> "系统"
+        packageName == SELF_PACKAGE -> "Vela"
+        else -> "其他应用"
+    }
 
     /** Shared thread identity for history grouping, proposal context and feedback demotion. */
     fun threadKey(packageName: String, threadLabel: String): String =

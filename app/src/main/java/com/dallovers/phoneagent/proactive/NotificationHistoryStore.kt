@@ -69,9 +69,9 @@ class NotificationHistoryStore(
 
     /**
      * Ingests one notification from a listener callback (or [activeNotifications] pull).
-     * Returns the stored record, or null when filtered out (self / non-whitelisted /
-     * empty / sensitive). Identical content replaces the existing record (updates move
-     * to the top instead of duplicating).
+     * Returns the stored record, or null when filtered out (self / muted / empty / sensitive).
+     * [appLabel] should be the real app name resolved from PackageManager. Identical content
+     * replaces the existing record (updates move to the top instead of duplicating).
      */
     @Synchronized
     fun ingest(
@@ -81,13 +81,13 @@ class NotificationHistoryStore(
         postedAt: Long,
         appLabel: String? = null,
         threadLabel: String? = null,
-        whitelist: Map<String, String> = ProactiveSignalPolicy.WHITELIST_APPS,
+        mutedPackages: Set<String> = emptySet(),
     ): NotificationRecord? {
-        if (SensitiveNotificationFilter.decide(packageName, title, text, whitelist) != IngestDecision.RECORD) {
+        if (SensitiveNotificationFilter.decide(packageName, title, text, mutedPackages) != IngestDecision.RECORD) {
             return null
         }
         val resolvedLabel = appLabel?.trim()?.takeIf { it.isNotEmpty() }
-            ?: ProactiveSignalPolicy.appLabel(packageName, whitelist)
+            ?: ProactiveSignalPolicy.appLabel(packageName)
         val cleanTitle = title.trim().replace(WHITESPACE, " ").take(MAX_TITLE_CHARS).ifBlank { resolvedLabel }
         val cleanText = SensitiveNotificationFilter.redact(text.trim()).take(MAX_TEXT_CHARS)
         val label = threadLabel?.trim()?.take(40)?.ifBlank { null }
