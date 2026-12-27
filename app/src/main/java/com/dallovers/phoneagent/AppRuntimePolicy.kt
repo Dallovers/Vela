@@ -1,93 +1,21 @@
 package com.dallovers.phoneagent
 
 import com.dallovers.phoneagent.autonomy.ActionRequest
+import com.dallovers.phoneagent.autonomy.AppAccessAction
+import com.dallovers.phoneagent.autonomy.AppAccessDecision
+import com.dallovers.phoneagent.autonomy.AppAccessVerdict
+import com.dallovers.phoneagent.autonomy.GlobalAutonomyMode
 import com.dallovers.phoneagent.autonomy.SafetyVerdict
-import com.dallovers.phoneagent.autonomy.SensitiveAppShield
 import com.dallovers.phoneagent.autonomy.Verdict
 
 /**
- * Owner-facing four-tier per-app access level (v0.6).
+ * v0.6 runtime adapter over Member C's v10 [com.dallovers.phoneagent.autonomy.AppAccessPolicyEngine].
  *
- * Wire keys and labels are owner-facing Chinese; no engineering jargon is ever shown.
+ * C's engine owns every rule (4-tier per-app level × 3-tier global mode, WeChat / payment hard
+ * shield). This adapter only folds the engine's decision into the existing safety gate verdict:
+ * the engine can tighten a base verdict, but can never relax a base BLOCK or a risk-based
+ * confirmation. Pure JVM, so every composition rule stays unit-tested.
  */
-enum class AppAccessLevel(val key: String, val label: String, val summary: String) {
-    UNRESTRICTED("unrestricted", "无限制", "可以帮你看屏幕、读通知，也能自动操作"),
-    ASK("ask", "需要询问", "每次自动操作之前都先问你，只读通知不受影响"),
-    NOTIFY_ONLY("notify_only", "只监听消息", "只读取通知帮你汇总，不读屏、不截屏、不自动操作"),
-    BLOCKED("blocked", "禁止", "完全不读取也不操作这个应用"),
-    ;
-
-    companion object {
-        fun fromKey(key: String?): AppAccessLevel? = entries.firstOrNull { it.key == key }
-    }
-}
-
-/** Global three-tier autonomy mode shared by the chat and proactive composers. */
-enum class GlobalAutonomyMode(val key: String, val label: String, val summary: String) {
-    STRICT("strict", "严格", "每一步自动操作都先问你"),
-    DEFAULT("default", "默认", "可能产生后果的操作先问你"),
-    FULL("full", "完全", "除安全红线外自动执行，不再逐条确认"),
-    ;
-
-    companion object {
-        fun fromKey(key: String?): GlobalAutonomyMode = entries.firstOrNull { it.key == key } ?: DEFAULT
-    }
-}
-
-/**
- * Pure-JVM snapshot of the owner's runtime access choices. Android storage lives in
- * [GlobalAutonomyRuntime] / [SettingsStore]; every decision rule here is unit-tested.
- */
-data class RuntimeAccessConfig(
-    val globalMode: GlobalAutonomyMode = GlobalAutonomyMode.DEFAULT,
-    val appOverrides: Map<String, AppAccessLevel> = emptyMap(),
-) {
-    /** Default level before the owner's explicit override. */
-    fun defaultLevelFor(packageName: String): AppAccessLevel {
-        val pkg = packageName.trim()
-        if (pkg.isEmpty()) return AppAccessLevel.UNRESTRICTED
-        return when {
-            SensitiveAppShield.isWeChat(pkg) -> AppAccessLevel.NOTIFY_ONLY
-            SensitiveAppShield.isProtectedFromAutomation(pkg) -> AppAccessLevel.BLOCKED
-            else -> AppAccessLevel.UNRESTRICTED
-        }
-    }
-
-    /**
-     * Effective level for [packageName]. WeChat is clamped at 「只监听消息」 even if an
-     * override tries to widen it: reading WeChat's screen or driving it stays impossible.
-     */
-    fun levelFor(packageName: String): AppAccessLevel {
-        val pkg = packageName.trim()
-        if (pkg.isEmpty()) return AppAccessLevel.UNRESTRICTED
-        val chosen = appOverrides.entries.firstOrNull { it.key.equals(pkg, ignoreCase = true) }?.value
-            ?: defaultLevelFor(pkg)
-        if (SensitiveAppShield.isWeChat(pkg) &&
-            (chosen == AppAccessLevel.UNRESTRICTED || chosen == AppAccessLevel.ASK)
-        ) {
-            return AppAccessLevel.NOTIFY_ONLY
-        }
-        return chosen
-    }
-
-    /** Whether the app's notifications may be read at all (「禁止」 means don't even peek). */
-    fun allowsNotificationRead(packageName: String): Boolean =
-        levelFor(packageName) != AppAccessLevel.BLOCKED
-
-    /** Whether Vela may read this app's screen (read-only use never needs confirmation). */
-    fun allowsScreenRead(packageName: String): Boolean = when (levelFor(packageName)) {
-        AppAccessLevel.UNRESTRICTED, AppAccessLevel.ASK -> true
-        AppAccessLevel.NOTIFY_ONLY, AppAccessLevel.BLOCKED -> false
-    }
-
-    /** Whether the phone agent may touch this app (ASK still asks through the safety gate). */
-    fun allowsAutomation(packageName: String): Boolean = when (levelFor(packageName)) {
-        AppAccessLevel.UNRESTRICTED, AppAccessLevel.ASK -> true
-        AppAccessLevel.NOTIFY_ONLY, AppAccessLevel.BLOCKED -> false
-    }
-}
-
-/** Owner-facing explanations for runtime access decisions (no package names, no enums). */
 object RuntimeAccessPolicy {
     const val RULE_APP_BLOCKED = "app_access_blocked"
     const val RULE_APP_NOTIFY_ONLY = "app_access_notify_only"
@@ -95,77 +23,72 @@ object RuntimeAccessPolicy {
     const val RULE_GLOBAL_STRICT = "global_autonomy_strict"
     const val RULE_GLOBAL_FULL = "global_autonomy_full"
 
+    /** Actions that navigate the phone itself and never touch a third-party app. */
     private val PASSIVE_ACTION_KINDS = setOf("finish", "home", "back", "wait")
 
-    /**
-     * Adjusts Member C's base safety verdict with the owner's runtime choices.
-     * The base evaluator stays authoritative for the red lines: 「完全」 never overrides BLOCK.
-     */
-    fun adjustVerdict(
-        base: SafetyVerdict,
-        request: ActionRequest,
-        actionKind: String,
-        config: RuntimeAccessConfig,
-    ): SafetyVerdict {
+    private val SCREEN_READ_KINDS = setOf("read_text", "read_file", "read_copied_link", "capture", "screenshot")
+    private val SENSITIVE_WRITE_KINDS = setOf(
+        "send_message", "submit_form", "submit", "payment", "pay", "delete", "delete_data",
+        "type_text", "input_text", "write_text", "edit_text",
+    )
+
+    /** Maps a phone-agent tool name to C's action kind; null means the engine is not consulted. */
+    fun accessActionFor(actionKind: String): AppAccessAction? {
+        val kind = actionKind.trim()
+        if (kind.isEmpty() || kind in PASSIVE_ACTION_KINDS) return null
+        return when (kind) {
+            in SENSITIVE_WRITE_KINDS -> AppAccessAction.SENSITIVE_WRITE_OR_SEND
+            in SCREEN_READ_KINDS -> AppAccessAction.READ_SCREEN
+            else -> AppAccessAction.OPEN_AND_ACT
+        }
+    }
+
+    /** Folds the owner's runtime policy into [base] for the app targeted by [request]. */
+    fun adjustVerdict(base: SafetyVerdict, request: ActionRequest, actionKind: String): SafetyVerdict {
         val pkg = request.targetPackage.trim()
-        if (pkg.isNotEmpty()) {
-            when (config.levelFor(pkg)) {
-                AppAccessLevel.BLOCKED -> return SafetyVerdict(
-                    verdict = Verdict.BLOCK,
-                    reason = "这个应用你设成了「禁止」，Vela 不会看它也不会操作它。",
-                    ruleId = RULE_APP_BLOCKED,
-                )
-                AppAccessLevel.NOTIFY_ONLY -> if (actionKind !in PASSIVE_ACTION_KINDS) return SafetyVerdict(
-                    verdict = Verdict.BLOCK,
-                    reason = "这个应用你设成了「只监听消息」，Vela 只会帮你收通知，不会打开它或自动操作它。",
-                    ruleId = RULE_APP_NOTIFY_ONLY,
-                )
-                AppAccessLevel.ASK -> if (base.verdict == Verdict.ALLOW || base.verdict == Verdict.ALLOW_SILENT) {
-                    return SafetyVerdict(
-                        verdict = Verdict.REQUIRE_CONFIRM,
-                        reason = "这个应用你设成了「需要询问」，做这一步之前先问你。",
-                        ruleId = RULE_APP_ASK,
-                    )
-                }
-                AppAccessLevel.UNRESTRICTED -> Unit
-            }
-        }
-        return when (config.globalMode) {
-            GlobalAutonomyMode.STRICT -> {
-                if (base.verdict == Verdict.BLOCK) base
-                else if (base.verdict == Verdict.ALLOW || base.verdict == Verdict.ALLOW_SILENT) {
-                    if (actionKind in PASSIVE_ACTION_KINDS) base
-                    else SafetyVerdict(
-                        verdict = Verdict.REQUIRE_CONFIRM,
-                        reason = "现在是「严格」模式，每一步自动操作都先问你。",
-                        ruleId = RULE_GLOBAL_STRICT,
-                    )
-                } else base
-            }
-            GlobalAutonomyMode.DEFAULT -> base
-            GlobalAutonomyMode.FULL -> if (base.verdict == Verdict.REQUIRE_CONFIRM) {
+        if (pkg.isEmpty()) return base
+        val action = accessActionFor(actionKind) ?: return base
+        return applyDecision(base, GlobalAutonomyRuntime.decide(pkg, action))
+    }
+
+    /**
+     * Strictest-wins composition: DENY blocks, ASK_USER upgrades an allow to a confirmation,
+     * ALLOW keeps the base safety verdict untouched (never widens a red line).
+     */
+    fun applyDecision(base: SafetyVerdict, decision: AppAccessDecision): SafetyVerdict {
+        if (base.verdict == Verdict.BLOCK) return base
+        return when (decision.verdict) {
+            AppAccessVerdict.DENY -> SafetyVerdict(
+                verdict = Verdict.BLOCK,
+                reason = decision.reason,
+                ruleId = ruleIdFor(decision, denied = true),
+            )
+            AppAccessVerdict.ASK_USER -> if (base.verdict == Verdict.REQUIRE_CONFIRM) {
+                base
+            } else {
                 SafetyVerdict(
-                    verdict = Verdict.ALLOW,
-                    reason = "已按「完全」模式自动放行（安全红线仍然保留）。",
-                    ruleId = RULE_GLOBAL_FULL,
+                    verdict = Verdict.REQUIRE_CONFIRM,
+                    reason = decision.reason,
+                    ruleId = ruleIdFor(decision, denied = false),
                 )
-            } else base
+            }
+            AppAccessVerdict.ALLOW -> base
         }
     }
 
-    fun screenReadBlockMessage(packageName: String, level: AppAccessLevel): String = when (level) {
-        AppAccessLevel.NOTIFY_ONLY -> "这个应用你设成了「只监听消息」，Vela 只会帮你收通知，不会读取屏幕内容。"
-        AppAccessLevel.BLOCKED -> "这个应用你设成了「禁止」，Vela 不会读取屏幕，也不会操作它。"
-        AppAccessLevel.ASK -> "这个应用你设成了「需要询问」，读屏幕之前要先问你。"
-        AppAccessLevel.UNRESTRICTED -> ""
+    private fun ruleIdFor(decision: AppAccessDecision, denied: Boolean): String = when {
+        denied && decision.effectiveLevel == com.dallovers.phoneagent.autonomy.AppAccessLevel.FORBIDDEN -> RULE_APP_BLOCKED
+        denied && decision.effectiveLevel == com.dallovers.phoneagent.autonomy.AppAccessLevel.NOTIFY_ONLY -> RULE_APP_NOTIFY_ONLY
+        decision.effectiveMode == GlobalAutonomyMode.STRICT -> RULE_GLOBAL_STRICT
+        decision.effectiveMode == GlobalAutonomyMode.FULL_AUTO && !denied -> RULE_GLOBAL_FULL
+        else -> RULE_APP_ASK
     }
 
-    fun automationBlockMessage(packageName: String, level: AppAccessLevel): String = when (level) {
-        AppAccessLevel.NOTIFY_ONLY -> "这个应用你设成了「只监听消息」，Vela 只会帮你收通知，不会自动操作它。"
-        AppAccessLevel.BLOCKED -> "这个应用你设成了「禁止」，Vela 不会操作它。"
-        AppAccessLevel.ASK -> "这个应用你设成了「需要询问」，操作前要先问你。"
-        AppAccessLevel.UNRESTRICTED -> ""
-    }
+    /** Owner-facing block text for screen capture; C's reason is already plain Chinese. */
+    fun screenReadBlockMessage(decision: AppAccessDecision): String = decision.reason
+
+    /** Owner-facing block text before executing a gesture / opening an app. */
+    fun automationBlockMessage(decision: AppAccessDecision): String = decision.reason
 
     /** Short owner-facing label for the composer pill, e.g. 「全局权限 · 默认」. */
     fun modePillLabel(mode: GlobalAutonomyMode): String = "全局权限 · ${mode.label}"

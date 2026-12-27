@@ -1,6 +1,8 @@
 package com.dallovers.phoneagent
 
 import android.content.Context
+import com.dallovers.phoneagent.autonomy.AppAccessLevel
+import com.dallovers.phoneagent.autonomy.GlobalAutonomyMode
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64

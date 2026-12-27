@@ -2,132 +2,137 @@ package com.dallovers.phoneagent
 
 import com.dallovers.phoneagent.autonomy.ActionKind
 import com.dallovers.phoneagent.autonomy.ActionRequest
+import com.dallovers.phoneagent.autonomy.AppAccessAction
+import com.dallovers.phoneagent.autonomy.AppAccessLevel
+import com.dallovers.phoneagent.autonomy.AppAccessPolicyEngine
+import com.dallovers.phoneagent.autonomy.GlobalAutonomyMode
 import com.dallovers.phoneagent.autonomy.SafetyVerdict
 import com.dallovers.phoneagent.autonomy.Verdict
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Runtime adapter tests for v0.6 → Member C v10 wiring: every rule comes from the real
+ * [AppAccessPolicyEngine]; these tests pin the composition with the existing safety gate.
+ */
 class AppRuntimePolicyTest {
     private val wechat = "com.tencent.mm"
-    private val alipay = "com.eg.android.AlipayGphone"
     private val study = "com.chaoxing.mobile"
+    private val alipay = "com.eg.android.AlipayGphone"
+    private val baseAllow = SafetyVerdict(Verdict.ALLOW, "可以执行", "base")
+    private val baseConfirm = SafetyVerdict(Verdict.REQUIRE_CONFIRM, "发送前先问你", "base")
+    private val baseBlock = SafetyVerdict(Verdict.BLOCK, "红线", "base")
 
-    @Test fun defaultLevelsLockWeChatToNotifyOnlyAndPaymentsToBlocked() {
-        val config = RuntimeAccessConfig()
-        assertEquals(AppAccessLevel.NOTIFY_ONLY, config.levelFor(wechat))
-        assertEquals(AppAccessLevel.BLOCKED, config.levelFor(alipay))
-        assertEquals(AppAccessLevel.UNRESTRICTED, config.levelFor(study))
-        assertEquals(AppAccessLevel.UNRESTRICTED, config.levelFor(""))
+    private fun decide(pkg: String, action: AppAccessAction, mode: GlobalAutonomyMode, level: AppAccessLevel?) =
+        AppAccessPolicyEngine.evaluate(pkg, action, mode, level)
+
+    @Test fun wechatDefaultsToListenOnlyAndStaysShielded() {
+        assertTrue(GlobalAutonomyRuntime.allowsNotificationRead(wechat))
+        assertFalse(GlobalAutonomyRuntime.allowsScreenRead(wechat))
+        assertFalse(GlobalAutonomyRuntime.allowsAutomation(wechat))
+        // Even a hostile override request is clamped by C's engine.
+        assertEquals(AppAccessLevel.NOTIFY_ONLY, decide(wechat, AppAccessAction.READ_SCREEN, GlobalAutonomyMode.FULL_AUTO, AppAccessLevel.UNLIMITED).effectiveLevel)
+        assertEquals(Verdict.BLOCK, RuntimeAccessPolicy.applyDecision(
+            baseAllow,
+            decide(wechat, AppAccessAction.READ_SCREEN, GlobalAutonomyMode.FULL_AUTO, AppAccessLevel.UNLIMITED),
+        ).verdict)
     }
 
-    @Test fun weChatCannotBeWidenedByAnOverride() {
-        val widened = RuntimeAccessConfig(appOverrides = mapOf(wechat to AppAccessLevel.UNRESTRICTED))
-        assertEquals(AppAccessLevel.NOTIFY_ONLY, widened.levelFor(wechat))
-        assertFalse(widened.allowsScreenRead(wechat))
-        assertFalse(widened.allowsAutomation(wechat))
-        assertTrue(widened.allowsNotificationRead(wechat))
-
-        val blocked = RuntimeAccessConfig(appOverrides = mapOf(wechat to AppAccessLevel.BLOCKED))
-        assertEquals(AppAccessLevel.BLOCKED, blocked.levelFor(wechat))
-        assertFalse(blocked.allowsNotificationRead(wechat))
-    }
-
-    @Test fun perAppOverridesToggleScreenReadAndAutomation() {
-        val strictApp = RuntimeAccessConfig(appOverrides = mapOf(study to AppAccessLevel.ASK))
-        assertTrue(strictApp.allowsScreenRead(study))
-        assertTrue(strictApp.allowsAutomation(study))
-
-        val listenOnly = RuntimeAccessConfig(appOverrides = mapOf(study to AppAccessLevel.NOTIFY_ONLY))
-        assertFalse(listenOnly.allowsScreenRead(study))
-        assertFalse(listenOnly.allowsAutomation(study))
-        assertTrue(listenOnly.allowsNotificationRead(study))
-
-        val forbidden = RuntimeAccessConfig(appOverrides = mapOf(study to AppAccessLevel.BLOCKED))
-        assertFalse(forbidden.allowsNotificationRead(study))
-        assertFalse(forbidden.allowsScreenRead(study))
-        assertFalse(forbidden.allowsAutomation(study))
-    }
-
-    @Test fun notifyOnlyBlocksTapsOnWeChatButAllowsNavigation() {
-        val config = RuntimeAccessConfig()
-        val baseAllow = SafetyVerdict(Verdict.ALLOW, "ok")
-        val tap = ActionRequest(kind = ActionKind.OTHER, targetPackage = wechat, summary = "tap")
-        val blocked = RuntimeAccessPolicy.adjustVerdict(baseAllow, tap, "tap", config)
-        assertEquals(Verdict.BLOCK, blocked.verdict)
-        assertEquals(RuntimeAccessPolicy.RULE_APP_NOTIFY_ONLY, blocked.ruleId)
-        assertTrue(blocked.reason.contains("只监听消息"))
-
-        val back = RuntimeAccessPolicy.adjustVerdict(baseAllow, tap, "back", config)
-        assertEquals(Verdict.ALLOW, back.verdict)
-    }
-
-    @Test fun blockedAppVerdictCannotBeOverriddenByFullMode() {
-        val config = RuntimeAccessConfig(globalMode = GlobalAutonomyMode.FULL)
-        val baseAllow = SafetyVerdict(Verdict.ALLOW, "ok")
-        val request = ActionRequest(kind = ActionKind.OTHER, targetPackage = alipay, summary = "tap")
-        val verdict = RuntimeAccessPolicy.adjustVerdict(baseAllow, request, "tap", config)
+    @Test fun protectedPaymentAppsStayDeniedUnderFullAuto() {
+        val verdict = RuntimeAccessPolicy.applyDecision(
+            baseAllow,
+            decide(alipay, AppAccessAction.OPEN_AND_ACT, GlobalAutonomyMode.FULL_AUTO, AppAccessLevel.UNLIMITED),
+        )
         assertEquals(Verdict.BLOCK, verdict.verdict)
         assertEquals(RuntimeAccessPolicy.RULE_APP_BLOCKED, verdict.ruleId)
+        assertFalse(GlobalAutonomyRuntime.allowsNotificationRead(alipay))
     }
 
-    @Test fun askLevelUpgradesAllowToConfirmation() {
-        val config = RuntimeAccessConfig(appOverrides = mapOf(study to AppAccessLevel.ASK))
-        val baseAllow = SafetyVerdict(Verdict.ALLOW_SILENT, "ok")
-        val request = ActionRequest(kind = ActionKind.OTHER, targetPackage = study, summary = "tap")
-        val verdict = RuntimeAccessPolicy.adjustVerdict(baseAllow, request, "tap", config)
+    @Test fun defaultAskLevelAsksBeforeOpeningAnApp() {
+        val decision = decide(study, AppAccessAction.OPEN_AND_ACT, GlobalAutonomyMode.DEFAULT, AppAccessLevel.ASK_BEFORE_ACTION)
+        val verdict = RuntimeAccessPolicy.applyDecision(baseAllow, decision)
         assertEquals(Verdict.REQUIRE_CONFIRM, verdict.verdict)
         assertEquals(RuntimeAccessPolicy.RULE_APP_ASK, verdict.ruleId)
+        assertEquals(decision.reason, verdict.reason)
+        assertTrue(verdict.reason.isNotBlank())
     }
 
-    @Test fun strictModeAsksForActiveActionsButNotPassiveOnes() {
-        val config = RuntimeAccessConfig(globalMode = GlobalAutonomyMode.STRICT)
-        val request = ActionRequest(kind = ActionKind.OTHER, targetPackage = study, summary = "tap")
-        val baseAllow = SafetyVerdict(Verdict.ALLOW, "ok")
-        assertEquals(Verdict.REQUIRE_CONFIRM,
-            RuntimeAccessPolicy.adjustVerdict(baseAllow, request, "tap", config).verdict)
-        assertEquals(Verdict.ALLOW,
-            RuntimeAccessPolicy.adjustVerdict(baseAllow, request, "wait", config).verdict)
-        // Strict never turns a block into a confirm.
-        val baseBlock = SafetyVerdict(Verdict.BLOCK, "red line")
-        assertEquals(Verdict.BLOCK,
-            RuntimeAccessPolicy.adjustVerdict(baseBlock, request, "tap", config).verdict)
+    @Test fun fullAutoAllowsRoutineOpenButSensitiveStillAsks() {
+        val openDecision = decide(study, AppAccessAction.OPEN_AND_ACT, GlobalAutonomyMode.FULL_AUTO, AppAccessLevel.ASK_BEFORE_ACTION)
+        assertSame(baseAllow, RuntimeAccessPolicy.applyDecision(baseAllow, openDecision))
+        val sendDecision = decide(study, AppAccessAction.SENSITIVE_WRITE_OR_SEND, GlobalAutonomyMode.FULL_AUTO, AppAccessLevel.ASK_BEFORE_ACTION)
+        assertEquals(Verdict.REQUIRE_CONFIRM, RuntimeAccessPolicy.applyDecision(baseAllow, sendDecision).verdict)
     }
 
-    @Test fun fullModeReleasesOnlyConfirmationsAndKeepsBlocks() {
-        val config = RuntimeAccessConfig(globalMode = GlobalAutonomyMode.FULL)
-        val request = ActionRequest(kind = ActionKind.SEND_MESSAGE, targetPackage = study, summary = "send")
-        val confirm = SafetyVerdict(Verdict.REQUIRE_CONFIRM, "confirm me")
-        assertEquals(Verdict.ALLOW,
-            RuntimeAccessPolicy.adjustVerdict(confirm, request, "tap", config).verdict)
-        val blocked = SafetyVerdict(Verdict.BLOCK, "red line")
-        assertEquals(Verdict.BLOCK,
-            RuntimeAccessPolicy.adjustVerdict(blocked, request, "tap", config).verdict)
+    @Test fun unlimitedLevelAllowsRoutineOpen() {
+        val decision = decide(study, AppAccessAction.OPEN_AND_ACT, GlobalAutonomyMode.DEFAULT, AppAccessLevel.UNLIMITED)
+        assertSame(baseAllow, RuntimeAccessPolicy.applyDecision(baseAllow, decision))
     }
 
-    @Test fun defaultModeKeepsBaseVerdictUnchanged() {
-        val config = RuntimeAccessConfig()
-        val request = ActionRequest(kind = ActionKind.OTHER, targetPackage = study, summary = "tap")
-        val base = SafetyVerdict(Verdict.ALLOW_SILENT, "ok")
-        assertEquals(base, RuntimeAccessPolicy.adjustVerdict(base, request, "tap", config))
+    @Test fun strictModeAsksBeforeOpenAndDeniesScreenRead() {
+        val openDecision = decide(study, AppAccessAction.OPEN_AND_ACT, GlobalAutonomyMode.STRICT, AppAccessLevel.UNLIMITED)
+        val openVerdict = RuntimeAccessPolicy.applyDecision(baseAllow, openDecision)
+        assertEquals(Verdict.REQUIRE_CONFIRM, openVerdict.verdict)
+        assertEquals(RuntimeAccessPolicy.RULE_GLOBAL_STRICT, openVerdict.ruleId)
+        val readDecision = decide(study, AppAccessAction.READ_SCREEN, GlobalAutonomyMode.STRICT, AppAccessLevel.UNLIMITED)
+        assertEquals(Verdict.BLOCK, RuntimeAccessPolicy.applyDecision(baseAllow, readDecision).verdict)
     }
 
-    @Test fun globalModeParsingFallsBackToDefault() {
-        assertEquals(GlobalAutonomyMode.STRICT, GlobalAutonomyMode.fromKey("strict"))
-        assertEquals(GlobalAutonomyMode.FULL, GlobalAutonomyMode.fromKey("full"))
-        assertEquals(GlobalAutonomyMode.DEFAULT, GlobalAutonomyMode.fromKey("garbage"))
-        assertEquals(GlobalAutonomyMode.DEFAULT, GlobalAutonomyMode.fromKey(null))
-        assertEquals(AppAccessLevel.NOTIFY_ONLY, AppAccessLevel.fromKey("notify_only"))
-        assertEquals(null, AppAccessLevel.fromKey("unknown"))
+    @Test fun notifyOnlyBlocksActionsButKeepsListening() {
+        val listening = decide(study, AppAccessAction.LISTEN_NOTIFICATION, GlobalAutonomyMode.DEFAULT, AppAccessLevel.NOTIFY_ONLY)
+        assertTrue(listening.allowed)
+        val blocking = RuntimeAccessPolicy.applyDecision(
+            baseAllow,
+            decide(study, AppAccessAction.OPEN_AND_ACT, GlobalAutonomyMode.DEFAULT, AppAccessLevel.NOTIFY_ONLY),
+        )
+        assertEquals(Verdict.BLOCK, blocking.verdict)
+        assertEquals(RuntimeAccessPolicy.RULE_APP_NOTIFY_ONLY, blocking.ruleId)
     }
 
-    @Test fun pillLabelNeverUsesEngineeringWords() {
+    @Test fun adapterNeverLoosensABaseRedLineOrRiskConfirmation() {
+        val fullUnlimited = decide(study, AppAccessAction.OPEN_AND_ACT, GlobalAutonomyMode.FULL_AUTO, AppAccessLevel.UNLIMITED)
+        assertSame(baseBlock, RuntimeAccessPolicy.applyDecision(baseBlock, fullUnlimited))
+        assertSame(baseConfirm, RuntimeAccessPolicy.applyDecision(baseConfirm, fullUnlimited))
+        assertSame(baseConfirm, RuntimeAccessPolicy.applyDecision(baseConfirm, fullUnlimited.copy(verdict = com.dallovers.phoneagent.autonomy.AppAccessVerdict.ALLOW)))
+    }
+
+    @Test fun actionKindsMapToCEnumAndPassiveOnesSkipEngine() {
+        listOf("home", "back", "wait", "finish").forEach { assertTrue(RuntimeAccessPolicy.accessActionFor(it) == null) }
+        assertEquals(AppAccessAction.OPEN_AND_ACT, RuntimeAccessPolicy.accessActionFor("tap"))
+        assertEquals(AppAccessAction.OPEN_AND_ACT, RuntimeAccessPolicy.accessActionFor("open_app"))
+        assertEquals(AppAccessAction.OPEN_AND_ACT, RuntimeAccessPolicy.accessActionFor("tap_element"))
+        listOf("type_text", "send_message", "submit_form", "payment", "delete").forEach {
+            assertEquals(AppAccessAction.SENSITIVE_WRITE_OR_SEND, RuntimeAccessPolicy.accessActionFor(it))
+        }
+        assertEquals(AppAccessAction.READ_SCREEN, RuntimeAccessPolicy.accessActionFor("read_text"))
+        val request = ActionRequest(kind = ActionKind.OTHER, targetPackage = wechat)
+        assertSame(baseAllow, RuntimeAccessPolicy.adjustVerdict(baseAllow, request, "home"))
+    }
+
+    @Test fun adjustVerdictUsesLiveRuntimeAndNaturalReason() {
+        val verdict = RuntimeAccessPolicy.adjustVerdict(
+            baseAllow,
+            ActionRequest(kind = ActionKind.OTHER, targetPackage = wechat),
+            "tap",
+        )
+        assertEquals(Verdict.BLOCK, verdict.verdict)
+        assertEquals(RuntimeAccessPolicy.RULE_APP_NOTIFY_ONLY, verdict.ruleId)
+        assertFalse(verdict.reason.contains("com.tencent.mm"))
+        assertFalse(verdict.reason.contains("NOTIFY_ONLY"))
+    }
+
+    @Test fun modePillLabelUsesOwnerFacingChinese() {
+        assertEquals("全局权限 · 严格", RuntimeAccessPolicy.modePillLabel(GlobalAutonomyMode.STRICT))
+        assertEquals("全局权限 · 默认", RuntimeAccessPolicy.modePillLabel(GlobalAutonomyMode.DEFAULT))
+        assertEquals("全局权限 · 完全", RuntimeAccessPolicy.modePillLabel(GlobalAutonomyMode.FULL_AUTO))
         GlobalAutonomyMode.entries.forEach { mode ->
             val label = RuntimeAccessPolicy.modePillLabel(mode)
             assertTrue(label.startsWith("全局权限 · "))
-            assertFalse(label.contains("AUTO", ignoreCase = true))
+            assertTrue(label.none { it in 'A'..'Z' || it in 'a'..'z' })
         }
-        assertEquals("全局权限 · 默认", RuntimeAccessPolicy.modePillLabel(GlobalAutonomyMode.DEFAULT))
+        assertFalse(RuntimeAccessPolicy.modePillLabel(GlobalAutonomyMode.DEFAULT).contains("DEFAULT"))
     }
 }

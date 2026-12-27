@@ -52,8 +52,8 @@ import com.dallovers.phoneagent.AgentController
 import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.DeepSeekAccountState
 import com.dallovers.phoneagent.DeepSeekSignInStatus
-import com.dallovers.phoneagent.GlobalAutonomyMode
 import com.dallovers.phoneagent.GlobalAutonomyRuntime
+import com.dallovers.phoneagent.autonomy.GlobalAutonomyMode
 import com.dallovers.phoneagent.SnapshotImage
 import com.dallovers.phoneagent.TextAttachment
 import com.dallovers.phoneagent.TokenPolicyRuntime
@@ -90,6 +90,13 @@ internal fun formatThinkingSeconds(ms: Long): String {
     } else {
         String.format(Locale.US, "%dm%02ds", safe / 60_000L, (safe % 60_000L) / 1000L)
     }
+}
+
+/** Plain-language one-liner for each of C's v10 global modes (the enum itself has no summary). */
+private fun modeSummary(mode: GlobalAutonomyMode): String = when (mode) {
+    GlobalAutonomyMode.STRICT -> "不会自动读屏，动任何应用前都先问你"
+    GlobalAutonomyMode.DEFAULT -> "可能产生后果的操作先问你"
+    GlobalAutonomyMode.FULL_AUTO -> "常见操作直接做，发送和付款仍先问你"
 }
 
 /**
@@ -140,7 +147,7 @@ internal fun GlobalAutonomyPill(modifier: Modifier = Modifier) {
                                 fontWeight = if (option == mode) FontWeight.SemiBold else FontWeight.Medium,
                             )
                             Text(
-                                text = option.summary,
+                                text = modeSummary(option),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary,
                                 maxLines = 2,

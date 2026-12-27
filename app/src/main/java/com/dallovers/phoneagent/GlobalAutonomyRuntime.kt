@@ -1,105 +1,99 @@
 package com.dallovers.phoneagent
 
 import android.content.Context
-import android.content.SharedPreferences
+import com.dallovers.phoneagent.autonomy.AppAccessAction
+import com.dallovers.phoneagent.autonomy.AppAccessDecision
+import com.dallovers.phoneagent.autonomy.AppAccessLevel
+import com.dallovers.phoneagent.autonomy.AppAccessPolicyEngine
+import com.dallovers.phoneagent.autonomy.AppAccessPolicyStore
+import com.dallovers.phoneagent.autonomy.AppAccessVerdict
+import com.dallovers.phoneagent.autonomy.GlobalAutonomyMode
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import org.json.JSONObject
 
 /**
- * Process-wide live view of the owner's global autonomy mode and per-app access levels,
- * persisted inside [SettingsStore]'s `model_settings` preferences so every page and every
- * runtime service reads the same values.
+ * Process-wide live view over Member C's v10 [AppAccessPolicyStore] / [AppAccessPolicyEngine].
  *
- * Chat and proactive composers observe [mode] / [config] directly, so a change made on one
- * page is reflected on the other immediately.
+ * The JSON store (`app_access_policy.json`, owned by C) is the single source of truth for the
+ * 4-tier per-app levels and the 3-tier global mode. This object mirrors the store into
+ * [StateFlow]s so the chat and proactive composers update each other live, and exposes
+ * [decide] to the runtime services (safety gate, accessibility capture, notification listener).
  */
 object GlobalAutonomyRuntime {
-    private const val PREFS_NAME = "model_settings"
-    const val KEY_GLOBAL_MODE = "global_autonomy_mode"
-    const val KEY_APP_ACCESS = "app_access_overrides"
+    const val STORE_FILE_NAME = "app_access_policy.json"
 
     private val _mode = MutableStateFlow(GlobalAutonomyMode.DEFAULT)
     val mode: StateFlow<GlobalAutonomyMode> = _mode.asStateFlow()
 
+    /** Explicit per-app overrides exactly as saved in C's store (already shield-clamped). */
     private val _overrides = MutableStateFlow<Map<String, AppAccessLevel>>(emptyMap())
     val overrides: StateFlow<Map<String, AppAccessLevel>> = _overrides.asStateFlow()
 
     @Volatile
-    private var installed = false
-
-    @Volatile
-    private var appContext: Context? = null
-
-    private val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-        when (key) {
-            KEY_GLOBAL_MODE -> _mode.value = GlobalAutonomyMode.fromKey(prefs.getString(key, null))
-            KEY_APP_ACCESS -> _overrides.value = decodeOverrides(prefs.getString(key, null))
-        }
-    }
+    private var store: AppAccessPolicyStore? = null
 
     @Synchronized
     fun install(context: Context) {
-        val app = context.applicationContext
-        appContext = app
-        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        _mode.value = GlobalAutonomyMode.fromKey(prefs.getString(KEY_GLOBAL_MODE, null))
-        _overrides.value = decodeOverrides(prefs.getString(KEY_APP_ACCESS, null))
-        if (!installed) {
-            prefs.registerOnSharedPreferenceChangeListener(listener)
-            installed = true
-        }
+        val file = File(context.applicationContext.filesDir, STORE_FILE_NAME)
+        val created = AppAccessPolicyStore(file)
+        store = created
+        refresh(created)
     }
 
-    fun config(): RuntimeAccessConfig = RuntimeAccessConfig(_mode.value, _overrides.value)
+    private fun refresh(source: AppAccessPolicyStore) {
+        val snapshot = runCatching { source.snapshot() }.getOrNull() ?: return
+        _mode.value = snapshot.globalMode
+        _overrides.value = snapshot.levels
+    }
 
-    fun levelFor(packageName: String): AppAccessLevel = config().levelFor(packageName)
+    /** Runs C's engine for [packageName] with the live global mode and saved override. */
+    fun decide(packageName: String, action: AppAccessAction): AppAccessDecision {
+        val pkg = packageName.trim()
+        val appLevel = _overrides.value[pkg]
+        return AppAccessPolicyEngine.evaluate(pkg, action, _mode.value, appLevel)
+    }
 
-    fun allowsNotificationRead(packageName: String): Boolean = config().allowsNotificationRead(packageName)
+    fun levelFor(packageName: String): AppAccessLevel =
+        decide(packageName, AppAccessAction.LISTEN_NOTIFICATION).effectiveLevel
 
-    fun allowsScreenRead(packageName: String): Boolean = config().allowsScreenRead(packageName)
+    fun allowsNotificationRead(packageName: String): Boolean =
+        decide(packageName, AppAccessAction.LISTEN_NOTIFICATION).allowed
 
-    fun allowsAutomation(packageName: String): Boolean = config().allowsAutomation(packageName)
+    /** Screen capture only runs when the engine fully allows reading this app's screen. */
+    fun allowsScreenRead(packageName: String): Boolean =
+        decide(packageName, AppAccessAction.READ_SCREEN).allowed
+
+    /**
+     * Hard service-side gate before executing a gesture. Only a DENY blocks here; ASK_USER is
+     * handled by the safety gate's confirmation flow ([RuntimeAccessPolicy.applyDecision]).
+     */
+    fun allowsAutomation(packageName: String): Boolean =
+        decide(packageName, AppAccessAction.OPEN_AND_ACT).verdict != AppAccessVerdict.DENY
 
     fun setMode(context: Context, mode: GlobalAutonomyMode) {
         install(context)
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        check(prefs.edit().putString(KEY_GLOBAL_MODE, mode.key).commit()) { "全局权限保存失败，请重试" }
-        _mode.value = mode
+        val active = store ?: return
+        active.setGlobalMode(mode)
+        refresh(active)
     }
 
+    /** Sets (or clears with `null`) an explicit per-app level; C's store clamps the result. */
     fun setAppAccessLevel(context: Context, packageName: String, level: AppAccessLevel?) {
-        install(context)
         val pkg = packageName.trim()
         if (pkg.isEmpty()) return
-        val next = _overrides.value.toMutableMap()
-        val existingKey = next.keys.firstOrNull { it.equals(pkg, ignoreCase = true) }
-        if (existingKey != null) next.remove(existingKey)
-        if (level != null && level != RuntimeAccessConfig().defaultLevelFor(pkg)) next[pkg] = level
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        check(prefs.edit().putString(KEY_APP_ACCESS, encodeOverrides(next)).commit()) { "应用权限保存失败，请重试" }
-        _overrides.value = next
+        install(context)
+        val active = store ?: return
+        if (level == null) active.removeLevel(pkg) else active.setLevel(pkg, level)
+        refresh(active)
     }
 
-    /** Drops explicit per-app overrides (back to the safe defaults). */
+    /** Drops explicit per-app overrides while keeping the owner's global mode. */
     fun resetAppAccessOverrides(context: Context) {
         install(context)
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        check(prefs.edit().remove(KEY_APP_ACCESS).commit()) { "应用权限保存失败，请重试" }
-        _overrides.value = emptyMap()
+        val active = store ?: return
+        active.snapshot().levels.keys.forEach { active.removeLevel(it) }
+        refresh(active)
     }
-
-    internal fun decodeOverrides(raw: String?): Map<String, AppAccessLevel> = runCatching {
-        if (raw.isNullOrBlank()) return@runCatching emptyMap()
-        val json = JSONObject(raw)
-        buildMap {
-            json.keys().forEach { pkg ->
-                AppAccessLevel.fromKey(json.optString(pkg, null))?.let { put(pkg, it) }
-            }
-        }
-    }.getOrDefault(emptyMap())
-
-    internal fun encodeOverrides(overrides: Map<String, AppAccessLevel>): String =
-        JSONObject().apply { overrides.forEach { (pkg, level) -> put(pkg, level.key) } }.toString()
 }

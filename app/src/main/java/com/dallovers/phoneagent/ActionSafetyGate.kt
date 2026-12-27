@@ -44,7 +44,6 @@ object ActionSafetyGate {
         nowMillis: Long = System.currentTimeMillis(),
         readOnlyRecon: Boolean = false,
         reconAllowedPackages: Set<String> = emptySet(),
-        runtimeConfig: RuntimeAccessConfig = GlobalAutonomyRuntime.config(),
     ): ActionGateResult {
         val targetLabel = resolveTargetLabel(action, observed)
         val targetPackage = resolveTargetPackage(action, observed)
@@ -88,12 +87,12 @@ object ActionSafetyGate {
                 reconAllowedPackages = reconAllowedPackages,
             ),
         )
-        // Owner's four-tier app access and three-tier global autonomy adjust the base verdict.
+        // v10: C's AppAccessPolicyEngine (4-tier app level × 3-tier global mode) folds into the
+        // base verdict through the runtime adapter; it may tighten but never relax a red line.
         val verdict = if (readOnlyRecon) baseVerdict else RuntimeAccessPolicy.adjustVerdict(
             base = baseVerdict,
             request = request,
             actionKind = action.kind,
-            config = runtimeConfig,
         )
         return ActionGateResult(
             request = request,

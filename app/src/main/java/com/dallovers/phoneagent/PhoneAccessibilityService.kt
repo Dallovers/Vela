@@ -263,8 +263,10 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (activePkgBeforeCapture.isNotBlank() && !GlobalAutonomyRuntime.allowsScreenRead(activePkgBeforeCapture)) {
             error(
                 RuntimeAccessPolicy.screenReadBlockMessage(
-                    activePkgBeforeCapture,
-                    GlobalAutonomyRuntime.levelFor(activePkgBeforeCapture),
+                    GlobalAutonomyRuntime.decide(
+                        activePkgBeforeCapture,
+                        com.dallovers.phoneagent.autonomy.AppAccessAction.READ_SCREEN,
+                    ),
                 ),
             )
         }
@@ -487,7 +489,14 @@ class PhoneAccessibilityService : AccessibilityService() {
             error(SensitiveAppShield.blockReasonFor(action.text))
         }
         if (action.kind == "open_app" && action.text.isNotBlank() && !GlobalAutonomyRuntime.allowsAutomation(action.text)) {
-            error(RuntimeAccessPolicy.automationBlockMessage(action.text, GlobalAutonomyRuntime.levelFor(action.text)))
+            error(
+                RuntimeAccessPolicy.automationBlockMessage(
+                    GlobalAutonomyRuntime.decide(
+                        action.text,
+                        com.dallovers.phoneagent.autonomy.AppAccessAction.OPEN_AND_ACT,
+                    ),
+                ),
+            )
         }
         if (action.kind !in setOf("home", "back")) {
             val activePkg = foregroundPackage(targetDisplayId).orEmpty()
@@ -495,7 +504,14 @@ class PhoneAccessibilityService : AccessibilityService() {
                 error(SensitiveAppShield.blockReasonFor(activePkg))
             }
             if (activePkg.isNotBlank() && !GlobalAutonomyRuntime.allowsAutomation(activePkg)) {
-                error(RuntimeAccessPolicy.automationBlockMessage(activePkg, GlobalAutonomyRuntime.levelFor(activePkg)))
+                error(
+                    RuntimeAccessPolicy.automationBlockMessage(
+                        GlobalAutonomyRuntime.decide(
+                            activePkg,
+                            com.dallovers.phoneagent.autonomy.AppAccessAction.OPEN_AND_ACT,
+                        ),
+                    ),
+                )
             }
         }
 
