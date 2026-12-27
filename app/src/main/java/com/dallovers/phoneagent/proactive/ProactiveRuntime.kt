@@ -15,6 +15,9 @@ import com.dallovers.phoneagent.autonomy.ImapReadResult
 import com.dallovers.phoneagent.autonomy.MemoryCandidate
 import com.dallovers.phoneagent.autonomy.toProactiveSignal
 import com.dallovers.phoneagent.overlay.VelaMascotOverlay
+import com.dallovers.phoneagent.autonomy.SensitiveAppShield
+import com.dallovers.phoneagent.autonomy.WatchdogStore
+import com.dallovers.phoneagent.autonomy.WatchdogTask
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
 import com.dallovers.phoneagent.autonomy.applyCandidate
 import com.dallovers.phoneagent.secondary.ExecutionChannel
@@ -63,6 +66,7 @@ object ProactiveRuntime {
     private var reconRunner: ProactiveReconRunner? = null
     private val reconConsidered = ConcurrentHashMap.newKeySet<String>()
     private val reconPassRunning = AtomicBoolean(false)
+    private val watchdogPassRunning = AtomicBoolean(false)
     private val weChatBotPollingStarted = AtomicBoolean(false)
 
     fun start(context: Context) {
@@ -96,6 +100,14 @@ object ProactiveRuntime {
                 while (isActive) {
                     runCatching { runScheduledRecon(app) }
                     delay(RECON_INTERVAL_MS)
+                }
+            }
+            // v0.6 delegated watchdog periodic patrol (L1 public web + L3 whitelisted secondary display).
+            scope.launch {
+                delay(WATCHDOG_INITIAL_DELAY_MS)
+                while (isActive) {
+                    runCatching { runScheduledWatchdogs(app) }
+                    delay(WATCHDOG_POLL_INTERVAL_MS)
                 }
             }
             // v9 official WeChat ClawBot (iLink Bot) long-polling loop.
@@ -538,6 +550,120 @@ object ProactiveRuntime {
         } finally {
             reconPassRunning.set(false)
         }
+        runCatching { runScheduledWatchdogs(app, now) }
+    }
+
+    /**
+     * Periodic patrol for delegated [WatchdogTask] items.
+     * Enforces [SensitiveAppShield] and only uses safe read-only channels (L1 web + L3 whitelisted secondary display).
+     */
+    suspend fun runScheduledWatchdogs(app: AgentApplication, now: Long = System.currentTimeMillis()) {
+        if (!watchdogPassRunning.compareAndSet(false, true)) return
+        try {
+            val watchdogStore = WatchdogStore(File(app.filesDir, "vela_watchdogs.json"))
+            val quiet = ProactiveCategoryClassifier.inQuietHours(now, app.ownerMemoryStore.profile.value.quietHours)
+            val runner = WatchdogPatrolRunner(
+                store = watchdogStore,
+                engine = app.watchdogEngine,
+                fetchWebDigest = { url ->
+                    val snippet = (WebSnippetFetcher.fetch(url) as? WebFetchResult.Success)?.snippet ?: return@WatchdogPatrolRunner null
+                    "${snippet.title}\n${snippet.text.take(300)}".trim()
+                },
+                secondaryReady = {
+                    runCatching { app.secondaryEngine.currentStatus().available }.getOrDefault(false)
+                },
+                allowedSecondaryPackages = {
+                    app.proactiveStore.state.value.recon.reconApps
+                        .filterNot { SensitiveAppShield.isProtectedFromAutomation(it) }
+                        .toSet()
+                },
+                fetchSecondaryDigest = { task ->
+                    if (SensitiveAppShield.isProtectedFromAutomation(task.targetPackage)) {
+                        null
+                    } else {
+                        val goal = "只读查看「${task.title}」的最新变化，不要点击发送或修改任何内容。"
+                        val outcome = runCatching {
+                            app.controller.executeProactivePhoneTask(
+                                request = goal,
+                                forceChannel = ExecutionChannel.SECONDARY_DISPLAY,
+                                readOnlyRecon = true,
+                                maxSteps = ReconPlanner.MAX_STEPS,
+                                reconAllowedPackages = app.proactiveStore.state.value.recon.reconApps
+                                    .filterNot { SensitiveAppShield.isProtectedFromAutomation(it) }
+                                    .toSet(),
+                            )
+                        }.getOrNull()
+                        (outcome as? com.dallovers.phoneagent.ProactivePhoneOutcome.Done)?.summary
+                    }
+                },
+                onTaskChanged = { task, newDigest, ts ->
+                    publishWatchdogChange(app, task, newDigest, ts, quiet)
+                },
+            )
+            runner.runDueTasks(now)
+        } finally {
+            watchdogPassRunning.set(false)
+        }
+    }
+
+    private fun publishWatchdogChange(
+        app: AgentApplication,
+        task: WatchdogTask,
+        newDigest: String,
+        now: Long,
+        quiet: Boolean,
+    ) {
+        val digestPreview = newDigest.replace('\n', ' ').trim().take(160)
+        val stableId = "watchdog-${task.id}-${(digestPreview.hashCode() and 0x7fffffff)}"
+        if (app.proactiveStore.hasProposal(stableId)) return
+        val situation = "你委托盯梢的「${task.title}」有新变化${if (digestPreview.isNotBlank()) "：$digestPreview" else ""}"
+        val base = ProactiveProposal(
+            id = stableId,
+            source = SignalSource.NOTIFICATION,
+            sourceLabel = "委托盯梢",
+            title = "「${task.title}」有更新",
+            summary = situation.take(220),
+            recommendedPrompt = "你帮我盯梢的「${task.title}」有了新变化（${digestPreview.take(120)}），帮我看看具体更新了什么。",
+            relatedAttachmentHint = "后台只读巡检 · 未改动原内容",
+            level = AutonomyLevel.L2_PROPOSE,
+            preferSecondaryDisplay = true,
+            createdAt = now,
+            situation = situation.take(240),
+            assistantPitch = "帮你盯着的「${task.title}」刚刚有动静了" +
+                (if (digestPreview.isNotBlank()) "：${digestPreview.take(80)}" else "") +
+                "，点一下我帮你把变化理清楚。",
+            suggestedActions = listOf(
+                ProposalActionOption(
+                    label = "帮我看看变化",
+                    prompt = "帮我看看「${task.title}」刚刚更新的内容重点：${digestPreview.take(140)}",
+                    kind = ProposalActionOption.KIND_CHAT,
+                ),
+            ),
+            conversationSeed = "委托盯梢更新：${task.title}。${digestPreview.take(120)}",
+            contextSummary = newDigest.take(1600),
+            sourceApp = task.targetPackage.ifBlank { "watchdog" },
+            conversationKey = "watchdog|${task.id}",
+            directSource = "watchdog",
+            reconSummary = digestPreview.take(400),
+        )
+        val proposal = base.copy(
+            category = if (quiet) ProactiveCategory.ARCHIVED else ProactiveCategoryClassifier.classify(base),
+        )
+        app.proactiveStore.recordSignal(
+            ProactiveSignal(
+                id = stableId,
+                source = SignalSource.NOTIFICATION,
+                sourceApp = proposal.sourceApp,
+                title = proposal.title,
+                content = newDigest.take(4000),
+                dedupKey = stableId,
+                createdAt = now,
+                sourceLabel = proposal.sourceLabel,
+            ),
+            proposal,
+        )
+        runCatching { VelaMascotOverlay.pulseNewMessage() }
+        if (!quiet) runCatching { app.proactiveNotifications.notifyProposal(proposal) }
     }
 
     /** "现在帮我看一次" from the rules sheet. Returns false when both recon and read-only mail are off. */
@@ -716,6 +842,8 @@ object ProactiveRuntime {
     private const val CALENDAR_CHECK_INTERVAL_MS = 60_000L
     private const val AUTONOMY_PASS_INTERVAL_MS = 120_000L
     private const val RECON_INTERVAL_MS = 15L * 60L * 1000L
+    private const val WATCHDOG_INITIAL_DELAY_MS = 30_000L
+    private const val WATCHDOG_POLL_INTERVAL_MS = 5L * 60L * 1000L
     private const val URL_LOOKBACK_MS = 24L * 60L * 60L * 1000L
     private const val MAX_URLS_PER_PASS = 8
     private const val MAX_AUTO_URLS_PER_PASS = 3
