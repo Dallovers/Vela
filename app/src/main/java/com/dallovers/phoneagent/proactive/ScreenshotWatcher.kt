@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -19,6 +21,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
@@ -27,19 +30,30 @@ import java.time.ZonedDateTime
 import kotlin.coroutines.resume
 
 /**
- * Screenshot trigger (Member B trigger #2).
+ * Screenshot trigger (Member B trigger #2, v0.5 OCR rework).
  *
- * Watches MediaStore for newly added screenshots, OCRs them locally with ML Kit Chinese
- * text recognition, and only forwards screenshots whose text hits a clue (截止/报名/作业/
- * 课表/会议/链接) to [ProactiveSignalHub].
+ * Watches MediaStore for newly added screenshots, recognises their text locally with ML Kit
+ * Chinese OCR and only forwards screenshots whose text hits a clue (截止/报名/作业/课表/会议/链接)
+ * to [ProactiveSignalHub].
  *
- * Old screenshots are never rescanned: the first run records the current highest `_ID`
- * as a baseline, and the last processed `_ID` is persisted across restarts.
+ * v0.5 fixes:
+ * - No more blanket downsample to 1600px: normal screenshots are decoded at full resolution,
+ *   tall long-screenshots are decoded as overlapping ~2200px tiles with a BitmapRegionDecoder
+ *   so memory stays bounded while every pixel is still read.
+ * - ML Kit blocks/lines are re-assembled by coordinates (top first, then left) instead of
+ *   relying on the raw, sometimes scrambled `Text.text`.
+ * - A screenshot that MediaStore still marks `IS_PENDING = 1` is never skipped: the scan
+ *   waits briefly, retries, and leaves `lastId` in front of it so nothing is lost.
+ * - Tile stitching / ordering lives in [ScreenshotOcrStitcher] (pure JVM, unit-tested).
+ *
+ * Old screenshots are never rescanned: the first run records the current highest non-pending
+ * `_ID` as a baseline, and the last processed `_ID` is persisted across restarts.
  */
 object ScreenshotWatcher {
     private const val STATE_FILE = "vela_proactive_screenshot.json"
     private const val MAX_SCAN_BATCH = 6
-    private const val MAX_BITMAP_SIDE = 1600
+    private const val PENDING_RETRY_DELAY_MS = 350L
+    private const val MAX_PENDING_RETRIES = 6
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -102,29 +116,40 @@ object ScreenshotWatcher {
                 saveState(stateFile, ScanState(lastId = baseline, baselined = true))
                 return 0
             }
-            val items = queryNewScreenshots(app, state.lastId)
-            if (items.isEmpty()) return 0
             var processed = 0
             var newestId = state.lastId
-            for (item in items) {
-                newestId = maxOf(newestId, item.id)
-                val bitmap = loadBitmap(app, item.uri) ?: continue
-                val text = try {
-                    recognize(bitmap)
-                } finally {
-                    bitmap.recycle()
+            var attempt = 0
+            while (attempt <= MAX_PENDING_RETRIES) {
+                val items = queryNewScreenshots(app, newestId)
+                if (items.isEmpty()) break
+                var hitPending = false
+                for (item in items) {
+                    if (item.pending) {
+                        // The file is still being written by the system. Keep it (and everything
+                        // after it) for the next pass instead of advancing lastId past it.
+                        hitPending = true
+                        break
+                    }
+                    newestId = maxOf(newestId, item.id)
+                    val text = runCatching { recognizeUri(app, item.uri) }.getOrDefault("")
+                    processed++
+                    saveState(stateFile, ScanState(lastId = newestId, baselined = true))
+                    if (text.isBlank()) continue
+                    val clue = ScreenshotTextClassifier.classify(text, ZonedDateTime.now()) ?: continue
+                    app.proactiveHub.submit(
+                        source = SignalSource.SCREENSHOT,
+                        sourceApp = ProactiveSignalPolicy.SCREENSHOT_APP,
+                        title = clue.title,
+                        content = clue.signalContent(),
+                        cooldownScope = "screenshot",
+                        cooldownWindowMs = ProactiveSignalPolicy.SCREENSHOT_COOLDOWN_MS,
+                        dedupMaterial = clue.dedupKey,
+                    )
                 }
-                processed++
-                val clue = ScreenshotTextClassifier.classify(text, ZonedDateTime.now()) ?: continue
-                app.proactiveHub.submit(
-                    source = SignalSource.SCREENSHOT,
-                    sourceApp = ProactiveSignalPolicy.SCREENSHOT_APP,
-                    title = clue.title,
-                    content = clue.signalContent(),
-                    cooldownScope = "screenshot",
-                    cooldownWindowMs = ProactiveSignalPolicy.SCREENSHOT_COOLDOWN_MS,
-                    dedupMaterial = clue.dedupKey,
-                )
+                if (!hitPending) break
+                if (attempt == MAX_PENDING_RETRIES) break
+                attempt++
+                delay(PENDING_RETRY_DELAY_MS)
             }
             saveState(stateFile, ScanState(lastId = newestId, baselined = true))
             return processed
@@ -137,7 +162,7 @@ object ScreenshotWatcher {
         }
     }
 
-    private data class Shot(val id: Long, val uri: Uri)
+    private data class Shot(val id: Long, val uri: Uri, val pending: Boolean)
 
     private data class ScanState(val lastId: Long, val baselined: Boolean)
 
@@ -151,7 +176,7 @@ object ScreenshotWatcher {
             context.contentResolver.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 arrayOf(MediaStore.Images.Media._ID),
-                screenshotFilter,
+                "$screenshotFilter AND ${MediaStore.Images.Media.IS_PENDING} = 0",
                 screenshotArgs,
                 "${MediaStore.Images.Media._ID} DESC",
             )?.use { cursor ->
@@ -167,38 +192,117 @@ object ScreenshotWatcher {
         runCatching {
             context.contentResolver.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                arrayOf(MediaStore.Images.Media._ID),
+                arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.IS_PENDING),
                 selection,
                 args,
                 "${MediaStore.Images.Media._ID} ASC",
             )?.use { cursor ->
                 while (cursor.moveToNext() && result.size < MAX_SCAN_BATCH) {
                     val id = cursor.getLong(0)
-                    result += Shot(id, Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString()))
+                    val pending = cursor.getInt(1) == 1
+                    result += Shot(
+                        id = id,
+                        uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString()),
+                        pending = pending,
+                    )
                 }
             }
         }
         return result
     }
 
-    private fun loadBitmap(context: Context, uri: Uri): Bitmap? {
+    private data class ImageSize(val width: Int, val height: Int)
+
+    private fun decodeBounds(context: Context, uri: Uri): ImageSize? {
         return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > MAX_BITMAP_SIDE) sample *= 2
-            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            if (options.outWidth <= 0 || options.outHeight <= 0) null
+            else ImageSize(options.outWidth, options.outHeight)
+        }.getOrNull()
+    }
+
+    /** Full-resolution decode: no sampling, so small text in normal screenshots stays readable. */
+    private fun decodeFull(context: Context, uri: Uri): Bitmap? {
+        return runCatching {
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = 1
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
             context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
         }.getOrNull()
     }
 
-    private suspend fun recognize(bitmap: Bitmap): String = suspendCancellableCoroutine { continuation ->
-        runCatching {
-            recognizer.process(InputImage.fromBitmap(bitmap, 0))
-                .addOnSuccessListener { if (continuation.isActive) continuation.resume(it.text) }
-                .addOnFailureListener { if (continuation.isActive) continuation.resume("") }
-        }.onFailure { if (continuation.isActive) continuation.resume("") }
+    /** OCRs one screenshot: whole image when normal, overlapping tiles when it is a long screenshot. */
+    private suspend fun recognizeUri(context: Context, uri: Uri): String {
+        val size = decodeBounds(context, uri) ?: return ""
+        if (!ScreenshotOcrStitcher.needsTiling(size.height)) {
+            val bitmap = decodeFull(context, uri) ?: return ""
+            return try {
+                ScreenshotOcrStitcher.composeBlocks(recognizeBlocks(bitmap))
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        val decoder = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { BitmapRegionDecoder.newInstance(it, false) }
+        }.getOrNull() ?: return decodeFullFallback(context, uri)
+        val tiles = ArrayList<OcrTile>()
+        try {
+            for (range in ScreenshotOcrStitcher.tileRanges(size.height)) {
+                val region = Rect(0, range.first, size.width, range.last + 1)
+                val tile = runCatching {
+                    decoder.decodeRegion(region, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 })
+                }.getOrNull() ?: continue
+                val lines = try {
+                    ScreenshotOcrStitcher.composeLines(recognizeBlocks(tile)).map { line ->
+                        // Tile-local boxes -> full-screenshot coordinates for seam cutting.
+                        line.copy(top = line.top + range.first, bottom = line.bottom + range.first)
+                    }
+                } finally {
+                    tile.recycle()
+                }
+                tiles += OcrTile(start = range.first, end = range.last + 1, lines = lines)
+            }
+        } finally {
+            runCatching { decoder.recycle() }
+        }
+        return ScreenshotOcrStitcher.stitchTiles(tiles)
+    }
+
+    private suspend fun decodeFullFallback(context: Context, uri: Uri): String {
+        val bitmap = runCatching {
+            val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        }.getOrNull() ?: return ""
+        return try {
+            ScreenshotOcrStitcher.composeBlocks(recognizeBlocks(bitmap))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    /** Runs ML Kit and returns its block/line boxes (bitmap-local coordinates). */
+    private suspend fun recognizeBlocks(bitmap: Bitmap): List<OcrBlockBox> {
+        val blocks = suspendCancellableCoroutine { continuation ->
+            runCatching {
+                recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                    .addOnSuccessListener { result ->
+                        if (!continuation.isActive) return@addOnSuccessListener
+                        val mapped = result.textBlocks.map { block ->
+                            OcrBlockBox(
+                                block.lines.mapNotNull { line ->
+                                    val box = line.boundingBox ?: return@mapNotNull null
+                                    OcrLineBox(line.text, box.top, box.left, box.bottom)
+                                },
+                            )
+                        }
+                        continuation.resume(mapped)
+                    }
+                    .addOnFailureListener { if (continuation.isActive) continuation.resume(emptyList<OcrBlockBox>()) }
+            }.onFailure { if (continuation.isActive) continuation.resume(emptyList<OcrBlockBox>()) }
+        }
+        return blocks
     }
 
     private fun loadState(file: File): ScanState {
@@ -218,7 +322,7 @@ object ScreenshotWatcher {
             val tmp = File(file.parentFile, "${file.name}.tmp")
             tmp.writeText(
                 JSONObject().apply {
-                    put("schema", 1)
+                    put("schema", 2)
                     put("lastId", state.lastId)
                     put("baselined", state.baselined)
                 }.toString(),

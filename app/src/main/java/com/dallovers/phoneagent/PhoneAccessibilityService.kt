@@ -33,6 +33,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import com.dallovers.phoneagent.autonomy.SensitiveAppShield
+import com.dallovers.phoneagent.overlay.VelaMascotOverlay
 import com.dallovers.phoneagent.secondary.ConflictCheckResult
 import com.dallovers.phoneagent.secondary.SecondaryBackPlan
 import com.dallovers.phoneagent.secondary.SecondaryConflictGuard
@@ -70,6 +71,7 @@ class TextInputUnavailableException(message: String) : InputActionUnavailableExc
 class PhoneAccessibilityService : AccessibilityService() {
     private val controller get() = (application as AgentApplication).controller
     private val secondaryEngine get() = (application as AgentApplication).secondaryEngine
+    private val mascotOverlay by lazy { VelaMascotOverlay(this) }
     private var stopButton: View? = null
     private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val questionOverlay by lazy { QuestionOverlay(this, controller) }
@@ -81,8 +83,10 @@ class PhoneAccessibilityService : AccessibilityService() {
                 questionOverlay.conceal()
                 previewOverlay.hide()
                 secondaryEngine.onScreenLocked()
+                mascotOverlay.setScreenOn(false)
             } else {
                 questionOverlay.screenAvailable()
+                mascotOverlay.setScreenOn(true)
             }
         }
     }
@@ -97,12 +101,31 @@ class PhoneAccessibilityService : AccessibilityService() {
     private val windowManager get() = getSystemService(WindowManager::class.java)
     private val displayManager get() = getSystemService(DisplayManager::class.java)
 
+    companion object {
+        @Volatile
+        private var instance: PhoneAccessibilityService? = null
+
+        /** Recreates the mascot on request from the "呼叫奶龙" notification entry. */
+        fun recallMascot(): Boolean = instance?.mascotOverlay?.let { overlay ->
+            runCatching { overlay.attach() }
+            overlay.recall()
+            true
+        } ?: false
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         if (Build.VERSION.SDK_INT >= 33) {
             serviceInfo = serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR }
         }
         controller.attach(this)
+        instance = this
+        runCatching { mascotOverlay.attach() }
+        runCatching {
+            mascotOverlay.setQuietHours((application as AgentApplication).ownerMemoryStore.profile.value.quietHours)
+            val snapshot = secondaryEngine.snapshot.value
+            mascotOverlay.setWorking(snapshot.runningTask || snapshot.queuedTasks > 0)
+        }
         if (!receiverRegistered) {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
@@ -113,23 +136,34 @@ class PhoneAccessibilityService : AccessibilityService() {
             else registerReceiver(lockReceiver, filter)
             receiverRegistered = true
             overlayScope.launch { controller.state.collect { questionOverlay.render(it) } }
-            overlayScope.launch { secondaryEngine.snapshot.collect { previewOverlay.render(it) } }
+            overlayScope.launch {
+                secondaryEngine.snapshot.collect {
+                    previewOverlay.render(it)
+                    runCatching { mascotOverlay.setWorking(it.runningTask || it.queuedTasks > 0) }
+                }
+            }
         }
         questionOverlay.screenAvailable()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString().orEmpty()
-        if (SensitiveAppShield.shouldAutoHideOverlay(pkg)) {
+        val protectedForeground = SensitiveAppShield.shouldAutoHideOverlay(pkg)
+        runCatching { mascotOverlay.setSuppressedByProtectedApp(protectedForeground) }
+        if (protectedForeground) {
             previewOverlay.hide()
             secondaryEngine.onSensitiveForegroundAppEntered(pkg)
             return
         }
         questionOverlay.render(controller.state.value)
+        runCatching {
+            mascotOverlay.setQuietHours((application as AgentApplication).ownerMemoryStore.profile.value.quietHours)
+        }
     }
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         questionOverlay.render(controller.state.value, rebuild = true)
+        runCatching { mascotOverlay.refreshPosition() }
     }
     fun hideQuestionControl() { questionOverlay.clear() }
     fun refreshQuestionControl() { questionOverlay.render(controller.state.value, rebuild = true) }
@@ -165,12 +199,16 @@ class PhoneAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         questionOverlay.clear()
         previewOverlay.hide()
+        runCatching { mascotOverlay.detach() }
+        if (instance === this) instance = null
         controller.detach(this)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         questionOverlay.clear()
+        runCatching { mascotOverlay.detach() }
+        if (instance === this) instance = null
         previewOverlay.destroy()
         hideStopControl()
         if (receiverRegistered) { unregisterReceiver(lockReceiver); receiverRegistered = false }

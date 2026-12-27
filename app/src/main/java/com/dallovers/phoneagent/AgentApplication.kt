@@ -4,7 +4,13 @@ import android.app.Application
 import com.dallovers.phoneagent.autonomy.AmbientBriefingSynthesizer
 import com.dallovers.phoneagent.autonomy.AttachmentMatcher
 import com.dallovers.phoneagent.autonomy.CrossSourcePlanner
+import com.dallovers.phoneagent.autonomy.AdFeedbackStore
 import com.dallovers.phoneagent.autonomy.DailyOwnerDigestEngine
+import com.dallovers.phoneagent.autonomy.ExpressPickupExtractor
+import com.dallovers.phoneagent.autonomy.ExpressPickupStore
+import com.dallovers.phoneagent.autonomy.NotificationAdClassifier
+import com.dallovers.phoneagent.autonomy.WatchdogEngine
+import com.dallovers.phoneagent.autonomy.WatchdogStore
 import com.dallovers.phoneagent.autonomy.LlmMemoryLearner
 import com.dallovers.phoneagent.autonomy.LlmSignalInterpreter
 import com.dallovers.phoneagent.autonomy.MailAccountStore
@@ -20,6 +26,9 @@ import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import com.dallovers.phoneagent.autonomy.SignalToProposalEngine
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
+import com.dallovers.phoneagent.proactive.AdBlockShieldStore
+import com.dallovers.phoneagent.proactive.AdShieldDecider
+import com.dallovers.phoneagent.proactive.ConservativeAdRules
 import com.dallovers.phoneagent.proactive.NotificationHistoryStore
 import com.dallovers.phoneagent.proactive.ProactiveActions
 import com.dallovers.phoneagent.proactive.ProactiveCategory
@@ -28,6 +37,7 @@ import com.dallovers.phoneagent.proactive.ProactiveNarrator
 import com.dallovers.phoneagent.proactive.ProactiveNotifications
 import com.dallovers.phoneagent.proactive.ProactiveRuntime
 import com.dallovers.phoneagent.proactive.ProactiveSignalHub
+import com.dallovers.phoneagent.proactive.NotificationAdBridge
 import com.dallovers.phoneagent.proactive.ProactiveSignalPolicy
 import com.dallovers.phoneagent.proactive.ProactiveStore
 import com.dallovers.phoneagent.proactive.ProposalActionOption as ProactiveUiActionOption
@@ -51,6 +61,25 @@ class AgentApplication : Application() {
         get() = secondaryEngine
     lateinit var notificationHistory: NotificationHistoryStore
         private set
+    lateinit var adBlockShield: AdBlockShieldStore
+        private set
+    lateinit var adFeedbackStore: AdFeedbackStore
+        private set
+    lateinit var adBridge: NotificationAdBridge
+        private set
+    lateinit var watchdogEngine: WatchdogEngine
+        private set
+    lateinit var expressPickupStore: ExpressPickupStore
+        private set
+    lateinit var expressExtractor: ExpressPickupExtractor
+        private set
+
+    /**
+     * Pluggable ad-notification classifier. Defaults to the conservative built-in rules;
+     * Member C can assign a custom decider at startup without touching the listener.
+     */
+    @Volatile
+    var adShieldDecider: AdShieldDecider = ConservativeAdRules
     lateinit var feedbackLedger: ProactiveFeedbackLedger
         private set
     lateinit var proactiveHub: ProactiveSignalHub
@@ -128,6 +157,17 @@ class AgentApplication : Application() {
         )
 
         notificationHistory = NotificationHistoryStore(File(filesDir, "vela_notification_history.json"))
+        adBlockShield = AdBlockShieldStore(File(filesDir, "vela_ad_block_shield.json"))
+        adFeedbackStore = AdFeedbackStore(File(filesDir, "vela_ad_feedback.json"))
+        adBridge = NotificationAdBridge(
+            classifier = NotificationAdClassifier(),
+            feedback = adFeedbackStore,
+            recentSignals = { proactiveStore.state.value.signals.take(12) },
+        )
+        adShieldDecider = adBridge
+        watchdogEngine = WatchdogEngine(WatchdogStore(File(filesDir, "vela_watchdogs.json")))
+        expressPickupStore = ExpressPickupStore(File(filesDir, "vela_express_pickups.json"))
+        expressExtractor = ExpressPickupExtractor()
         feedbackLedger = ProactiveFeedbackLedger(File(filesDir, "vela_proactive_feedback.json"))
         proactiveNarrator = ProactiveNarrator()
         proactiveNotifications = ProactiveNotifications(this)
@@ -142,6 +182,7 @@ class AgentApplication : Application() {
         proactiveHub = ProactiveSignalHub(
             store = proactiveStore,
             ledger = SignalDedupLedger(File(filesDir, "vela_proactive_dedup.json")),
+            mutedApps = { adBlockShield.mutedPackages() },
             engine = SignalProposalEngine { signal, _ ->
                 val runtime = RuntimeContext(
                     nowMillis = System.currentTimeMillis(),

@@ -47,14 +47,19 @@ class NotificationHistoryStoreTest {
     }
 
     @Test
-    fun skipsSelfNonWhitelistedAndEmptyNotifications() {
+    fun allAppsAreRecordedUnlessMutedSelfSensitiveOrEmpty() {
         assertEquals(
             IngestDecision.SKIP_SELF,
             SensitiveNotificationFilter.decide(ProactiveSignalPolicy.SELF_PACKAGE, "作业", "12月25日截止"),
         )
+        // v0.5: any app is recorded by default — no whitelist required.
         assertEquals(
-            IngestDecision.SKIP_NOT_WHITELISTED,
+            IngestDecision.RECORD,
             SensitiveNotificationFilter.decide("com.example.game", "作业", "12月25日截止"),
+        )
+        assertEquals(
+            IngestDecision.SKIP_MUTED,
+            SensitiveNotificationFilter.decide("com.example.game", "作业", "12月25日截止", setOf("com.example.game")),
         )
         assertEquals(
             IngestDecision.SKIP_EMPTY,
@@ -65,9 +70,14 @@ class NotificationHistoryStoreTest {
             SensitiveNotificationFilter.decide("com.android.mms", "学习通", "验证码 123456，请勿泄露"),
         )
         val history = store()
-        assertNull(history.ingest("com.example.game", "作业", "12月25日截止", now))
+        val record = history.ingest("com.example.game", "活动提醒", "12月25日 开放领取", now)
+        assertNotNull(record)
+        // Unknown app without a resolved label never shows the raw package name.
+        assertEquals("其他应用", record!!.appLabel)
+        assertEquals(1, history.count())
+        assertNull(history.ingest("com.example.game", "活动提醒", "12月26日 开放领取", now, mutedPackages = setOf("com.example.game")))
         assertNull(history.ingest(ProactiveSignalPolicy.SELF_PACKAGE, "主动中心", "通知历史", now))
-        assertEquals(0, history.count())
+        assertEquals(1, history.count())
     }
 
     @Test
@@ -165,19 +175,30 @@ class NotificationHistoryStoreTest {
     }
 
     @Test
-    fun customWhitelistAndLabelAreUsedForIngest() {
+    fun resolvedLabelAndMutedListAreUsedForIngest() {
         val history = store()
-        val custom = mapOf("com.example.campus" to "校园助手")
-        val record = history.ingest("com.example.campus", "教务通知", "选课 12月25日 开始", now, whitelist = custom)
+        val record = history.ingest(
+            "com.example.campus", "教务通知", "选课 12月25日 开始", now,
+            appLabel = "校园助手", mutedPackages = setOf("com.example.locked"),
+        )
         assertNotNull(record)
         assertEquals("校园助手", record!!.appLabel)
         assertEquals("教务通知", record.threadLabel)
-        // Not in the default whitelist, so the default filter still skips it.
-        assertNull(history.ingest("com.example.campus", "教务通知", "选课 12月25日 开始", now))
-        // Explicit label wins over the whitelist label.
+        // Muting a different app does not affect this one.
+        assertNotNull(history.ingest("com.example.locked", "快递", "取件码 1234", now + 1_000))
+        assertNull(
+            history.ingest(
+                "com.example.locked", "快递", "取件码 1234", now + 2_000,
+                mutedPackages = setOf("com.example.locked"),
+            ),
+        )
+        // Explicit label wins over the built-in label.
         val named = history.ingest("com.chaoxing.mobile", "作业提醒", "实验三 12月25日 截止", now, appLabel = "学习通（教务）")
         assertEquals("学习通（教务）", named!!.appLabel)
         assertEquals("校园助手", history.threads(now - 60_000L).first { it.packageName == "com.example.campus" }.appLabel)
+        // Without an explicit label a known app still uses its built-in Chinese name.
+        val builtIn = history.ingest("com.tencent.mm", "妈妈", "到家了", now)
+        assertEquals("微信", builtIn!!.appLabel)
     }
 
     @Test
