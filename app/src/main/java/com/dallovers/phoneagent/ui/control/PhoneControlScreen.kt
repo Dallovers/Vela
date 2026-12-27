@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.*
+import com.dallovers.phoneagent.autonomy.SensitiveAppShield
 import com.dallovers.phoneagent.memory.AppRulePolicy
 import com.dallovers.phoneagent.memory.ApprovalPolicyMode
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
@@ -71,6 +72,7 @@ fun PhoneControlScreen(
     var showDeveloperSection by rememberSaveable { mutableStateOf(false) }
     var advancedPhone by rememberSaveable { mutableStateOf(false) }
     var addingAppRule by remember { mutableStateOf(false) }
+    var protectedRuleExplain by remember { mutableStateOf<Pair<String, String>?>(null) }
     var newAppName by remember { mutableStateOf("") }
     var newAppPkg by remember { mutableStateOf("") }
 
@@ -456,29 +458,38 @@ fun PhoneControlScreen(
                 HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
                 profile.appRules.forEachIndexed { idx, rule ->
                     if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
+                    val protectedApp = SensitiveAppShield.isProtectedRule(rule.appName, rule.packageHint)
+                    val explain = if (protectedApp) SensitiveAppShield.ruleExplanationFor(rule.appName, rule.packageHint) else ""
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(Modifier.weight(1f)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(rule.appName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-                            if (rule.packageHint.isNotBlank()) {
-                                Text(rule.packageHint, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            if (explain.isNotEmpty()) {
+                                Text(explain, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
                             }
                         }
-                        val (bg, fg) = when (rule.policy) {
+                        val effectivePolicy = if (protectedApp) AppRulePolicy.BLOCK_AUTO else rule.policy
+                        val (bg, fg) = when (effectivePolicy) {
                             AppRulePolicy.ALLOW_SECONDARY -> colors.mintContainer to colors.onMintContainer
                             AppRulePolicy.ASK_BEFORE_ACTION -> colors.warningContainer to colors.warning
                             AppRulePolicy.BLOCK_AUTO -> colors.dangerContainer to colors.danger
                         }
                         Surface(
-                            onClick = { memoryStore.cycleAppRulePolicy(rule.id) },
+                            onClick = {
+                                if (protectedApp) {
+                                    protectedRuleExplain = rule.appName to explain
+                                } else {
+                                    memoryStore.cycleAppRulePolicy(rule.id)
+                                }
+                            },
                             shape = RoundedCornerShape(999.dp),
                             color = bg,
                         ) {
                             Text(
-                                text = rule.policy.label,
+                                text = if (protectedApp) "已保护" else effectivePolicy.label,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Medium,
                                 color = fg,
@@ -593,6 +604,17 @@ fun PhoneControlScreen(
         }
 
         Spacer(Modifier.height(12.dp))
+    }
+
+    protectedRuleExplain?.let { (appName, reason) ->
+        AlertDialog(
+            onDismissRequest = { protectedRuleExplain = null },
+            title = { Text("为什么不自动操控$appName？") },
+            text = { Text(reason) },
+            confirmButton = {
+                TextButton(onClick = { protectedRuleExplain = null }) { Text("知道了") }
+            },
+        )
     }
 
     if (addingAppRule) {

@@ -14,6 +14,9 @@ class SensitiveAppShieldTest {
         assertTrue(SensitiveAppShield.isProtectedFromAutomation("com.icbc"))
         assertTrue(SensitiveAppShield.isProtectedFromAutomation("cmb.pb"))
         assertTrue(SensitiveAppShield.shouldAutoHideOverlay("com.tencent.mm"))
+        assertTrue(SensitiveAppShield.isProtectedRule("微信", "com.tencent.mm"))
+        assertTrue(SensitiveAppShield.isProtectedRule("支付宝 / 银行支付类", "payment"))
+        assertTrue(SensitiveAppShield.ruleExplanationFor("微信", "com.tencent.mm").contains("风控"))
         assertTrue(SensitiveAppShield.blockReasonFor("com.tencent.mm").contains("保护你的微信账号"))
     }
 

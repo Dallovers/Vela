@@ -76,9 +76,21 @@ object SafetyPolicyEvaluator {
         val rule = findAppRule(profile.appRules, action)
         // 0. Explicit BLOCK_AUTO is stricter than REQUIRE_CONFIRM and cannot be bypassed.
         if (rule?.policy == AppRulePolicy.BLOCK_AUTO) {
+            val reason = if (SensitiveAppShield.isProtectedRule(rule.appName, rule.packageHint) ||
+                SensitiveAppShield.isProtectedFromAutomation(action.targetPackage)
+            ) {
+                val hint = action.targetPackage.ifBlank { rule.packageHint }
+                if (rule.appName.contains("微信") && hint.isBlank()) {
+                    SensitiveAppShield.blockReasonFor(SensitiveAppShield.WECHAT_PACKAGE)
+                } else {
+                    SensitiveAppShield.blockReasonFor(hint)
+                }
+            } else {
+                "${rule.appName}被设为不允许自动操作"
+            }
             return SafetyVerdict(
                 Verdict.BLOCK,
-                "${rule.appName}被设为不允许自动操作",
+                reason,
                 RULE_APP_BLOCK,
             )
         }

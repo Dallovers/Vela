@@ -50,6 +50,7 @@ import com.dallovers.phoneagent.autonomy.OwnerMemoryBackupCodec
 import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
 import com.dallovers.phoneagent.autonomy.SafetyDecisionTracker
 import com.dallovers.phoneagent.autonomy.SafetyHabitAdvisor
+import com.dallovers.phoneagent.autonomy.SensitiveAppShield
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryItem
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import java.io.File
@@ -154,6 +155,7 @@ private fun OwnerMemoryPanel(
     var promotingShortTerm by remember { mutableStateOf<Pair<ShortTermMemoryItem, String>?>(null) }
     var confirmClearShortTerm by remember { mutableStateOf(false) }
     var confirmRestoreSources by remember { mutableStateOf(false) }
+    var protectedRuleExplain by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showExportBackup by remember { mutableStateOf(false) }
     var showImportBackup by remember { mutableStateOf(false) }
     var importDraft by remember { mutableStateOf("") }
@@ -593,6 +595,8 @@ private fun OwnerMemoryPanel(
                 HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
                 Text("应用规则", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
                 profile.appRules.forEach { rule ->
+                    val protectedApp = SensitiveAppShield.isProtectedRule(rule.appName, rule.packageHint)
+                    val explain = if (protectedApp) SensitiveAppShield.ruleExplanationFor(rule.appName, rule.packageHint) else ""
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -600,17 +604,34 @@ private fun OwnerMemoryPanel(
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(rule.appName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-                            Text(rule.policy.label, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            Text(
+                                text = if (protectedApp) "固定保护 · 不自动操控" else rule.policy.label,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (protectedApp) colors.danger else colors.textSecondary,
+                            )
+                            if (explain.isNotEmpty()) {
+                                Text(
+                                    text = explain,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
+                                )
+                            }
                         }
                         Surface(
-                            onClick = { memoryStore.cycleAppRulePolicy(rule.id) },
+                            onClick = {
+                                if (protectedApp) {
+                                    protectedRuleExplain = rule.appName to explain
+                                } else {
+                                    memoryStore.cycleAppRulePolicy(rule.id)
+                                }
+                            },
                             shape = RoundedCornerShape(999.dp),
-                            color = colors.surfaceElevated,
+                            color = if (protectedApp) colors.dangerContainer else colors.surfaceElevated,
                         ) {
                             Text(
-                                text = "切换",
+                                text = if (protectedApp) "已保护" else "切换",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = colors.textPrimary,
+                                color = if (protectedApp) colors.danger else colors.textPrimary,
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                             )
                         }
@@ -939,6 +960,17 @@ private fun OwnerMemoryPanel(
                 ) { Text("保存为长期关注") }
             },
             dismissButton = { TextButton(onClick = { promotingShortTerm = null }) { Text("取消") } },
+        )
+    }
+
+    protectedRuleExplain?.let { (appName, reason) ->
+        AlertDialog(
+            onDismissRequest = { protectedRuleExplain = null },
+            title = { Text("为什么不自动操控$appName？") },
+            text = { Text(reason) },
+            confirmButton = {
+                TextButton(onClick = { protectedRuleExplain = null }) { Text("知道了") }
+            },
         )
     }
 

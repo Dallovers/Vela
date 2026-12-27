@@ -61,10 +61,26 @@ object SensitiveAppShield {
     /** Floating overlays (mascot, secondary preview) should auto-hide over protected apps. */
     fun shouldAutoHideOverlay(packageName: String): Boolean = isProtectedFromAutomation(packageName)
 
+    /** Matches a saved [com.dallovers.phoneagent.memory.AppSafetyRule] for WeChat or payment/banking apps. */
+    fun isProtectedRule(appName: String, packageHint: String): Boolean {
+        if (isProtectedFromAutomation(packageHint)) return true
+        val hint = packageHint.trim().lowercase(Locale.ROOT)
+        if (hint == "payment" || hint.contains("bank") || hint.contains("pay")) return true
+        return appName.contains("微信") || appName.contains("支付宝") || appName.contains("银行") || appName.contains("支付")
+    }
+
+    /** Plain-Chinese explanation shown in app safety rules so the owner understands why it is locked. */
+    fun ruleExplanationFor(appName: String, packageHint: String): String = when {
+        isWeChat(packageHint) || appName.contains("微信") ->
+            "微信对第三方自动点击、截屏和后台副屏风控较严，容易触发限制截屏或账号异常。为保护你的微信账号安全，这里固定不自动操控微信；消息仍会通过系统通知安静汇总（不消红点），需要回复时可以帮你写好草稿自己发。"
+        else ->
+            "涉及支付与银行资金安全，始终由你亲自操作，不会自动点击、截图或用后台副屏打开。"
+    }
+
     fun blockReasonFor(packageName: String): String = when {
         isWeChat(packageName) ->
-            "为保护你的微信账号不触发风控或禁止截屏，Vela 不会自动操作、截图或用后台副屏打开微信；消息会通过系统通知安静读取，需要回复时请复制草稿自己发。"
+            "为保护你的微信账号不触发风控或限制截屏，不会自动操作、截图或用后台副屏打开微信；消息仍会通过系统通知安静汇总给你，需要回复时请复制草稿自己发。"
         else ->
-            "涉及支付或银行资金安全，Vela 不会自动操作、截图或用后台副屏打开这个应用，请亲自处理。"
+            "涉及支付或银行资金安全，不会自动操作、截图或用后台副屏打开这个应用，请亲自处理。"
     }
 }
