@@ -36,6 +36,7 @@ import com.dallovers.phoneagent.proactive.SignalProposalEngine
 import com.dallovers.phoneagent.proactive.SignalSource
 import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
 import com.dallovers.phoneagent.secondary.SecondaryDisplayExecutor
+import com.dallovers.phoneagent.v05.VelaV05Controller
 import java.io.File
 
 class AgentApplication : Application() {
@@ -80,6 +81,9 @@ class AgentApplication : Application() {
     lateinit var mailAccountStore: MailAccountStore
         private set
     lateinit var feedbackTracker: ProposalFeedbackTracker
+        private set
+    /** v0.5 local UI state shared by the proactive page, settings and background listeners. */
+    lateinit var v05State: VelaV05Controller
         private set
 
     override fun onCreate() {
@@ -127,6 +131,7 @@ class AgentApplication : Application() {
             },
         )
 
+        v05State = VelaV05Controller(this)
         notificationHistory = NotificationHistoryStore(File(filesDir, "vela_notification_history.json"))
         feedbackLedger = ProactiveFeedbackLedger(File(filesDir, "vela_proactive_feedback.json"))
         proactiveNarrator = ProactiveNarrator()

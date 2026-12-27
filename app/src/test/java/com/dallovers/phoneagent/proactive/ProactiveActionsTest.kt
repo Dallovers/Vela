@@ -13,9 +13,12 @@ class ProactiveActionsTest {
 
     @Test
     fun screenshotProposalYieldsCalendarDraftFromSummary() {
+        // The proposal builder reads the real clock, so parse the clue against the same live
+        // date; otherwise a fixed 2026-12-25 sample rolls to next year once that day passes.
+        val liveNow = ZonedDateTime.now(ZoneId.of("Asia/Shanghai"))
         val clue = ScreenshotTextClassifier.classify(
             "校园歌手大赛\n报名截止：12月25日 23:59\n报名链接：https://example.com/signup",
-            now,
+            liveNow,
         )!!
         val signal = ProactiveSignal(
             source = SignalSource.SCREENSHOT,
@@ -28,7 +31,7 @@ class ProactiveActionsTest {
             signal,
             ProactiveRule(title = "截屏", source = SignalSource.SCREENSHOT, detail = "d", enabled = true),
         )!!
-        val draft = ProactiveActions.calendarDraftFor(proposal, now)
+        val draft = ProactiveActions.calendarDraftFor(proposal, liveNow)
         assertNotNull(draft)
         assertEquals(clue.deadline!!.atMillis, draft!!.startAtMillis)
         assertEquals(clue.deadline!!.atMillis + 30 * 60 * 1000L, draft.endAtMillis)

@@ -153,6 +153,7 @@ private fun OwnerMemoryPanel(
     var editingShortTerm by remember { mutableStateOf<ShortTermMemoryItem?>(null) }
     var promotingShortTerm by remember { mutableStateOf<Pair<ShortTermMemoryItem, String>?>(null) }
     var confirmClearShortTerm by remember { mutableStateOf(false) }
+    var pendingDeleteShortTerm by remember { mutableStateOf<ShortTermMemoryItem?>(null) }
     var confirmRestoreSources by remember { mutableStateOf(false) }
     var showExportBackup by remember { mutableStateOf(false) }
     var showImportBackup by remember { mutableStateOf(false) }
@@ -387,16 +388,13 @@ private fun OwnerMemoryPanel(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(36.dp)
                                         .clip(CircleShape)
-                                        .clickable {
-                                            shortTermMemoryStore.remove(item.content)
-                                            memoryTick++
-                                        }
+                                        .clickable { pendingDeleteShortTerm = item }
                                         .semantics { contentDescription = "删除近期事项" },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    AgentGlyph("close", color = colors.textSecondary, modifier = Modifier.size(14.dp))
+                                    AgentGlyph("close", color = colors.textSecondary, modifier = Modifier.size(15.dp))
                                 }
                             }
                         }
@@ -939,6 +937,22 @@ private fun OwnerMemoryPanel(
                 ) { Text("保存为长期关注") }
             },
             dismissButton = { TextButton(onClick = { promotingShortTerm = null }) { Text("取消") } },
+        )
+    }
+
+    pendingDeleteShortTerm?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteShortTerm = null },
+            title = { Text("删掉这条近况？") },
+            text = { Text("会从本机删掉「${item.content.take(28)}」，其他资料和习惯不受影响。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    shortTermMemoryStore.remove(item.content)
+                    memoryTick++
+                    pendingDeleteShortTerm = null
+                }) { Text("删掉", color = colors.danger) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeleteShortTerm = null }) { Text("留着") } },
         )
     }
 

@@ -20,6 +20,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -35,6 +37,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -65,8 +69,18 @@ import com.dallovers.phoneagent.ProactiveChatReply
 import com.dallovers.phoneagent.ProactivePhoneOutcome
 import com.dallovers.phoneagent.ProactivePhoneRunner
 import com.dallovers.phoneagent.ProactiveToolStep
+import com.dallovers.phoneagent.autonomy.WatchdogCreationResult
+import com.dallovers.phoneagent.autonomy.WatchdogStatus
+import com.dallovers.phoneagent.autonomy.WatchdogTask
 import com.dallovers.phoneagent.proactive.*
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
+import com.dallovers.phoneagent.ui.v05.ExpressPickupCard
+import com.dallovers.phoneagent.ui.v05.MyWatchdogSheet
+import com.dallovers.phoneagent.ui.v05.V05Tag
+import com.dallovers.phoneagent.ui.v05.WatchdogBanner
+import com.dallovers.phoneagent.ui.v05.WatchdogCreateSheet
+import com.dallovers.phoneagent.ui.v05.WatchdogQuickPill
+import com.dallovers.phoneagent.v05.VelaV05Controller
 import com.dallovers.phoneagent.ui.components.QuickPermission
 import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaPermissionPill
@@ -104,7 +118,7 @@ import java.util.Locale
  * Flood control: category pill bar (全部/学习/社交/日程/已归档 with unread badges), centered
  * day capsules, and same-source same-topic updates folded into one bubble.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ProactiveHubScreen(
     store: ProactiveStore,
@@ -129,6 +143,11 @@ fun ProactiveHubScreen(
     /** Proposal id from a tapped system notification: scroll to its bubble and highlight it. */
     focusProposalId: String? = null,
     onFocusConsumed: () -> Unit = {},
+    /** v0.5 local UI state: watchdog, express pickups, mascot / ad shield entry points. */
+    v05Controller: VelaV05Controller? = null,
+    onOpenMascot: (() -> Unit)? = null,
+    onOpenAdShield: (() -> Unit)? = null,
+    onOpenNotifyApps: (() -> Unit)? = null,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val emptyRecords = remember { MutableStateFlow(emptyList<NotificationRecord>()) }
@@ -136,6 +155,9 @@ fun ProactiveHubScreen(
 
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
+    val v05 = v05Controller ?: remember(context) { VelaV05Controller(context.applicationContext) }
+    val watchdogTasks by v05.watchdogTasks.collectAsStateWithLifecycle()
+    val expressPickups by v05.pickups.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -158,6 +180,10 @@ fun ProactiveHubScreen(
 
     var showRules by rememberSaveable { mutableStateOf(false) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
+    var showCreateWatch by rememberSaveable { mutableStateOf(false) }
+    var showMyWatch by rememberSaveable { mutableStateOf(false) }
+    var createWatchSeed by rememberSaveable { mutableStateOf("") }
+    var createReturnsToManage by rememberSaveable { mutableStateOf(false) }
     var showLedger by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -230,6 +256,19 @@ fun ProactiveHubScreen(
     }
     val agendaItems = remember(snapshot.proposals, now) {
         ProactiveAgenda.items(snapshot.proposals, now)
+    }
+    val activeWatchCount = remember(watchdogTasks, now) {
+        watchdogTasks.count { it.status == WatchdogStatus.RUNNING && it.expiresAt > now }
+    }
+    // Pull any pickup codes that arrived in notification history into the local pickup ledger.
+    LaunchedEffect(records) {
+        if (records.isNotEmpty()) {
+            v05.syncPickupsFromTexts(
+                records.takeLast(80).map { record ->
+                    listOf(record.title, record.text, record.appLabel).filter { it.isNotBlank() }.joinToString(" ")
+                },
+            )
+        }
     }
 
     val appendVela: (String, String) -> Unit = { text, source ->
@@ -863,7 +902,10 @@ fun ProactiveHubScreen(
                 active = showSearch,
                 onClick = {
                     showSearch = !showSearch
-                    if (!showSearch) searchQuery = ""
+                    if (!showSearch) {
+                        searchQuery = ""
+                        focus.clearFocus()
+                    }
                 },
             )
             HeaderGlyphButton(
@@ -947,6 +989,31 @@ fun ProactiveHubScreen(
                 onToggleDone = { item, done -> markAgendaDone(item, done) },
                 onWriteAll = writeAgendaToCalendar,
             )
+        }
+
+        if (searchHit == null && activeCategory != ProactiveCategory.ARCHIVED) {
+            WatchdogBanner(
+                activeCount = activeWatchCount,
+                onClick = {
+                    if (activeWatchCount > 0) {
+                        showMyWatch = true
+                    } else {
+                        createWatchSeed = ""
+                        createReturnsToManage = false
+                        showCreateWatch = true
+                    }
+                },
+            )
+            if (expressPickups.isNotEmpty()) {
+                ExpressPickupCard(
+                    pickups = expressPickups,
+                    onMarkPickedUp = { pickup ->
+                        val ok = v05.markPickupPickedUp(pickup)
+                        if (ok) Toast.makeText(context, "已取件，从待取清单里划掉了", Toast.LENGTH_SHORT).show()
+                        ok
+                    },
+                )
+            }
         }
 
         // Chat stream (oldest -> newest), with a "back to bottom" pill when reading older history
@@ -1046,6 +1113,26 @@ fun ProactiveHubScreen(
                                         store.setMessageRead(message.id, true)
                                     }
                                 },
+                                onWatchFollowUp = if (
+                                    linked != null ||
+                                    (message.sourceLabel.isNotBlank() && message.sourceLabel !in INTERNAL_SOURCE_LABELS)
+                                ) {
+                                    {
+                                        val watchTitle = linked?.title?.trim().orEmpty()
+                                            .ifBlank { message.text.lineSequence().firstOrNull()?.trim().orEmpty().take(32) }
+                                        val watchSource = message.sourceLabel.ifBlank { linked?.sourceLabel.orEmpty() }
+                                        val result = v05.createWatchFromFollowUp(watchTitle, watchSource, message.text)
+                                        when (result) {
+                                            is WatchdogCreationResult.Created -> {
+                                                appendVela(result.confirmation, "委托盯梢")
+                                                Toast.makeText(context, "已开始帮你盯着", Toast.LENGTH_SHORT).show()
+                                            }
+                                            is WatchdogCreationResult.Rejected -> {
+                                                Toast.makeText(context, "这个我盯不了：${result.reason}", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }
+                                } else null,
                             )
                         }
                     }
@@ -1165,31 +1252,42 @@ fun ProactiveHubScreen(
                     // Explicit「操作手机」toggle: a slim solid pill above the input. Lit → every
                     // outgoing instruction skips intent guessing and runs as a real phone task
                     // (secondary display preferred, so it does not disturb the main screen).
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 8.dp, end = 8.dp, top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        PhoneModePill(active = phoneMode, onClick = { phoneMode = !phoneMode })
-                        VelaPermissionPill(
-                            readyCount = chatReadyPermissionCount,
-                            totalCount = QuickPermission.entries.size,
-                            active = showChatPermissions,
-                            onClick = { showChatPermissions = !showChatPermissions },
-                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            PhoneModePill(active = phoneMode, onClick = { phoneMode = !phoneMode })
+                            VelaPermissionPill(
+                                readyCount = chatReadyPermissionCount,
+                                totalCount = QuickPermission.entries.size,
+                                active = showChatPermissions,
+                                onClick = { showChatPermissions = !showChatPermissions },
+                            )
+                            WatchdogQuickPill(
+                                activeCount = activeWatchCount,
+                                onClick = {
+                                    createWatchSeed = "帮我盯着"
+                                    createReturnsToManage = false
+                                    showCreateWatch = true
+                                },
+                            )
+                        }
                         if (phoneMode) {
                             Text(
                                 text = "下一条指令直接交给 Vela 在后台副屏执行",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.padding(horizontal = 2.dp),
                             )
-                        } else {
-                            Spacer(Modifier.weight(1f))
                         }
                     }
                 Row(
@@ -1250,11 +1348,11 @@ fun ProactiveHubScreen(
                     ) {
                         if (draft.isEmpty()) {
                             Text(
-                                text = if (phoneMode) "告诉 Vela 要操作什么，直接交给它去办…"
-                                else "回复 Vela，或让它帮你查文件、记日历…",
+                                text = if (phoneMode) "告诉 Vela 要操作什么…"
+                                else "和 Vela 说点什么…",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = colors.textSecondary.copy(alpha = 0.7f),
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -1303,6 +1401,59 @@ fun ProactiveHubScreen(
             quietHours = quietHours,
             feedback = feedback,
             onRunRecon = { ProactiveRuntime.runReconNow(context) },
+            onOpenMascot = onOpenMascot,
+            onOpenAdShield = onOpenAdShield,
+            onOpenNotifyApps = onOpenNotifyApps,
+        )
+    }
+    if (showCreateWatch) {
+        WatchdogCreateSheet(
+            initialText = createWatchSeed,
+            activeCount = activeWatchCount,
+            onDismiss = {
+                showCreateWatch = false
+                createReturnsToManage = false
+            },
+            onCreate = { text, days ->
+                val result = v05.createWatchFromText(text, days)
+                if (result is WatchdogCreationResult.Created) {
+                    appendVela(result.confirmation, "委托盯梢")
+                    if (createReturnsToManage) {
+                        showMyWatch = true
+                        createReturnsToManage = false
+                    }
+                }
+                result
+            },
+            onOpenManage = {
+                showCreateWatch = false
+                createReturnsToManage = false
+                showMyWatch = true
+            },
+        )
+    }
+    if (showMyWatch) {
+        MyWatchdogSheet(
+            tasks = watchdogTasks,
+            now = now,
+            onDismiss = { showMyWatch = false },
+            onNew = {
+                showMyWatch = false
+                createWatchSeed = ""
+                createReturnsToManage = true
+                showCreateWatch = true
+            },
+            onPause = { id -> v05.pauseWatchdog(id) },
+            onResume = { id -> v05.resumeWatchdog(id) },
+            onSetDays = { id, days -> v05.setWatchdogDays(id, days) },
+            onDelete = { id -> v05.deleteWatchdog(id) },
+            onCheckNow = { task ->
+                val result = v05.checkWatchdogNow(task.id)
+                if (result.ok && result.changed) {
+                    appendVela("你让我盯梢的「${task.title}」有新变化啦：${result.message}", "委托盯梢")
+                }
+                result
+            },
         )
     }
     if (showHistory && history != null) {
@@ -1707,6 +1858,9 @@ private fun TodayAgendaCard(
 @Composable
 private fun SearchRow(query: String, onQueryChange: (String) -> Unit, onCancel: () -> Unit) {
     val colors = VelaThemeTokens.colors
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1739,11 +1893,14 @@ private fun SearchRow(query: String, onQueryChange: (String) -> Unit, onCancel: 
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
                     cursorBrush = SolidColor(colors.brandPrimary),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
                 )
             }
         }
-        TextButton(onClick = onCancel) {
+        TextButton(onClick = {
+            focusManager.clearFocus()
+            onCancel()
+        }) {
             Text("取消", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
         }
     }
@@ -1978,6 +2135,7 @@ private fun VelaProactiveBubble(
     isRead: Boolean = false,
     onTap: () -> Unit = {},
     highlighted: Boolean = false,
+    onWatchFollowUp: (() -> Unit)? = null,
 ) {
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
@@ -2145,6 +2303,36 @@ private fun VelaProactiveBubble(
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                     ) {
                                         Text("忽略", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                                    }
+                                }
+                            }
+                        }
+                        if (onWatchFollowUp != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                Surface(
+                                    onClick = onWatchFollowUp,
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = colors.surfaceElevated,
+                                    border = BorderStroke(1.dp, colors.outlineSubtle),
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "盯着后续，让 Vela 帮你留意这件事的更新"
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        AgentGlyph("spark", color = colors.mintPulse, modifier = Modifier.size(12.dp))
+                                        Text(
+                                            text = "盯着后续",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.textSecondary,
+                                        )
                                     }
                                 }
                             }
@@ -3184,6 +3372,9 @@ private fun ProactiveRulesSheet(
     feedback: ProactiveFeedbackLedger? = null,
     /** "现在帮我看一次": runs one direct-lookup pass (SMS / announcement pages); returns false when disabled. */
     onRunRecon: (() -> Boolean)? = null,
+    onOpenMascot: (() -> Unit)? = null,
+    onOpenAdShield: (() -> Unit)? = null,
+    onOpenNotifyApps: (() -> Unit)? = null,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
@@ -3197,9 +3388,6 @@ private fun ProactiveRulesSheet(
     var newTitle by remember { mutableStateOf("") }
     var newDetail by remember { mutableStateOf("") }
     var newSource by remember { mutableStateOf(SignalSource.NOTIFICATION) }
-    var addingApp by remember { mutableStateOf(false) }
-    var newPkg by remember { mutableStateOf("") }
-    var newAppName by remember { mutableStateOf("") }
     var newWebUrl by remember { mutableStateOf("") }
     val permissions = rememberProactivePermissionState()
     val listenerReady = permissions.listenerReady
@@ -3237,6 +3425,42 @@ private fun ProactiveRulesSheet(
             }
             // One-tap「默认权限」: unlock everything Vela needs without walking each row by hand.
             VelaQuickUnlockBlock()
+            if (onOpenMascot != null || onOpenAdShield != null) {
+                VelaCard(containerColor = colors.bgCanvas) {
+                    Text(
+                        text = "萌宠与广告拦截",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.textPrimary,
+                    )
+                    if (onOpenMascot != null) {
+                        VelaPermissionRow(
+                            title = "桌面悬浮萌宠",
+                            subtitle = "开关、大小、贴边半隐，还能换成本地动图或皮肤包",
+                            ready = true,
+                            statusLabel = "去设置",
+                            onClick = {
+                                onDismiss()
+                                onOpenMascot()
+                            },
+                        )
+                    }
+                    if (onOpenMascot != null && onOpenAdShield != null) {
+                        HorizontalDivider(color = colors.outlineSubtle)
+                    }
+                    if (onOpenAdShield != null) {
+                        VelaPermissionRow(
+                            title = "广告拦截盾",
+                            subtitle = "自动清理推销广告通知，24 小时清单里可以放行误拦的",
+                            ready = true,
+                            statusLabel = "打开",
+                            onClick = {
+                                onDismiss()
+                                onOpenAdShield()
+                            },
+                        )
+                    }
+                }
+            }
             // v5「后台自主检索与预查」: SMS / announcement direct lookup + secondary-display read-only recon.
             VelaCard(containerColor = colors.bgCanvas) {
                 Text(
@@ -3618,66 +3842,34 @@ private fun ProactiveRulesSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = app.displayName,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.textPrimary,
-                            )
-                            Text(
-                                text = app.packageName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
-                            )
-                        }
+                        Text(
+                            text = app.displayName,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
                         TextButton(onClick = { store.removeWhitelistApp(app.packageName) }) {
                             Text("移除", color = colors.textSecondary)
                         }
                     }
                 }
-                if (snapshot.whitelist.isNotEmpty()) HorizontalDivider(color = colors.outlineSubtle)
-                TextButton(
-                    onClick = { addingApp = !addingApp },
-                    enabled = snapshot.whitelist.size < ProactiveSignalPolicy.MAX_WHITELIST_APPS,
-                ) {
-                    Text(if (addingApp) "收起添加" else "+ 添加应用", color = colors.mintPulse)
-                }
-                if (addingApp) {
-                    val pkgInvalid = newPkg.isNotBlank() && !ProactiveSignalPolicy.isValidPackageName(newPkg)
-                    OutlinedTextField(
-                        value = newPkg,
-                        onValueChange = { newPkg = it.trim().take(120) },
-                        label = { Text("应用包名（可在应用信息里看到）") },
-                        placeholder = { Text("例如 com.tencent.mm") },
-                        singleLine = true,
-                        isError = pkgInvalid,
-                        supportingText = if (pkgInvalid) {
-                            { Text("要填类似 com.example.app 的应用包名") }
-                        } else {
-                            null
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = newAppName,
-                        onValueChange = { newAppName = it.take(ProactiveSignalPolicy.MAX_APP_LABEL_CHARS) },
-                        label = { Text("显示名称（可选）") },
-                        placeholder = { Text("例如 微信") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                if (onOpenNotifyApps != null) {
+                    if (snapshot.whitelist.isNotEmpty()) HorizontalDivider(color = colors.outlineSubtle)
                     Button(
                         onClick = {
-                            store.addWhitelistApp(newPkg, newAppName)
-                            newPkg = ""
-                            newAppName = ""
-                            addingApp = false
+                            onDismiss()
+                            onOpenNotifyApps()
                         },
-                        enabled = ProactiveSignalPolicy.isValidPackageName(newPkg) &&
-                            newPkg != ProactiveSignalPolicy.SELF_PACKAGE,
-                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(999.dp),
-                    ) { Text("加入允许列表") }
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("管理全部应用通知") }
+                    Text(
+                        text = "直接列出手机里装的应用，用中文名开关就行，不用自己记包名。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                    )
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -3791,6 +3983,8 @@ private fun requestRuntimePermissions(context: Context, permissions: Array<Strin
         }
     }
 }
+
+private val INTERNAL_SOURCE_LABELS = setOf("权限", "提醒偏好", "委托盯梢", "系统日历")
 
 private fun dayLabel(timestamp: Long): String =
     SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(Date(timestamp))
