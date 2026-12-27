@@ -404,6 +404,7 @@ private fun SettingsTileRow(
 
 private fun formatBytes(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
-    bytes >= 1024 -> "${bytes / 1024} KB"
-    else -> "$bytes B"
+    bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
+    bytes > 0 -> "不到 1 KB"
+    else -> "0 KB"
 }

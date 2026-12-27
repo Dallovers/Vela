@@ -33,10 +33,12 @@ class V05UiLogicTest {
         val day = V05UiLogic.DAY_MS
         assertEquals("已到期", V05UiLogic.remainingDaysLabel(now, now))
         assertEquals("已到期", V05UiLogic.remainingDaysLabel(now - 1, now))
-        assertEquals("还剩 1 天", V05UiLogic.remainingDaysLabel(now + 1, now))
-        assertEquals("还剩 1 天", V05UiLogic.remainingDaysLabel(now + day, now))
+        assertEquals("不到 1 天", V05UiLogic.remainingDaysLabel(now + 1, now))
+        assertEquals("还剩 1 天", V05UiLogic.remainingDaysLabel(now + V05UiLogic.HOUR_MS * 12, now))
         assertEquals("还剩 7 天", V05UiLogic.remainingDaysLabel(now + 7 * day, now))
-        assertEquals("还剩 8 天", V05UiLogic.remainingDaysLabel(now + 7 * day + 1, now))
+        assertEquals("还剩 7 天", V05UiLogic.remainingDaysLabel(now + 7 * day + 1, now))
+        assertEquals("还剩 7 天", V05UiLogic.remainingDaysLabel(now + 7 * day - 31_000, now))
+        assertEquals("还剩 8 天", V05UiLogic.remainingDaysLabel(now + 8 * day, now))
     }
 
     @Test
@@ -59,6 +61,16 @@ class V05UiLogicTest {
             messageText = "学习通线代作业有新要求",
         )
         assertEquals("帮我盯着学习通线代作业的更新", prompt)
+    }
+
+    @Test
+    fun followUpPromptSanitizesDrillSourcePrefix() {
+        val prompt = V05UiLogic.buildFollowUpPrompt(
+            title = "《数据结构》实验三明晚截止",
+            sourceLabel = "演练信号 · 学习通",
+            messageText = "本地演练通知",
+        )
+        assertEquals("帮我盯着学习通的《数据结构》实验三明晚截止的更新", prompt)
     }
 
     @Test

@@ -1007,5 +1007,6 @@ private fun RunLogsContent(controller: AgentController, state: AgentState, onExp
 private fun formatLogBytes(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
     bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
-    else -> "$bytes B"
+    bytes > 0 -> "不到 1 KB"
+    else -> "0 KB"
 }

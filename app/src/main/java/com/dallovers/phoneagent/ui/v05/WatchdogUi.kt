@@ -32,6 +32,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -222,16 +223,27 @@ fun WatchdogCreateSheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surfaceCard,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "让 Vela 帮你盯着",
@@ -292,8 +304,8 @@ fun WatchdogCreateSheet(
                 supportingText = {
                     Text(error ?: "可以顺手写上「每 2 小时」「盯 3 天」；不写就默认每 1 小时看一次。")
                 },
-                minLines = 3,
-                maxLines = 5,
+                minLines = 2,
+                maxLines = 4,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { if (text.isNotBlank()) submit() }),
                 shape = RoundedCornerShape(14.dp),
@@ -320,6 +332,7 @@ fun WatchdogCreateSheet(
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textSecondary,
             )
+            }
 
             Button(
                 onClick = { submit() },
@@ -425,6 +438,7 @@ fun MyWatchdogSheet(
                 }
             }
 
+            val displayNow = maxOf(now, System.currentTimeMillis())
             tasks.forEach { task ->
                 val isChecking = checkingId == task.id
                 val message = inlineMessage?.takeIf { it.first == task.id }?.second
@@ -444,7 +458,7 @@ fun MyWatchdogSheet(
                             modifier = Modifier.weight(1f),
                         )
                         V05Tag(
-                            text = V05UiLogic.watchdogStatusLabel(task, now),
+                            text = V05UiLogic.watchdogStatusLabel(task, displayNow),
                             container = when (task.status) {
                                 WatchdogStatus.RUNNING -> colors.mintContainer
                                 WatchdogStatus.PAUSED -> colors.warningContainer
@@ -581,7 +595,8 @@ fun MyWatchdogSheet(
     }
 
     daysTask?.let { task ->
-        val remaining = ((task.expiresAt - now + V05UiLogic.DAY_MS - 1) / V05UiLogic.DAY_MS).coerceIn(1L, 30L).toString()
+        val liveNow = System.currentTimeMillis()
+        val remaining = ((task.expiresAt - liveNow + V05UiLogic.DAY_MS / 2) / V05UiLogic.DAY_MS).coerceIn(1L, 30L).toString()
         var daysText by remember(task.id) { mutableStateOf(remaining) }
         val parsed = daysText.trim().toIntOrNull()
         AlertDialog(

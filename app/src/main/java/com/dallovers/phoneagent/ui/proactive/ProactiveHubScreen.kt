@@ -37,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -695,12 +696,18 @@ fun ProactiveHubScreen(
     }
 
     // ---- LazyColumn bookkeeping for auto-scroll ----
+    val showPermissionGuide = !guideDismissed && (!permissions.listenerReady || !permissions.postNotifyReady)
+    // Guide + pickup card scroll with the stream so large fonts / expanded card never squeeze
+    // the chat viewport or push the composer away. The watchdog banner stays pinned on top.
+    val showGuideRow = showPermissionGuide && searchHit == null
+    val showPickupRow = searchHit == null && activeCategory != ProactiveCategory.ARCHIVED && expressPickups.isNotEmpty()
+    val topRows = (if (showGuideRow) 1 else 0) + (if (showPickupRow) 1 else 0)
     val historyRows = if (searchHit != null) {
         searchHit.records.size + if (searchHit.records.isNotEmpty()) 1 else 0
     } else 0
     val searchEmptyRow = if (searchHit != null && searchHit.messages.isEmpty() && searchHit.records.isEmpty()) 1 else 0
     val greetingRow = if (streamItems.isEmpty() && searchHit == null) 1 else 0
-    val totalRows = streamItems.size + historyRows + searchEmptyRow + greetingRow +
+    val totalRows = topRows + streamItems.size + historyRows + searchEmptyRow + greetingRow +
         (if (executing) 1 else 0) + (if (replying) 1 else 0)
     // Only auto-follow when the owner is already near the newest row; scrolling up through
     // history is never yanked away by a new message or tool progress update.
@@ -724,9 +731,12 @@ fun ProactiveHubScreen(
         when {
             !initialScrollDone || categoryChanged -> {
                 // Wait until this row set has been measured once, then pin the stream end.
+                // With no messages yet, stay at the top so the guide / pickup card and greeting
+                // are visible instead of jumping past them.
                 runCatching {
                     snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it == totalRows }
-                    listState.jumpToStreamEnd()
+                    if (streamItems.isEmpty() && searchHit == null && showPickupRow) listState.scrollToItem(0)
+                    else listState.jumpToStreamEnd()
                 }
                 initialScrollDone = true
                 lastScrollRows = totalRows
@@ -755,7 +765,7 @@ fun ProactiveHubScreen(
     }
     // Tapped system notification: jump to the matching bubble (switching tab when it is
     // hidden in 已归档 / another category) and highlight it briefly.
-    LaunchedEffect(focusProposalId, snapshot.chatMessages, activeCategory, showSearch, streamItems.size) {
+    LaunchedEffect(focusProposalId, snapshot.chatMessages, activeCategory, showSearch, streamItems.size, topRows) {
         val targetId = focusProposalId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         val target = snapshot.chatMessages.lastOrNull { msg ->
             msg.proposalId == targetId || msg.mergedUpdates.any { it.proposalId == targetId }
@@ -791,7 +801,7 @@ fun ProactiveHubScreen(
         lastScrollRows = totalRows
         lastCategory = activeCategory
         lastTailKey = streamItems.lastOrNull()?.key ?: ""
-        runCatching { listState.animateScrollToItem(index) }
+        runCatching { listState.animateScrollToItem(topRows + index) }
         onFocusConsumed()
     }
     LaunchedEffect(highlightedMessageId) {
@@ -810,14 +820,16 @@ fun ProactiveHubScreen(
     // Reaching the top of the unread block reads the whole tab's unread set in one shot, so the
     // badges drop straight to zero instead of ticking down bubble by bubble while scrolling up.
     // While pinned at the bottom only the bubbles actually on screen count (a fresh arrival).
-    val readBatchIds by remember(streamItems, unreadIds) {
+    val readBatchIds by remember(streamItems, unreadIds, topRows) {
         derivedStateOf {
             val visible = listState.layoutInfo.visibleItemsInfo
+            val firstStream = (visible.firstOrNull()?.index ?: topRows) - topRows
+            val lastStream = (visible.lastOrNull()?.index ?: -1) - topRows
             ProactiveStream.unreadReadBatch(
                 streamItems = streamItems,
                 unreadIds = unreadIds,
-                firstVisibleIndex = visible.firstOrNull()?.index ?: 0,
-                lastVisibleIndex = visible.lastOrNull()?.index ?: -1,
+                firstVisibleIndex = firstStream.coerceAtLeast(0),
+                lastVisibleIndex = lastStream,
                 nearBottom = nearBottom,
             )
         }
@@ -827,13 +839,16 @@ fun ProactiveHubScreen(
         delay(900L)
         store.markMessagesRead(readBatchIds)
     }
-    val unreadAnchor by remember(streamItems, unreadIds, searchHit) {
+    val unreadAnchor by remember(streamItems, unreadIds, searchHit, topRows) {
         derivedStateOf {
             if (searchHit != null) null
-            else ProactiveStream.unreadJumpAnchor(streamItems, listState.firstVisibleItemIndex, unreadIds)
+            else ProactiveStream.unreadJumpAnchor(
+                streamItems,
+                (listState.firstVisibleItemIndex - topRows).coerceAtLeast(0),
+                unreadIds,
+            )
         }
     }
-    val showPermissionGuide = !guideDismissed && (!permissions.listenerReady || !permissions.postNotifyReady)
 
     Column(modifier = modifier.fillMaxSize()) {
         // UI 2.0 Ultra-Compact 2-Layer Header: Row 1 = Big Bold "主动" + Status Pill + Search/Rules icons
@@ -952,30 +967,15 @@ fun ProactiveHubScreen(
             )
         }
 
-        if (showPermissionGuide) {
-            PermissionGuideCard(
-                listenerReady = permissions.listenerReady,
-                postNotifyReady = permissions.postNotifyReady,
-                onOpenListenerSettings = {
-                    runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-                        .onFailure {
-                            Toast.makeText(context, "无法自动打开，请在系统设置中搜索“通知使用权”", Toast.LENGTH_SHORT).show()
-                        }
-                },
-                onRequestNotify = {
-                    if (Build.VERSION.SDK_INT >= 33) {
-                        requestRuntimePermissions(
-                            context,
-                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                            REQUEST_NOTIFY_PERMISSION,
-                        )
-                    }
-                },
-                onOpenRules = { showRules = true },
-                onDismiss = { guideDismissed = true },
-            )
-        }
-
+        // Top cards + chat stream share the space above the composer; the composer is
+        // measured first so an expanded pickup/agenda card can never push it off-screen.
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds(),
+        ) {
+            Column(Modifier.fillMaxSize()) {
         // Pinned today/tomorrow deadlines: tick one off or write them all into the calendar.
         if (agendaItems.isNotEmpty() &&
             activeCategory != ProactiveCategory.ARCHIVED &&
@@ -1004,16 +1004,6 @@ fun ProactiveHubScreen(
                     }
                 },
             )
-            if (expressPickups.isNotEmpty()) {
-                ExpressPickupCard(
-                    pickups = expressPickups,
-                    onMarkPickedUp = { pickup ->
-                        val ok = v05.markPickupPickedUp(pickup)
-                        if (ok) Toast.makeText(context, "已取件，从待取清单里划掉了", Toast.LENGTH_SHORT).show()
-                        ok
-                    },
-                )
-            }
         }
 
         // Chat stream (oldest -> newest), with a "back to bottom" pill when reading older history
@@ -1028,6 +1018,43 @@ fun ProactiveHubScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+            if (showGuideRow) {
+                item(key = "top-guide") {
+                    PermissionGuideCard(
+                        listenerReady = permissions.listenerReady,
+                        postNotifyReady = permissions.postNotifyReady,
+                        onOpenListenerSettings = {
+                            runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                                .onFailure {
+                                    Toast.makeText(context, "无法自动打开，请在系统设置中搜索“通知使用权”", Toast.LENGTH_SHORT).show()
+                                }
+                        },
+                        onRequestNotify = {
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                requestRuntimePermissions(
+                                    context,
+                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                    REQUEST_NOTIFY_PERMISSION,
+                                )
+                            }
+                        },
+                        onOpenRules = { showRules = true },
+                        onDismiss = { guideDismissed = true },
+                    )
+                }
+            }
+            if (showPickupRow) {
+                item(key = "top-pickup") {
+                    ExpressPickupCard(
+                        pickups = expressPickups,
+                        onMarkPickedUp = { pickup ->
+                            val ok = v05.markPickupPickedUp(pickup)
+                            if (ok) Toast.makeText(context, "已取件，从待取清单里划掉了", Toast.LENGTH_SHORT).show()
+                            ok
+                        },
+                    )
+                }
+            }
             if (streamItems.isEmpty() && searchHit == null) {
                 item(key = "greeting") {
                     VelaChatGreeting(
@@ -1169,7 +1196,7 @@ fun ProactiveHubScreen(
                 Surface(
                     onClick = {
                         scope.launch {
-                            runCatching { listState.animateScrollToItem(anchor.index) }
+                            runCatching { listState.animateScrollToItem(topRows + anchor.index) }
                             highlightedMessageId = anchor.messageId
                         }
                     },
@@ -1215,6 +1242,8 @@ fun ProactiveHubScreen(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
+            }
+        }
             }
         }
 
@@ -3315,7 +3344,7 @@ private fun PermissionGuideCard(
         border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.45f)),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(vertical = 4.dp),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -3602,7 +3631,11 @@ private fun ProactiveRulesSheet(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textPrimary,
                             )
-                            Text(pkg, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            Text(
+                                text = if (offByDefault) "需要时再打开；默认不碰它的红点" else "可以后台先看一眼，不会标已读",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                            )
                         }
                         Switch(
                             checked = appEnabled,

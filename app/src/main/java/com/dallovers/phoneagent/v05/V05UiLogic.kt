@@ -106,8 +106,8 @@ object V05UiLogic {
     fun remainingDaysLabel(expiresAt: Long, now: Long): String {
         val left = expiresAt - now
         if (left <= 0L) return "已到期"
-        val days = ((left + DAY_MS - 1) / DAY_MS).coerceAtLeast(1L)
-        return "还剩 $days 天"
+        val days = (left + DAY_MS / 2) / DAY_MS
+        return if (days <= 0L) "不到 1 天" else "还剩 $days 天"
     }
 
     fun watchdogStatusLabel(task: WatchdogTask, now: Long): String = when (task.status) {
@@ -131,7 +131,8 @@ object V05UiLogic {
             .removeSuffix("更新")
             .trim()
             .ifBlank { "这件事" }
-        val src = sourceLabel.trim()
+        val rawSource = sourceLabel.trim()
+        val src = rawSource.substringAfterLast('·').trim().ifBlank { rawSource }
         val url = WebSnippetPolicy.extractUrls(messageText).firstOrNull().orEmpty()
         val subject = if (src.isNotBlank() && !cleanTitle.contains(src)) {
             "${src}的${cleanTitle}"

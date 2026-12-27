@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -68,7 +70,7 @@ fun ExpressPickupCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 3.dp)
+            .padding(vertical = 4.dp)
             .semantics(mergeDescendants = false) {
                 contentDescription = "今日待取快递，共 $count 件，" + if (expanded) "已展开" else "已折叠"
             },
@@ -126,7 +128,10 @@ fun ExpressPickupCard(
             if (expanded) {
                 HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
                 Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .heightIn(max = 190.dp)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     pickups.forEachIndexed { index, pickup ->
