@@ -44,6 +44,7 @@ object ActionSafetyGate {
         nowMillis: Long = System.currentTimeMillis(),
         readOnlyRecon: Boolean = false,
         reconAllowedPackages: Set<String> = emptySet(),
+        runtimeConfig: RuntimeAccessConfig = GlobalAutonomyRuntime.config(),
     ): ActionGateResult {
         val targetLabel = resolveTargetLabel(action, observed)
         val targetPackage = resolveTargetPackage(action, observed)
@@ -77,7 +78,7 @@ object ActionSafetyGate {
             toolName = action.kind,
             summary = if (reconSummary.isNotBlank()) "${classified.summary} $reconSummary" else classified.summary,
         )
-        val verdict = SafetyPolicyEvaluator.evaluate(
+        val baseVerdict = SafetyPolicyEvaluator.evaluate(
             profile = profile,
             action = request,
             runtime = RuntimeContext(
@@ -86,6 +87,13 @@ object ActionSafetyGate {
                 readOnlyRecon = readOnlyRecon,
                 reconAllowedPackages = reconAllowedPackages,
             ),
+        )
+        // Owner's four-tier app access and three-tier global autonomy adjust the base verdict.
+        val verdict = if (readOnlyRecon) baseVerdict else RuntimeAccessPolicy.adjustVerdict(
+            base = baseVerdict,
+            request = request,
+            actionKind = action.kind,
+            config = runtimeConfig,
         )
         return ActionGateResult(
             request = request,

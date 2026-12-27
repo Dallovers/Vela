@@ -109,7 +109,8 @@ class MainLineWiringTest {
         )
         val signal = ProactiveSignal(
             source = SignalSource.NOTIFICATION,
-            sourceApp = "学习通",
+            // v0.6 0-Token 策略：学习通是默认重点关注应用（包名），未冷却通知才允许调用模型
+            sourceApp = "com.chaoxing.mobile",
             title = "学习通课程公告",
             content = "高等数学中值定理作业通知，周五 23:00 截止",
             dedupKey = "wiring-1",

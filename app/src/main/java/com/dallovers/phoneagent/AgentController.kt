@@ -68,6 +68,7 @@ class AgentController(
     private val llmMemoryLearner: LlmMemoryLearner? = null,
     private val shortTermMemoryStore: ShortTermMemoryStore? = null,
     private val safetyDecisionTracker: com.dallovers.phoneagent.autonomy.SafetyDecisionTracker? = null,
+    private val dshTokenProvider: () -> String? = { null },
 ) {
     private val appContext = context.applicationContext
     private val settingsStore = SettingsStore(context)
@@ -77,7 +78,7 @@ class AgentController(
     private val notifications = AgentNotifications(context)
     private val journal = RunJournal(java.io.File(context.filesDir, "run_logs"))
     internal val media = DeviceAttachments(appContext)
-    private val modelClient = ModelClient(media::dataUrl)
+    private val modelClient = ModelClient(media::dataUrl, dshTokenProvider)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val restoredSessions = sessionRepository.load()
     init {
@@ -860,7 +861,7 @@ class AgentController(
                 val token = generation
                 mutableState.update { it.copy(streamingText = "", streamingSessionId = sessionId) }
                 val fileTools = withContext(Dispatchers.IO) { fileTools(session, task) }
-                val answer = ChatClient(media::dataUrl).reply(
+                val answer = ChatClient(media::dataUrl, dshTokenProvider).reply(
                     settings = settings,
                     session = session,
                     task = task,

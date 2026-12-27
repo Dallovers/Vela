@@ -16,7 +16,10 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** Chat uses the same read-only file tools as phone sessions. */
-class ChatClient(private val imageUrl: (String) -> String) {
+class ChatClient(
+    private val imageUrl: (String) -> String,
+    private val dshTokenProvider: () -> String? = { null },
+) {
     private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(180, TimeUnit.SECONDS).callTimeout(210, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
@@ -39,7 +42,7 @@ class ChatClient(private val imageUrl: (String) -> String) {
                 val body = ModelProtocol.options(JSONObject().put("model", settings.model.trim()).put("stream", false)
                     .put("max_tokens", 8192).put("messages", history), url.host == "api.deepseek.com", settings.thinking, null)
                 if (toolsEnabled) body.put("tools", WorkspaceFileTools.schema())
-                fileChoice(url, settings.apiKey.trim(), body)
+                fileChoice(url, settings, body)
             }
         }
         val body = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -49,7 +52,7 @@ class ChatClient(private val imageUrl: (String) -> String) {
         }
         val key = settings.apiKey.trim()
         require(key.all { it in ' '..'~' }) { "访问密钥里有无法识别的字符，请检查后再填" }
-        val request = Request.Builder().url(url).header("Authorization", "Bearer $key")
+        val request = Request.Builder().url(url).applyAuth(url.host, settings)
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         return suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
@@ -94,8 +97,14 @@ class ChatClient(private val imageUrl: (String) -> String) {
             })
         }
     }
-    private suspend fun fileChoice(url: HttpUrl, key: String, payload: JSONObject): JSONObject {
-        val request = Request.Builder().url(url).header("Authorization", "Bearer $key")
+    private fun Request.Builder.applyAuth(host: String, settings: ModelSettings): Request.Builder = apply {
+        ModelAuth.headers(host, settings.apiKey, dshTokenProvider()).forEach { (name, value) ->
+            header(name, value)
+        }
+    }
+
+    private suspend fun fileChoice(url: HttpUrl, settings: ModelSettings, payload: JSONObject): JSONObject {
+        val request = Request.Builder().url(url).applyAuth(url.host, settings)
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         return suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
@@ -130,7 +139,8 @@ class ChatClient(private val imageUrl: (String) -> String) {
         val url = (if (base.endsWith("/chat/completions")) base else "$base/chat/completions").toHttpUrlOrNull()
             ?: return null
         val key = settings.apiKey.trim()
-        if (key.isEmpty() || !key.all { it in ' '..'~' }) return null
+        if (key.isNotEmpty() && !key.all { it in ' '..'~' }) return null
+        if (!ModelAuth.hasCredential(url.host, key, dshTokenProvider())) return null
         val safeTimeoutMs = timeoutMs.coerceIn(1_500L, 20_000L)
         val payload = ModelProtocol.options(
             JSONObject()
@@ -144,7 +154,7 @@ class ChatClient(private val imageUrl: (String) -> String) {
         )
         val request = Request.Builder()
             .url(url)
-            .header("Authorization", "Bearer $key")
+            .applyAuth(url.host, settings)
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         val shortClient = client.newBuilder()
@@ -174,7 +184,7 @@ class ChatClient(private val imageUrl: (String) -> String) {
  */
 class ChatClientLlmTextAdapter(
     private val settingsProvider: () -> ModelSettings,
-    private val completeFn: (ModelSettings, String, Long) -> String? = ChatClient { "" }::completeText,
+    private val completeFn: (ModelSettings, String, Long) -> String? = ChatClient(imageUrl = { "" })::completeText,
     private val isMainThread: () -> Boolean = {
         runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
     },

@@ -282,10 +282,23 @@ object ProactiveRuntime {
             } else proposal
             app.proactiveStore.upsertProposal(classified)
             if (narrationAttempted.add(classified.id)) {
-                scope.launch {
-                    val narrated = runCatching { narrateProposal(app, classified) }.getOrNull()
-                    // Quiet hours: still record the reminder (archived), just never ring the phone.
-                    if (!quietNow) runCatching { app.proactiveNotifications.notifyProposal(narrated ?: classified) }
+                // v0.6 0-Token local-first: ordinary thread cards keep the local template and
+                // never call ProactiveNarrator. Only urgent rules or focus apps (not in
+                // cooldown) may spend model tokens to polish the card.
+                val allowModel = BackgroundTokenPolicy.shouldNarrateThread(
+                    proposal = classified,
+                    urgent = BackgroundTokenPolicy.proposalLooksUrgent(classified),
+                    inCooldown = false,
+                    focusPackages = com.dallovers.phoneagent.TokenPolicyRuntime.focusApps(),
+                )
+                if (!allowModel) {
+                    if (!quietNow) runCatching { app.proactiveNotifications.notifyProposal(classified) }
+                } else {
+                    scope.launch {
+                        val narrated = runCatching { narrateProposal(app, classified) }.getOrNull()
+                        // Quiet hours: still record the reminder (archived), just never ring the phone.
+                        if (!quietNow) runCatching { app.proactiveNotifications.notifyProposal(narrated ?: classified) }
+                    }
                 }
             }
         }

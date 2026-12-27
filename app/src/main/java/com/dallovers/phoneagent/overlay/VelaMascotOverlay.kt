@@ -56,7 +56,9 @@ import com.dallovers.phoneagent.proactive.ProactiveSignalPolicy
 import com.dallovers.phoneagent.proactive.ReconConfig
 import com.dallovers.phoneagent.proactive.SignalSource
 import com.dallovers.phoneagent.proactive.WebSnippetPolicy
+import com.dallovers.phoneagent.v05.MascotSettings
 import java.time.ZonedDateTime
+import kotlin.math.roundToInt
 
 /** Mascot moods mapped onto the nailong pack: idle / thinking / working / happy / resting. */
 enum class MascotMood { IDLE, THINKING, WORKING, HAPPY, SLEEPING }
@@ -98,9 +100,16 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
     private var lastSnapshot = ScreenSnapshot("", "", "", emptyList())
     private var lastPanelKind: String = ""
 
-    private val mascotWidth = dp(76)
-    private val mascotHeight = dp(82)
+    private val baseMascotWidth = dp(76)
+    private val baseMascotHeight = dp(82)
+    private var mascotScale = 1f
+    private val mascotWidth: Int get() = (baseMascotWidth * mascotScale).roundToInt().coerceAtLeast(dp(40))
+    private val mascotHeight: Int get() = (baseMascotHeight * mascotScale).roundToInt().coerceAtLeast(dp(44))
     private val panelWidth = dp(244)
+    /** v0.6 live mascot settings: master switch, size and edge-hide from VelaV05Controller. */
+    private var settingsConfigured = false
+    private var settingsEnabled = false
+    private var edgeHideEnabled = true
 
     private val halfHideRunnable = Runnable { hideHalf() }
     private val moodRevertRunnable = Runnable { applyMood() }
@@ -109,7 +118,58 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
         if (attached) return
         attached = true
         active = this
-        showMascot()
+        if (settingsConfigured && settingsEnabled) showMascot()
+    }
+
+    /**
+     * Applies the live mascot settings from [com.dallovers.phoneagent.v05.VelaV05Controller.mascot]:
+     * master switch shows/hides immediately, size rescales in place, and 贴边自动隐身 toggles
+     * the half-hide timer. The protected-app suppression ([setSuppressedByProtectedApp]) always wins.
+     */
+    fun applyMascotSettings(settings: MascotSettings) {
+        handler.post {
+            settingsConfigured = true
+            settingsEnabled = settings.enabled
+            edgeHideEnabled = settings.edgeHide
+            val newScale = settings.size.scale
+            val scaleChanged = mascotScale != newScale
+            mascotScale = newScale
+            if (!attached) return@post
+            if (!settings.enabled) {
+                cancelHalfHide()
+                removePanel()
+                removeMascotView()
+                halfHidden = false
+                hiddenByUser = false
+                return@post
+            }
+            if (suppressedByProtectedApp) return@post
+            if (mascotView == null) {
+                showMascot()
+            } else {
+                if (scaleChanged) resizeMascot()
+                if (!settings.edgeHide) {
+                    cancelHalfHide()
+                    peekOut()
+                } else if (!halfHidden) {
+                    scheduleHalfHide()
+                }
+            }
+        }
+    }
+
+    /** Re-applies width/height for the new 小/中/大 size without recreating the overlay. */
+    private fun resizeMascot() {
+        val view = mascotView ?: return
+        val params = mascotParams ?: return
+        val bounds = wm.currentWindowMetrics.bounds
+        params.width = mascotWidth
+        params.height = mascotHeight
+        val maxX = (bounds.width() - mascotWidth).coerceAtLeast(0)
+        val maxY = (bounds.height() - mascotHeight - dp(24)).coerceAtLeast(dp(24))
+        params.x = if (halfHidden) halfHiddenX(dockedLeft) else if (dockedLeft) 0 else maxX
+        params.y = params.y.coerceIn(dp(24), maxY)
+        runCatching { wm.updateViewLayout(view, params) }
     }
 
     fun detach() {
@@ -223,7 +283,7 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
     // ---------------------------------------------------------------------
 
     private fun showMascot() {
-        if (!attached || mascotView != null) return
+        if (!attached || mascotView != null || !settingsEnabled) return
         val view = MascotView(service)
         val bounds = wm.currentWindowMetrics.bounds
         val params = WindowManager.LayoutParams(
@@ -311,7 +371,7 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
 
     private fun scheduleHalfHide() {
         handler.removeCallbacks(halfHideRunnable)
-        if (!attached || panelOpen) return
+        if (!attached || panelOpen || !edgeHideEnabled || !settingsEnabled) return
         handler.postDelayed(halfHideRunnable, HALF_HIDE_DELAY_MS)
     }
 
@@ -320,7 +380,7 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
     }
 
     private fun hideHalf() {
-        if (!attached || panelOpen || mascotView == null) return
+        if (!attached || panelOpen || mascotView == null || !edgeHideEnabled) return
         val view = mascotView as? MascotView ?: return
         if (view.isDraggingNow()) return
         halfHidden = true

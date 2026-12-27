@@ -54,6 +54,8 @@ class VelaNotificationListenerService : NotificationListenerService() {
 
     private fun handlePosted(app: AgentApplication, posted: StatusBarNotification) {
         val extracted = extract(posted) ?: return
+        // v0.6 four-tier app access: 「禁止」 apps are not even read from notifications.
+        if (!com.dallovers.phoneagent.GlobalAutonomyRuntime.allowsNotificationRead(extracted.packageName)) return
         val muted = app.adBlockShield.mutedPackages()
         if (extracted.packageName in muted) return
         val label = AppLabels.get(app, extracted.packageName)
@@ -111,6 +113,7 @@ class VelaNotificationListenerService : NotificationListenerService() {
         val muted = app.adBlockShield.mutedPackages()
         active.forEach { posted ->
             val extracted = extract(posted) ?: return@forEach
+            if (!com.dallovers.phoneagent.GlobalAutonomyRuntime.allowsNotificationRead(extracted.packageName)) return@forEach
             if (extracted.packageName in muted) return@forEach
             val label = AppLabels.get(app, extracted.packageName)
             app.notificationHistory.ingest(

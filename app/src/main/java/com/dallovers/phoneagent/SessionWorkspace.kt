@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
@@ -36,6 +37,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import com.dallovers.phoneagent.ui.chat.ExecutionTraceCard
 import com.dallovers.phoneagent.ui.chat.ExecutionTraceSummary
+import com.dallovers.phoneagent.ui.components.ComposerAttachmentStrip
+import com.dallovers.phoneagent.ui.components.ComposerAttachPill
+import com.dallovers.phoneagent.ui.components.DeepSeekAccountSheet
+import com.dallovers.phoneagent.ui.components.GlobalAutonomyPill
+import com.dallovers.phoneagent.ui.components.ThinkingStatusRow
 import com.dallovers.phoneagent.ui.components.VelaBrandMark
 import com.dallovers.phoneagent.ui.demo.SetupChecklistStatus
 import com.dallovers.phoneagent.ui.demo.VelaQuickSetupCard
@@ -123,6 +129,11 @@ internal fun ColumnScope.SessionWorkspace(
     var attachmentPicker by remember(session?.id, workspaceId) { mutableStateOf(false) }
     var previewFile by remember(session?.id) { mutableStateOf<TextAttachment?>(null) }
     var saveReply by remember(session?.id) { mutableStateOf<ConversationMessage?>(null) }
+    var showDeepSeek by remember { mutableStateOf(false) }
+    val deepSeekContext = LocalContext.current
+    val deepSeekBridge = remember(deepSeekContext) { (deepSeekContext.applicationContext as? AgentApplication)?.deepSeekAccount }
+    val deepSeekState = deepSeekBridge?.state?.collectAsStateWithLifecycle()
+    val deepSeekSignedIn = deepSeekState?.value?.signedIn == true
     var exportText by remember { mutableStateOf("") }
     var organizing by remember(session?.id) { mutableStateOf(false) }
     val speech = rememberReplySpeech(session?.id)
@@ -251,6 +262,13 @@ internal fun ColumnScope.SessionWorkspace(
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
+                TextButton(onClick = { showDeepSeek = true }) {
+                    Text(
+                        text = if (deepSeekSignedIn) "DeepSeek 账号 · 已登录（可查余额 / 退出）" else "用 DeepSeek 账号登录",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.brandPrimary,
+                    )
+                }
             }
         }
     } else {
@@ -287,6 +305,20 @@ internal fun ColumnScope.SessionWorkspace(
                                 preferSecondary = preferredSecondary || "副屏" in session.title || "副屏" in task.title,
                                 secondaryActive = secondaryAvailable,
                                 onPreviewAttachment = { previewFile = it },
+                            )
+                        }
+                        if (task != null) {
+                            val elapsedLabel = ExecutionTraceSummary.elapsedLabel(task)
+                            val traceSteps = remember(task.id, task.progress) {
+                                task.progress.takeLast(6).map { step ->
+                                    ExecutionTraceSummary.friendlyActionLabel(step.action) +
+                                        if (step.intent.isNotBlank()) " · ${step.intent.take(36)}" else ""
+                                }
+                            }
+                            ThinkingStatusRow(
+                                active = false,
+                                finishedElapsedLabel = elapsedLabel,
+                                steps = traceSteps,
                             )
                         }
                         MessageBody(message.text)
@@ -336,10 +368,15 @@ internal fun ColumnScope.SessionWorkspace(
             }
             if (state.streamingSessionId == session.id) item(key = "stream") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val streamingSteps = remember(session.tasks, state.streamingSessionId) {
+                        session.tasks.lastOrNull { it.status == TaskStatus.RUNNING }?.progress?.takeLast(6)?.map { step ->
+                            ExecutionTraceSummary.friendlyActionLabel(step.action) +
+                                if (step.intent.isNotBlank()) " · ${step.intent.take(36)}" else ""
+                        }.orEmpty()
+                    }
+                    ThinkingStatusRow(active = true, steps = streamingSteps)
                     if (state.streamingText.isNotBlank()) {
                         MessageBody(state.streamingText)
-                    } else {
-                        Text("正在思考…", style = MaterialTheme.typography.bodyLarge, color = VelaThemeTokens.colors.textSecondary)
                     }
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
@@ -365,7 +402,7 @@ internal fun ColumnScope.SessionWorkspace(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(session.notice, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (mode == ConversationMode.PHONE && !state.connected) TextButton(onClick = onPhone) { Text("打开手机操控") }
-                    else if (settings.endpoint.isBlank() || settings.model.isBlank() || settings.apiKey.isBlank()) TextButton(onClick = onModel) { Text("设置模型") }
+                    else if (settings.endpoint.isBlank() || settings.model.isBlank() || (settings.apiKey.isBlank() && !deepSeekSignedIn)) TextButton(onClick = onModel) { Text("设置模型") }
                 }
             }
         }
@@ -540,17 +577,20 @@ internal fun ColumnScope.SessionWorkspace(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (visibleFiles.isNotEmpty()) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        visibleFiles.forEach { file -> InputChip(selected = true, onClick = { previewFile = file },
-                            leadingIcon = { file.pages.firstOrNull()?.let { SnapshotImage(controller.media, it, file.name, true) } ?: AgentGlyph("file") },
-                            label = { Text(file.name + if (file.pageCount > 0) " · ${file.pageCount}页" else "", Modifier.widthIn(max = 150.dp), maxLines = 1, overflow = TextOverflow.Ellipsis) }, trailingIcon = {
-                                IconButton(onClick = { attachments = attachments - file; controller.saveAttachmentDraft(session?.id, workspaceId, attachments) },
-                                    modifier = Modifier.semantics { contentDescription = "移除${file.name}" }) { AgentGlyph("close") }
-                            }) }
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("随消息发给 ${settings.model.ifBlank { "当前模型" }}", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = composerColors.textSecondary)
-                        if (session == null) FilterChip(selected = useScreen, onClick = { useScreen = !useScreen }, label = { Text("结合手机操作") })
+                    ComposerAttachmentStrip(
+                        attachments = visibleFiles,
+                        controller = controller,
+                        onRemove = { file ->
+                            attachments = attachments - file
+                            controller.saveAttachmentDraft(session?.id, workspaceId, attachments)
+                        },
+                        onPreview = { previewFile = it },
+                        labelPrefix = "随消息发给 ${settings.model.ifBlank { "当前模型" }}",
+                    )
+                    if (session == null) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            FilterChip(selected = useScreen, onClick = { useScreen = !useScreen }, label = { Text("结合手机操作") })
+                        }
                     }
                 }
                 if (importing) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -598,31 +638,17 @@ internal fun ColumnScope.SessionWorkspace(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                    Surface(
+                    ComposerAttachPill(
+                        listening = listening,
+                        enabled = !importing && session?.archived != true,
                         onClick = {
                             if (listening) voice.recorder.cancel()
                             else if (!importing && question == null && session?.archived != true) { focus.clearFocus(); addSheet = true }
                             else extras = true
                         },
-                        shape = RoundedCornerShape(999.dp),
-                        color = composerColors.surfaceElevated,
-                        modifier = Modifier.semantics { contentDescription = if (listening) "取消听写" else "添加附件" },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            AgentGlyph(if (listening) "close" else "plus", color = composerColors.textPrimary, modifier = Modifier.size(14.dp))
-                            Text(
-                                if (listening) "取消" else "附件",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = composerColors.textPrimary,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
+                    )
+
+                    GlobalAutonomyPill()
 
                     Surface(
                         onClick = onToggleSecondary,
@@ -671,6 +697,10 @@ internal fun ColumnScope.SessionWorkspace(
                                 DropdownMenuItem(text = { Text("手机操控") }, onClick = { extras = false; onPhone() })
                                 DropdownMenuItem(text = { Text(if (mode == ConversationMode.CHAT) "对话详情" else "查看进度") }, onClick = { extras = false; focus.clearFocus(); onDetail(0) })
                                 DropdownMenuItem(text = { Text("记住的信息") }, onClick = { extras = false; focus.clearFocus(); onDetail(1) })
+                                DropdownMenuItem(
+                                    text = { Text(if (deepSeekSignedIn) "DeepSeek 账号（已登录）" else "DeepSeek 账号登录") },
+                                    onClick = { extras = false; showDeepSeek = true },
+                                )
                                 DropdownMenuItem(text = { Text("命名与整理") }, onClick = { extras = false; organizing = true })
                                 DropdownMenuItem(text = { Text("导出对话") }, onClick = { extras = false; exportText = session.exportMarkdown(); export.launch("对话-${session.id.take(8)}.md") })
                                 DropdownMenuItem(
@@ -763,6 +793,7 @@ internal fun ColumnScope.SessionWorkspace(
             }
         }
     }
+    if (showDeepSeek) DeepSeekAccountSheet { showDeepSeek = false }
     if (detail >= 0 && session != null) ModalBottomSheet(onDismissRequest = { onDetail(-1) },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier = Modifier.fillMaxHeight(.92f)) {
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {

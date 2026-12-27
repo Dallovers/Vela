@@ -2,6 +2,7 @@ package com.dallovers.phoneagent.autonomy
 
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
 import com.dallovers.phoneagent.proactive.AutonomyLevel
+import com.dallovers.phoneagent.proactive.BackgroundTokenPolicy
 import com.dallovers.phoneagent.proactive.ProactiveSignal
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,6 +18,10 @@ class LlmSignalInterpreter(
     private val client: LlmTextClient?,
     private val fallback: SignalInterpreter = LocalRuleInterpreter,
     private val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+    /** v0.6 0-Token policy: apps the owner follows closely. */
+    private val focusPackages: () -> Set<String> = { BackgroundTokenPolicy.DEFAULT_FOCUS_PACKAGES },
+    /** Optional cooldown probe from the hub; cooled-down signals never spend tokens. */
+    private val inCooldown: (ProactiveSignal) -> Boolean = { false },
 ) : SignalInterpreter {
 
     override fun interpret(signal: ProactiveSignal, profile: OwnerMemoryProfile): InterpretedSignal =
@@ -29,6 +34,17 @@ class LlmSignalInterpreter(
     ): InterpretedSignal {
         val base = fallback.interpret(signal, profile, context)
         if (client == null) return base
+        // v0.6 local-first: ordinary background signals stay on the local template (0 tokens).
+        val decision = BackgroundTokenPolicy.decideSignal(
+            source = signal.source,
+            sourceApp = signal.sourceApp,
+            localUrgent = base.urgent || base.priority == ProposalPriority.URGENT ||
+                BackgroundTokenPolicy.textLooksUrgent(signal.title + " " + signal.content),
+            localPriority = base.priority,
+            inCooldown = runCatching { inCooldown(signal) }.getOrDefault(false),
+            focusPackages = runCatching { focusPackages() }.getOrDefault(BackgroundTokenPolicy.DEFAULT_FOCUS_PACKAGES),
+        )
+        if (decision !is BackgroundTokenPolicy.Decision.AllowModel) return base
 
         val raw = try {
             client.complete(buildPrompt(signal, profile, context, base), timeoutMs)

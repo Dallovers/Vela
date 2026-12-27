@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -63,8 +64,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dallovers.phoneagent.AgentController
 import com.dallovers.phoneagent.AgentGlyph
+import com.dallovers.phoneagent.AttachmentPreview
+import com.dallovers.phoneagent.ComposerPicker
 import com.dallovers.phoneagent.PendingFileWrite
+import com.dallovers.phoneagent.TextAttachment
+import com.dallovers.phoneagent.WorkspacePaths
 import com.dallovers.phoneagent.ProactiveChatDelegate
 import com.dallovers.phoneagent.ProactiveChatReply
 import com.dallovers.phoneagent.ProactivePhoneOutcome
@@ -82,8 +88,16 @@ import com.dallovers.phoneagent.ui.v05.WatchdogBanner
 import com.dallovers.phoneagent.ui.v05.WatchdogCreateSheet
 import com.dallovers.phoneagent.ui.v05.WatchdogQuickPill
 import com.dallovers.phoneagent.v05.VelaV05Controller
+import com.dallovers.phoneagent.ui.components.ComposerAttachmentStrip
+import com.dallovers.phoneagent.ui.components.ComposerAttachPill
+import com.dallovers.phoneagent.ui.components.DeepSeekAccountSheet
+import com.dallovers.phoneagent.ui.components.GlobalAutonomyPill
+import com.dallovers.phoneagent.ui.components.TokenFocusSheet
 import com.dallovers.phoneagent.ui.components.QuickPermission
+import com.dallovers.phoneagent.ui.components.ThinkingStatusRow
 import com.dallovers.phoneagent.ui.components.VelaCard
+import com.dallovers.phoneagent.ui.components.formatThinkingSeconds
+import com.dallovers.phoneagent.ui.components.mergeAttachmentsIntoPrompt
 import com.dallovers.phoneagent.ui.components.VelaPermissionPill
 import com.dallovers.phoneagent.ui.components.VelaPermissionRow
 import com.dallovers.phoneagent.ui.components.VelaQuickUnlockBlock
@@ -152,6 +166,8 @@ fun ProactiveHubScreen(
     onOpenMascot: (() -> Unit)? = null,
     onOpenAdShield: (() -> Unit)? = null,
     onOpenNotifyApps: (() -> Unit)? = null,
+    /** v0.6: shared runtime for importing attachments into the active workspace. */
+    controller: AgentController? = null,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val emptyRecords = remember { MutableStateFlow(emptyList<NotificationRecord>()) }
@@ -198,6 +214,14 @@ fun ProactiveHubScreen(
     var selectedCategoryWire by rememberSaveable { mutableStateOf(ProactiveCategory.ALL.wireName) }
     var draft by rememberSaveable { mutableStateOf("") }
     var toolMenu by remember { mutableStateOf(false) }
+    // v0.6 unified composer: attachments (images/files), attachment preview strip, DeepSeek account.
+    val proactiveWorkspaceId = controller?.state?.value?.activeWorkspaceId ?: WorkspacePaths.DEFAULT
+    var proactiveAttachments by remember { mutableStateOf(emptyList<TextAttachment>()) }
+    var proactiveAddSheet by remember { mutableStateOf(false) }
+    var proactiveImporting by remember { mutableStateOf(false) }
+    var previewAttachment by remember { mutableStateOf<TextAttachment?>(null) }
+    var showDeepSeek by remember { mutableStateOf(false) }
+    var showTokenPolicy by remember { mutableStateOf(false) }
     /** Explicit「操作手机」mode: every outgoing instruction skips intent guessing and runs as a phone task. */
     var phoneMode by rememberSaveable { mutableStateOf(false) }
     var expandedMerges by remember { mutableStateOf(setOf<String>()) }
@@ -222,6 +246,22 @@ fun ProactiveHubScreen(
     var lastTailKey by remember { mutableStateOf("") }
     var lastScrollRows by remember { mutableIntStateOf(0) }
     var lastCategory by remember { mutableStateOf(ProactiveCategory.ALL) }
+    // v0.6 thinking timer: live while replying/executing, collapses to「已思考 X.Xs」afterwards.
+    var thinkingStartedAt by remember { mutableStateOf(0L) }
+    var lastThinkMs by remember { mutableStateOf<Long?>(null) }
+    var lastThinkSteps by remember { mutableStateOf(emptyList<String>()) }
+    val thinkingNow = replying || executing
+    LaunchedEffect(thinkingNow) {
+        if (thinkingNow) {
+            thinkingStartedAt = SystemClock.uptimeMillis()
+            lastThinkMs = null
+            lastThinkSteps = emptyList()
+        } else if (thinkingStartedAt > 0L) {
+            lastThinkMs = (SystemClock.uptimeMillis() - thinkingStartedAt).coerceAtLeast(0L)
+            lastThinkSteps = replySteps.map { it.label.take(48) }.ifEmpty { executionSteps.takeLast(6) }
+            thinkingStartedAt = 0L
+        }
+    }
 
     val quietNow = remember(now, quietHours) {
         ProactiveCategoryClassifier.inQuietHours(now, quietHours)
@@ -277,6 +317,30 @@ fun ProactiveHubScreen(
             )
         }
     }
+
+    if (controller != null) {
+        key(proactiveWorkspaceId) {
+            ComposerPicker(
+                controller = controller,
+                workspace = proactiveWorkspaceId,
+                open = proactiveAddSheet,
+                dismiss = { proactiveAddSheet = false },
+                attachments = proactiveAttachments,
+                onChange = { proactiveAttachments = it },
+                onWorkspaceFiles = { proactiveAddSheet = false; toolMenu = true },
+                onMore = { proactiveAddSheet = false; toolMenu = true },
+                onVoice = {},
+                onBusy = { proactiveImporting = it },
+                onError = { Toast.makeText(context, it, Toast.LENGTH_LONG).show() },
+                enabled = !proactiveImporting,
+            )
+        }
+        previewAttachment?.let { file ->
+            AttachmentPreview(file, controller.media, onDismiss = { previewAttachment = null })
+        }
+    }
+    if (showDeepSeek) DeepSeekAccountSheet { showDeepSeek = false }
+    if (showTokenPolicy) TokenFocusSheet { showTokenPolicy = false }
 
     val appendVela: (String, String) -> Unit = { text, source ->
         store.appendChatMessage(ProactiveChatMessage(role = "assistant", text = text, sourceLabel = source))
@@ -640,8 +704,13 @@ fun ProactiveHubScreen(
     val sendUserReply: (String) -> Unit = { rawText ->
         val clean = rawText.trim()
         if (clean.isNotEmpty() && !replying && !executing) {
-            store.appendChatMessage(ProactiveChatMessage(role = "user", text = clean))
+            val pickedFiles = proactiveAttachments
+            val fullPrompt = mergeAttachmentsIntoPrompt(clean, pickedFiles)
+            val bubbleText = if (pickedFiles.isEmpty()) clean
+                else "$clean\n附件：${pickedFiles.joinToString("、") { it.name.substringAfterLast('/') }}"
+            store.appendChatMessage(ProactiveChatMessage(role = "user", text = bubbleText))
             draft = ""
+            if (pickedFiles.isNotEmpty()) proactiveAttachments = emptyList()
             focus.clearFocus()
             followTick++
             val permissionTargets = parsePermissionRequest(clean)
@@ -651,7 +720,7 @@ fun ProactiveHubScreen(
                 permissionTargets != null -> handlePermissionChat(permissionTargets)
                 // Explicit「操作手机」mode: whatever the owner types is handed straight to the
                 // phone agent (secondary display preferred) — no intent guessing, no missed triggers.
-                phoneMode -> runPhoneTask(null, clean)
+                phoneMode -> runPhoneTask(null, fullPrompt)
                 ProactiveChatIntents.wantsCalendarReminder(clean) -> {
                     val candidate = snapshot.proposals.firstOrNull {
                         it.status == ProposalStatus.PENDING && ProactiveActions.calendarDraftFor(it) != null
@@ -667,7 +736,7 @@ fun ProactiveHubScreen(
                 }
                 // "你帮我发" / "帮我发微信给张敬哲…" / "帮我打开学习通签到": run the phone agent
                 // in place, exactly like a phone task in the main chat, instead of refusing.
-                ProactiveChatIntents.wantsPhoneOperation(clean) -> runPhoneTask(null, clean)
+                ProactiveChatIntents.wantsPhoneOperation(clean) -> runPhoneTask(null, fullPrompt)
                 ProactiveChatIntents.wantsUpcomingCalendar(clean) -> {
                     val answer = if (!CalendarTool.hasPermission(context)) {
                         "我还没有读取日历的权限～ 点右上角「＋ → 规则与权限」里的「日历读写」授权后，我就能帮你看临近日程啦。"
@@ -677,7 +746,7 @@ fun ProactiveHubScreen(
                     }
                     appendVela(answer, "系统日历")
                 }
-                else -> startChatReply(clean, null)
+                else -> startChatReply(fullPrompt, null)
             }
         }
     }
@@ -713,8 +782,9 @@ fun ProactiveHubScreen(
     } else 0
     val searchEmptyRow = if (searchHit != null && searchHit.messages.isEmpty() && searchHit.records.isEmpty()) 1 else 0
     val greetingRow = if (streamItems.isEmpty() && searchHit == null) 1 else 0
+    val showThinkDone = lastThinkMs != null && !replying && !executing && searchHit == null
     val totalRows = topRows + streamItems.size + historyRows + searchEmptyRow + greetingRow +
-        (if (executing) 1 else 0) + (if (replying) 1 else 0)
+        (if (executing) 1 else 0) + (if (replying) 1 else 0) + (if (showThinkDone) 1 else 0)
     // Only auto-follow when the owner is already near the newest row; scrolling up through
     // history is never yanked away by a new message or tool progress update.
     val nearBottom by remember {
@@ -1173,17 +1243,37 @@ fun ProactiveHubScreen(
             }
             if (executing) {
                 item(key = "executing") {
-                    ExecutionProgressCard(
-                        title = executionTitle,
-                        steps = executionSteps,
-                        stopping = executionStopping,
-                        onStop = stopPhoneTask,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ThinkingStatusRow(active = true, steps = emptyList())
+                        ExecutionProgressCard(
+                            title = executionTitle,
+                            steps = executionSteps,
+                            stopping = executionStopping,
+                            onStop = stopPhoneTask,
+                        )
+                    }
                 }
             }
             if (replying) {
                 item(key = "replying") {
-                    TypingOrProgressCard(streamingText = streamingText, steps = replySteps)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ThinkingStatusRow(
+                            active = true,
+                            steps = replySteps.map { it.label.take(48) },
+                        )
+                        TypingOrProgressCard(streamingText = streamingText, steps = replySteps, showProgress = false)
+                    }
+                }
+            }
+            if (showThinkDone) {
+                lastThinkMs?.let { elapsedMs ->
+                    item(key = "think-done") {
+                        ThinkingStatusRow(
+                            active = false,
+                            finishedElapsedLabel = formatThinkingSeconds(elapsedMs),
+                            steps = lastThinkSteps,
+                        )
+                    }
                 }
             }
             if (searchHit != null) {
@@ -1298,6 +1388,11 @@ fun ProactiveHubScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            ComposerAttachPill(
+                                enabled = !proactiveImporting,
+                                onClick = { if (!proactiveImporting) proactiveAddSheet = true },
+                            )
+                            GlobalAutonomyPill()
                             PhoneModePill(active = phoneMode, onClick = { phoneMode = !phoneMode })
                             VelaPermissionPill(
                                 readyCount = chatReadyPermissionCount,
@@ -1325,6 +1420,18 @@ fun ProactiveHubScreen(
                             )
                         }
                     }
+                controller?.let { ctrl ->
+                    if (proactiveAttachments.isNotEmpty()) {
+                        ComposerAttachmentStrip(
+                            attachments = proactiveAttachments,
+                            controller = ctrl,
+                            onRemove = { file -> proactiveAttachments = proactiveAttachments - file },
+                            onPreview = { file -> previewAttachment = file },
+                            labelPrefix = "随这条消息一起交给 Vela（点击可预览）",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1373,6 +1480,14 @@ fun ProactiveHubScreen(
                             DropdownMenuItem(
                                 text = { Text("行动账本") },
                                 onClick = { toolMenu = false; showLedger = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("后台省 Token") },
+                                onClick = { toolMenu = false; showTokenPolicy = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("DeepSeek 账号") },
+                                onClick = { toolMenu = false; showDeepSeek = true },
                             )
                             DropdownMenuItem(
                                 text = { Text("发一条测试通知") },
@@ -2946,10 +3061,10 @@ private fun PendingFileWriteCard(
 
 /** Lightweight streaming/progress card: shows tool steps and the streamed partial reply. */
 @Composable
-private fun TypingOrProgressCard(streamingText: String, steps: List<ProactiveToolStep>) {
+private fun TypingOrProgressCard(streamingText: String, steps: List<ProactiveToolStep>, showProgress: Boolean = true) {
     val colors = VelaThemeTokens.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (steps.isNotEmpty() || streamingText.isBlank()) {
+        if (showProgress && (steps.isNotEmpty() || streamingText.isBlank())) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = colors.surfaceCard,
