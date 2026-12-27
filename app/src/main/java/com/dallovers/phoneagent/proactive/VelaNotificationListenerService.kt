@@ -78,7 +78,10 @@ class VelaNotificationListenerService : NotificationListenerService() {
         // Express pickup codes (Member C's Extractor + Store): any app's courier / locker notice.
         runCatching {
             val parsed = app.expressExtractor.parse("${extracted.title}\n${extracted.text}")
-            parsed.pickup?.let { app.expressPickupStore.upsert(it) }
+            parsed.pickup?.let {
+                app.expressPickupStore.upsert(it)
+                app.v05State.refreshPickups()
+            }
         }
         app.notificationHistory.ingest(
             packageName = extracted.packageName,

@@ -14,8 +14,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,8 +67,13 @@ internal fun VelaNavigationDrawerSheet(
     serviceAvailability: ServiceAvailability = if (state.connected) ServiceAvailability.READY else ServiceAvailability.DISABLED,
 ) {
     val colors = VelaThemeTokens.colors
+    val focusManager = LocalFocusManager.current
+    val searchFocusRequester = remember { FocusRequester() }
     var showSearchBar by remember { mutableStateOf(search.isNotBlank()) }
     var filterMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(showSearchBar) {
+        if (showSearchBar) runCatching { searchFocusRequester.requestFocus() } else focusManager.clearFocus()
+    }
 
     val folders = remember(state.sessions) {
         state.sessions.map { it.folder }.filter { it.isNotBlank() }.distinct().sorted()
@@ -213,7 +221,7 @@ internal fun VelaNavigationDrawerSheet(
                             value = search,
                             onValueChange = onSearchChange,
                             singleLine = true,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).focusRequester(searchFocusRequester),
                             cursorBrush = SolidColor(colors.brandPrimary),
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
                             decorationBox = { inner ->

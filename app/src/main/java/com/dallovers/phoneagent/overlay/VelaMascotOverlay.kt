@@ -665,6 +665,7 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
         val column = panelColumn()
         when (result) {
             is WatchdogCreationResult.Created -> {
+                runCatching { app.v05State.refreshWatchdogs() }
                 column.addView(panelHeader("已经帮你盯着了"))
                 column.addView(panelBody(result.confirmation))
             }

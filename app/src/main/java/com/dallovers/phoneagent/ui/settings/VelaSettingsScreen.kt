@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,8 +26,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.AgentState
 import com.dallovers.phoneagent.ServiceAvailability
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
@@ -36,6 +39,11 @@ import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaIconBadge
 import com.dallovers.phoneagent.ui.theme.VelaSpacing
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
+import com.dallovers.phoneagent.v05.AdShieldSnapshot
+import com.dallovers.phoneagent.v05.MascotSettings
+import com.dallovers.phoneagent.v05.V05UiLogic
+import com.dallovers.phoneagent.v05.VelaV05Controller
+import kotlinx.coroutines.flow.MutableStateFlow
 
 @Composable
 fun VelaSettingsScreen(
@@ -57,10 +65,22 @@ fun VelaSettingsScreen(
     onOpenLogs: () -> Unit,
     serviceAvailability: ServiceAvailability = if (state.connected) ServiceAvailability.READY else ServiceAvailability.DISABLED,
     onOpenDemoStudio: (() -> Unit)? = null,
+    /** v0.5 local UI state (mascot / ad shield / notification apps). */
+    v05Controller: VelaV05Controller? = null,
+    onOpenMascot: () -> Unit = {},
+    onOpenAdShield: () -> Unit = {},
+    onOpenNotifyApps: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
+    val fallbackMascotFlow = remember { MutableStateFlow(MascotSettings()) }
+    val fallbackAdFlow = remember { MutableStateFlow(AdShieldSnapshot()) }
+    val mascotSettings by (v05Controller?.mascot ?: fallbackMascotFlow).collectAsStateWithLifecycle()
+    val adShieldSnapshot by (v05Controller?.adShield ?: fallbackAdFlow).collectAsStateWithLifecycle()
+    val weeklyBlockedCount = remember(adShieldSnapshot.events) {
+        V05UiLogic.weeklyAdCount(adShieldSnapshot.events, System.currentTimeMillis())
+    }
 
     val mediaPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
     val mediaReady = context.checkSelfPermission(mediaPermission) == PackageManager.PERMISSION_GRANTED
@@ -173,6 +193,46 @@ fun VelaSettingsScreen(
                     HeroMetricColumn("后台副屏", if (secondaryStatus.available) "已就绪" else "未连接", Modifier.weight(1f))
                 }
             }
+        }
+
+        // Group 0: v0.5 highlights — prominent right under the status hub so they are easy to find
+        Text(
+            text = "新功能 · 萌宠与通知",
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.textSecondary,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+            SettingsTileRow(
+                glyph = "spark",
+                badgeColor = Color(0xFF10B981),
+                title = "桌面悬浮萌宠",
+                value = when {
+                    !mascotSettings.enabled -> "未开启"
+                    mascotSettings.hasCustomSkin -> mascotSettings.customSkinName.take(8).ifBlank { "自定义皮肤" }
+                    else -> "奶龙（默认）"
+                },
+                valueHighlight = mascotSettings.enabled,
+                onClick = onOpenMascot,
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
+            SettingsTileRow(
+                glyph = "shield",
+                badgeColor = Color(0xFF14B8A6),
+                title = "广告拦截盾",
+                value = if (adShieldSnapshot.autoCleanEnabled) "本周 $weeklyBlockedCount 条" else "已关闭",
+                valueHighlight = adShieldSnapshot.autoCleanEnabled,
+                onClick = onOpenAdShield,
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
+            SettingsTileRow(
+                glyph = "bell",
+                badgeColor = Color(0xFF0EA5E9),
+                title = "全应用通知管理",
+                value = "允许 ${proactiveSnapshot.whitelist.size} 个",
+                valueHighlight = false,
+                onClick = onOpenNotifyApps,
+            )
         }
 
         // Group 1: AI & Memory
@@ -333,9 +393,10 @@ private fun SettingsTileRow(
             style = MaterialTheme.typography.labelMedium,
             fontWeight = if (valueHighlight) FontWeight.SemiBold else FontWeight.Normal,
             color = if (valueHighlight) colors.mintPulse else colors.textSecondary,
-            maxLines = 1,
+            textAlign = TextAlign.End,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 96.dp),
+            modifier = Modifier.widthIn(max = 124.dp),
         )
         Text("›", style = MaterialTheme.typography.titleMedium, color = colors.textSecondary.copy(alpha = 0.7f))
     }
@@ -343,6 +404,7 @@ private fun SettingsTileRow(
 
 private fun formatBytes(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
-    bytes >= 1024 -> "${bytes / 1024} KB"
-    else -> "$bytes B"
+    bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
+    bytes > 0 -> "不到 1 KB"
+    else -> "0 KB"
 }

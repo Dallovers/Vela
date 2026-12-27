@@ -593,6 +593,11 @@ internal fun ColumnScope.SessionWorkspace(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    Row(
+                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                     Surface(
                         onClick = {
                             if (listening) voice.recorder.cancel()
@@ -609,7 +614,13 @@ internal fun ColumnScope.SessionWorkspace(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             AgentGlyph(if (listening) "close" else "plus", color = composerColors.textPrimary, modifier = Modifier.size(14.dp))
-                            Text(if (listening) "取消" else "附件", style = MaterialTheme.typography.labelMedium, color = composerColors.textPrimary)
+                            Text(
+                                if (listening) "取消" else "附件",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = composerColors.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
 
@@ -637,6 +648,8 @@ internal fun ColumnScope.SessionWorkspace(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (preferredSecondary) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (preferredSecondary) composerColors.onMintContainer else composerColors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -677,7 +690,7 @@ internal fun ColumnScope.SessionWorkspace(
                         }
                     }
 
-                    Spacer(Modifier.weight(1f))
+                    }
 
                     if (listening) {
                         Surface(

@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -34,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -76,6 +79,10 @@ import com.dallovers.phoneagent.ui.files.FilesAndMemoryScreen
 import com.dallovers.phoneagent.ui.proactive.ProactiveHubScreen
 import com.dallovers.phoneagent.ui.settings.VelaAllFeaturesScreen
 import com.dallovers.phoneagent.ui.settings.VelaSettingsScreen
+import com.dallovers.phoneagent.ui.v05.AdShieldScreen
+import com.dallovers.phoneagent.ui.v05.MascotSettingsScreen
+import com.dallovers.phoneagent.ui.v05.NotificationAppsScreen
+import com.dallovers.phoneagent.v05.VelaV05Controller
 import com.dallovers.phoneagent.ui.theme.VelaDarkColorScheme
 import com.dallovers.phoneagent.ui.theme.VelaLightColorScheme
 import com.dallovers.phoneagent.ui.theme.VelaTheme
@@ -185,7 +192,10 @@ internal enum class VelaRoute(val id: String, val title: String, val isPrimaryTa
     ALL_FEATURES("all_features", "全部功能", false),
     MODELS("models", "模型设置", false),
     APPEARANCE("appearance", "外观主题", false),
-    LOGS("logs", "运行记录", false);
+    LOGS("logs", "运行记录", false),
+    MASCOT("mascot", "桌面萌宠", false),
+    AD_SHIELD("ad_shield", "广告拦截盾", false),
+    NOTIFY_APPS("notify_apps", "全应用通知管理", false);
 
     companion object {
         fun fromId(id: String): VelaRoute = entries.firstOrNull { it.id == id } ?: CHAT
@@ -256,7 +266,8 @@ private fun AgentScreen(
     }
     fun navigateBack() {
         val backTarget = when (route) {
-            VelaRoute.CONTROL, VelaRoute.MODELS, VelaRoute.APPEARANCE, VelaRoute.LOGS ->
+            VelaRoute.CONTROL, VelaRoute.MODELS, VelaRoute.APPEARANCE, VelaRoute.LOGS,
+            VelaRoute.MASCOT, VelaRoute.AD_SHIELD, VelaRoute.NOTIFY_APPS ->
                 if (previousRouteId == VelaRoute.SETTINGS.id) VelaRoute.SETTINGS else VelaRoute.CHAT
             else -> VelaRoute.CHAT
         }
@@ -281,6 +292,10 @@ private fun AgentScreen(
     var deleteIds by remember { mutableStateOf(emptySet<String>()) }
 
     val context = LocalContext.current
+    val v05Controller = remember(context) {
+        (context.applicationContext as? AgentApplication)?.v05State
+            ?: VelaV05Controller(context.applicationContext)
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     var envTick by remember { mutableIntStateOf(0) }
     var showSecondaryPeek by remember { mutableStateOf(false) }
@@ -692,6 +707,10 @@ private fun AgentScreen(
                             onStopPhoneTask = { controller.stop("已停止手机操作") },
                             focusProposalId = requestedFocusProposal,
                             onFocusConsumed = { pendingProposal.value = null },
+                            v05Controller = v05Controller,
+                            onOpenMascot = { navigateTo(VelaRoute.MASCOT) },
+                            onOpenAdShield = { navigateTo(VelaRoute.AD_SHIELD) },
+                            onOpenNotifyApps = { navigateTo(VelaRoute.NOTIFY_APPS); envTick++ },
                         )
 
                         VelaRoute.CONTROL -> PhoneControlScreen(
@@ -757,6 +776,10 @@ private fun AgentScreen(
                             onOpenLogs = { navigateTo(VelaRoute.LOGS) },
                             serviceAvailability = serviceAvailability,
                             onOpenDemoStudio = { showDemoStudio = true },
+                            v05Controller = v05Controller,
+                            onOpenMascot = { navigateTo(VelaRoute.MASCOT) },
+                            onOpenAdShield = { navigateTo(VelaRoute.AD_SHIELD) },
+                            onOpenNotifyApps = { navigateTo(VelaRoute.NOTIFY_APPS); envTick++ },
                         )
 
                         VelaRoute.MODELS -> ModelSettingsContent(
@@ -806,6 +829,12 @@ private fun AgentScreen(
                             state = state,
                             onExport = { exportLogs.launch("PhoneAgent-运行日志.jsonl") },
                         )
+
+                        VelaRoute.MASCOT -> MascotSettingsScreen(controller = v05Controller)
+
+                        VelaRoute.AD_SHIELD -> AdShieldScreen(controller = v05Controller)
+
+                        VelaRoute.NOTIFY_APPS -> NotificationAppsScreen(store = proactiveStore)
                     }
                 }
 
@@ -961,18 +990,29 @@ private fun AppearanceSettingsContent(appearance: String, onSelect: (String) -> 
         VelaCard {
             Text("选择你喜欢的外观", style = MaterialTheme.typography.titleMedium)
             Text("浅色是干净的瓷白色，深色是护眼的黑曜色；选好立刻生效，也会一直记住。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            listOf("system" to "跟随系统", "light" to "浅色 · 极净瓷白", "dark" to "深色 · 黑曜深墨").forEach { (value, label) ->
-                val selected = appearance == value
-                Surface(
-                    onClick = { onSelect(value) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) colors.mintContainer else colors.surfaceElevated,
-                    border = BorderStroke(1.dp, if (selected) colors.mintPulse else colors.outlineSubtle),
-                ) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = selected, onClick = null)
-                        Spacer(Modifier.width(12.dp))
-                        Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.selectableGroup(),
+            ) {
+                listOf("system" to "跟随系统", "light" to "浅色 · 极净瓷白", "dark" to "深色 · 黑曜深墨").forEach { (value, label) ->
+                    val selected = appearance == value
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) colors.mintContainer else colors.surfaceElevated,
+                        border = BorderStroke(1.dp, if (selected) colors.mintPulse else colors.outlineSubtle),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 54.dp)
+                                .selectable(selected = selected, onClick = { onSelect(value) }, role = Role.RadioButton)
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Spacer(Modifier.width(12.dp))
+                            Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                        }
                     }
                 }
             }
@@ -990,7 +1030,7 @@ private fun RunLogsContent(controller: AgentController, state: AgentState, onExp
         VelaCard {
             Text("保存在手机的运行日志", style = MaterialTheme.typography.titleMedium)
             Text("每一步的观察、决策、提交状态和服务连接都会自动记下，最多保留 14 天、约 2 MB。不会记录密钥、你输入的内容、思考过程或截图。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            Text("当前 ${controller.runLogSize()} 字节", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+            Text("现在大约占 ${formatLogBytes(controller.runLogSize())}", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
             controller.runLogError()?.let { Text(it, color = colors.danger) }
             OutlinedButton(onClick = onExport, enabled = !state.running, shape = RoundedCornerShape(999.dp)) { Text("导出运行记录") }
             Text("本次运行详情", style = MaterialTheme.typography.titleSmall)
@@ -1002,4 +1042,11 @@ private fun RunLogsContent(controller: AgentController, state: AgentState, onExp
             savedLogs.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary) }
         }
     }
+}
+
+private fun formatLogBytes(bytes: Long): String = when {
+    bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
+    bytes > 0 -> "不到 1 KB"
+    else -> "0 KB"
 }

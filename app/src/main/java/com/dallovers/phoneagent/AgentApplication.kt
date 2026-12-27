@@ -48,6 +48,7 @@ import com.dallovers.phoneagent.proactive.SignalProposalEngine
 import com.dallovers.phoneagent.proactive.SignalSource
 import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
 import com.dallovers.phoneagent.secondary.SecondaryDisplayExecutor
+import com.dallovers.phoneagent.v05.VelaV05Controller
 import java.io.File
 
 class AgentApplication : Application() {
@@ -115,6 +116,9 @@ class AgentApplication : Application() {
     val weChatBotClient: WeChatClawBotClient = WeChatClawBotClient()
     lateinit var feedbackTracker: ProposalFeedbackTracker
         private set
+    /** v0.5 local UI state shared by the proactive page, settings and background listeners. */
+    lateinit var v05State: VelaV05Controller
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -174,9 +178,19 @@ class AgentApplication : Application() {
             recentSignals = { proactiveStore.state.value.signals.take(12) },
         )
         adShieldDecider = adBridge
-        watchdogEngine = WatchdogEngine(WatchdogStore(File(filesDir, "vela_watchdogs.json")))
+        val sharedWatchdogStore = WatchdogStore(File(filesDir, "vela_watchdogs.json"))
+        watchdogEngine = WatchdogEngine(sharedWatchdogStore)
         expressPickupStore = ExpressPickupStore(File(filesDir, "vela_express_pickups.json"))
         expressExtractor = ExpressPickupExtractor()
+        v05State = VelaV05Controller(
+            context = this,
+            sharedWatchdogStore = sharedWatchdogStore,
+            sharedWatchdogEngine = watchdogEngine,
+            sharedAdFeedbackStore = adFeedbackStore,
+            sharedExpressStore = expressPickupStore,
+            sharedExpressExtractor = expressExtractor,
+            sharedAdBlockShieldStore = adBlockShield,
+        )
         feedbackLedger = ProactiveFeedbackLedger(File(filesDir, "vela_proactive_feedback.json"))
         proactiveNarrator = ProactiveNarrator()
         proactiveNotifications = ProactiveNotifications(this)
