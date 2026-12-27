@@ -178,7 +178,7 @@ class V5QualityAndPrivacyTest {
             action = action,
             observed = ScreenObservation(
                 id = "scr-1",
-                packageName = "com.tencent.mm",
+                packageName = "com.chaoxing.mobile",
                 width = 1080,
                 height = 2400,
                 keyboardVisible = false,

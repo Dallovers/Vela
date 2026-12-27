@@ -8,6 +8,7 @@ import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.Looper
 import android.view.Display
+import com.dallovers.phoneagent.autonomy.SensitiveAppShield
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -123,6 +124,11 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     ): Result<String> {
         val runner = taskRunner
             ?: return Result.failure(IllegalStateException("副屏执行引擎尚未绑定控制器"))
+        if (!targetPackage.isNullOrBlank() && SensitiveAppShield.isProtectedFromAutomation(targetPackage)) {
+            val msg = SensitiveAppShield.blockReasonFor(targetPackage)
+            _snapshot.update { it.copy(notice = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
         _snapshot.update { it.copy(queuedTasks = it.queuedTasks + 1) }
         return try {
             taskQueueMutex.withLock {
@@ -453,6 +459,21 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
         }
     }
 
+    /**
+     * Immediately tears down any idle Vela-managed virtual display when the user enters
+     * WeChat or a payment/banking app so no lingering VirtualDisplay triggers FLAG_SECURE.
+     */
+    fun onSensitiveForegroundAppEntered(packageName: String) {
+        if (!SensitiveAppShield.isProtectedFromAutomation(packageName)) return
+        val snap = _snapshot.value
+        if (!snap.runningTask && snap.queuedTasks == 0 && snap.displayStatus.managedByVela) {
+            idleDestroyJob?.cancel()
+            scope.launch {
+                runCatching { destroyWirelessDisplay() }
+            }
+        }
+    }
+
     fun getPreferredOverlayWidthDp(): Int =
         SecondaryResizeCalculator.clampWidthDp(prefs.getInt(KEY_OVERLAY_WIDTH_DP, SecondaryResizeCalculator.COMPACT_WIDTH_DP))
 
@@ -507,6 +528,6 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
         private const val KEY_AUTO_DESTROY_IDLE = "auto_destroy_idle"
         private const val KEY_OVERLAY_WIDTH_DP = "overlay_width_dp_v2"
         private const val KEY_OVERLAY_HEIGHT_DP = "overlay_height_dp_v2"
-        private const val IDLE_AUTO_DESTROY_MS = 90_000L
+        private const val IDLE_AUTO_DESTROY_MS = 15_000L
     }
 }

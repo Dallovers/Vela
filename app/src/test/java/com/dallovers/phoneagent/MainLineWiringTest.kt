@@ -136,9 +136,9 @@ class MainLineWiringTest {
     fun safetyGateBlocksTapOnSendOrSubmitEvenWithVagueReason() {
         val profile = OwnerMemoryProfile(approvalMode = ApprovalPolicyMode.AUTO_SAFE_ASK_HIGH_RISK)
 
-        val wechatObs = sampleObservation("com.tencent.mm", target("e7", "发送"))
+        val qqObs = sampleObservation("com.tencent.mobileqq", target("e7", "发送"))
         val tapSend = AgentAction(kind = "tap_element", reason = "点击右下角按钮", targetId = "e7", screenId = "scr-1")
-        val sendGate = ActionSafetyGate.evaluate(tapSend, wechatObs, profile, onSecondary = false, secondaryReady = true)
+        val sendGate = ActionSafetyGate.evaluate(tapSend, qqObs, profile, onSecondary = false, secondaryReady = true)
         assertEquals(ActionKind.SEND_MESSAGE, sendGate.request.kind)
         assertTrue(sendGate.isBlockedOrNeedsConfirm)
         assertTrue(sendGate.isHardRedLine)
@@ -180,8 +180,8 @@ class MainLineWiringTest {
         val openWechat = AgentAction(kind = "open_app", reason = "打开微信查看老师通知", text = "com.tencent.mm")
         val gate = ActionSafetyGate.evaluate(openWechat, null, profile, onSecondary = false, secondaryReady = false)
         assertTrue(gate.isBlockedOrNeedsConfirm)
-        assertFalse(gate.isHardBlock)
-        assertEquals(Verdict.REQUIRE_CONFIRM, gate.verdict.verdict)
+        assertTrue(gate.isHardBlock)
+        assertEquals(Verdict.BLOCK, gate.verdict.verdict)
 
         assertTrue(ActionSafetyGate.isApprovalAnswer(ActionSafetyGate.APPROVE_ONCE_OPTION))
         assertTrue(ActionSafetyGate.isApprovalAnswer(ActionSafetyGate.ALLOW_ONCE_OPTION))

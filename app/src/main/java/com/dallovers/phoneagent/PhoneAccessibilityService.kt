@@ -32,6 +32,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
+import com.dallovers.phoneagent.autonomy.SensitiveAppShield
 import com.dallovers.phoneagent.secondary.ConflictCheckResult
 import com.dallovers.phoneagent.secondary.SecondaryBackPlan
 import com.dallovers.phoneagent.secondary.SecondaryConflictGuard
@@ -117,7 +118,15 @@ class PhoneAccessibilityService : AccessibilityService() {
         questionOverlay.screenAvailable()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) { questionOverlay.render(controller.state.value) }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val pkg = event?.packageName?.toString().orEmpty()
+        if (SensitiveAppShield.shouldAutoHideOverlay(pkg)) {
+            previewOverlay.hide()
+            secondaryEngine.onSensitiveForegroundAppEntered(pkg)
+            return
+        }
+        questionOverlay.render(controller.state.value)
+    }
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         questionOverlay.render(controller.state.value, rebuild = true)
@@ -200,6 +209,10 @@ class PhoneAccessibilityService : AccessibilityService() {
             check(isDisplayValid(targetDisplayId)) { "副屏已断开，任务已安全暂停" }
         } else {
             stopButton?.visibility = View.INVISIBLE
+        }
+        val activePkgBeforeCapture = foregroundPackage(targetDisplayId).orEmpty()
+        if (SensitiveAppShield.isProtectedFromAutomation(activePkgBeforeCapture)) {
+            error(SensitiveAppShield.blockReasonFor(activePkgBeforeCapture))
         }
         try {
             delay(if (isSecondary) 90 else 120)
@@ -415,6 +428,15 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
         if (isSecondary) {
             check(isDisplayValid(targetDisplayId)) { "副屏已断开，任务已安全暂停" }
+        }
+        if (action.kind == "open_app" && SensitiveAppShield.isProtectedFromAutomation(action.text)) {
+            error(SensitiveAppShield.blockReasonFor(action.text))
+        }
+        if (action.kind !in setOf("home", "back")) {
+            val activePkg = foregroundPackage(targetDisplayId).orEmpty()
+            if (SensitiveAppShield.isProtectedFromAutomation(activePkg)) {
+                error(SensitiveAppShield.blockReasonFor(activePkg))
+            }
         }
 
         currentCoroutineContext().ensureActive()

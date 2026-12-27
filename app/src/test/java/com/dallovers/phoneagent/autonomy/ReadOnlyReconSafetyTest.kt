@@ -185,12 +185,19 @@ class ReadOnlyReconSafetyTest {
 
     @Test
     fun reconDefaultOffKeepsMainlineBehavior() {
-        val verdict = SafetyPolicyEvaluator.evaluate(
+        val wechatVerdict = SafetyPolicyEvaluator.evaluate(
             profile,
             ActionRequest(kind = ActionKind.SEND_MESSAGE, targetPackage = "com.tencent.mm"),
             RuntimeContext(),
         )
-        assertEquals(Verdict.REQUIRE_CONFIRM, verdict.verdict)
+        assertEquals(Verdict.BLOCK, wechatVerdict.verdict)
+
+        val qqVerdict = SafetyPolicyEvaluator.evaluate(
+            profile,
+            ActionRequest(kind = ActionKind.SEND_MESSAGE, targetPackage = "com.tencent.mobileqq"),
+            RuntimeContext(),
+        )
+        assertEquals(Verdict.REQUIRE_CONFIRM, qqVerdict.verdict)
     }
 
     @Test

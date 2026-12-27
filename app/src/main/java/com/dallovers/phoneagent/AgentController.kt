@@ -6,6 +6,7 @@ import android.util.Log
 import android.view.Display
 import com.dallovers.phoneagent.autonomy.LlmMemoryLearner
 import com.dallovers.phoneagent.autonomy.MemoryCandidate
+import com.dallovers.phoneagent.autonomy.SensitiveAppShield
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import com.dallovers.phoneagent.autonomy.applyCandidate
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
@@ -1048,7 +1049,7 @@ class AgentController(
                             "\n【后台只读预查】本次最多 $reconStepLimit 步：只允许打开应用、点击查看、滚动、返回等只读浏览，严禁输入文字、发送消息、提交、付款、删除或修改任何设置。请尽快提取页面上的关键信息，看完直接 finish 并用一段话总结详情。"
                         } else ""
                         modelClient.nextDecision(settings, live.executionContext(live.tasks.first { it.id == task.id }) + secondaryHint + reconHint + "\n应用操作参考：" + AppPlaybooks.forScreen(observed?.packageName.orEmpty(), task.title) + "\n可直接打开的应用（open_app 仅接受此列表中的 package_name）：" +
-                            org.json.JSONArray(activeService.launchableApps().map { (label, pkg) -> org.json.JSONObject().put("label", label).put("package_name", pkg) }), frame, history, task.attachments, availableFiles) { tool, success ->
+                            org.json.JSONArray(activeService.launchableApps().filterNot { (_, pkg) -> SensitiveAppShield.isProtectedFromAutomation(pkg) }.map { (label, pkg) -> org.json.JSONObject().put("label", label).put("package_name", pkg) }), frame, history, task.attachments, availableFiles) { tool, success ->
                             journal.record("file_read", sessionId, task.id, action = tool, phase = if (success) "completed" else "failed")
                             recordToolStep(sessionId, task.id, tool, "", success)
                             status(if (success) "已读取文件资料，正在整理" else "文件读取失败，正在核对路径")

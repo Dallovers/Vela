@@ -88,7 +88,7 @@ data class OwnerMemoryProfile(
         fun defaultAppRules(): List<AppSafetyRule> = listOf(
             AppSafetyRule(id = "app-chaoxing", appName = "学习通", packageHint = "com.chaoxing.mobile", policy = AppRulePolicy.ALLOW_SECONDARY),
             AppSafetyRule(id = "app-calculator", appName = "计算器", packageHint = "com.coloros.calculator", policy = AppRulePolicy.ALLOW_SECONDARY),
-            AppSafetyRule(id = "app-wechat", appName = "微信", packageHint = "com.tencent.mm", policy = AppRulePolicy.ASK_BEFORE_ACTION),
+            AppSafetyRule(id = "app-wechat", appName = "微信", packageHint = "com.tencent.mm", policy = AppRulePolicy.BLOCK_AUTO),
             AppSafetyRule(id = "app-alipay", appName = "支付宝 / 银行支付类", packageHint = "payment", policy = AppRulePolicy.BLOCK_AUTO),
         )
     }
