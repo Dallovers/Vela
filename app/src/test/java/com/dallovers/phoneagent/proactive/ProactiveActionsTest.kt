@@ -13,9 +13,12 @@ class ProactiveActionsTest {
 
     @Test
     fun screenshotProposalYieldsCalendarDraftFromSummary() {
+        val refNow = ZonedDateTime.now(ZoneId.systemDefault()).withHour(10).withMinute(0).withSecond(0).withNano(0)
+        val futureDay = refNow.plusDays(5)
+        val dateText = "${futureDay.monthValue}月${futureDay.dayOfMonth}日 23:59"
         val clue = ScreenshotTextClassifier.classify(
-            "校园歌手大赛\n报名截止：12月25日 23:59\n报名链接：https://example.com/signup",
-            now,
+            "校园歌手大赛\n报名截止：$dateText\n报名链接：https://example.com/signup",
+            refNow,
         )!!
         val signal = ProactiveSignal(
             source = SignalSource.SCREENSHOT,
@@ -28,7 +31,7 @@ class ProactiveActionsTest {
             signal,
             ProactiveRule(title = "截屏", source = SignalSource.SCREENSHOT, detail = "d", enabled = true),
         )!!
-        val draft = ProactiveActions.calendarDraftFor(proposal, now)
+        val draft = ProactiveActions.calendarDraftFor(proposal, refNow)
         assertNotNull(draft)
         assertEquals(clue.deadline!!.atMillis, draft!!.startAtMillis)
         assertEquals(clue.deadline!!.atMillis + 30 * 60 * 1000L, draft.endAtMillis)
