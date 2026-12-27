@@ -13,6 +13,8 @@ import com.dallovers.phoneagent.autonomy.ImapMailConfig
 import com.dallovers.phoneagent.autonomy.ImapMailReader
 import com.dallovers.phoneagent.autonomy.ImapReadResult
 import com.dallovers.phoneagent.autonomy.MemoryCandidate
+import com.dallovers.phoneagent.autonomy.toProactiveSignal
+import com.dallovers.phoneagent.overlay.VelaMascotOverlay
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
 import com.dallovers.phoneagent.autonomy.applyCandidate
 import com.dallovers.phoneagent.secondary.ExecutionChannel
@@ -61,6 +63,7 @@ object ProactiveRuntime {
     private var reconRunner: ProactiveReconRunner? = null
     private val reconConsidered = ConcurrentHashMap.newKeySet<String>()
     private val reconPassRunning = AtomicBoolean(false)
+    private val weChatBotPollingStarted = AtomicBoolean(false)
 
     fun start(context: Context) {
         val app = context.applicationContext as? AgentApplication ?: return
@@ -94,6 +97,151 @@ object ProactiveRuntime {
                     runCatching { runScheduledRecon(app) }
                     delay(RECON_INTERVAL_MS)
                 }
+            }
+            // v9 official WeChat ClawBot (iLink Bot) long-polling loop.
+            startWeChatBotPolling(app)
+        }
+    }
+
+    /** Ensures the official WeChat ClawBot long-polling loop is running after a fresh QR bind. */
+    fun wakeWeChatBotPolling(app: AgentApplication) {
+        startWeChatBotPolling(app)
+    }
+
+    private fun startWeChatBotPolling(app: AgentApplication) {
+        if (!weChatBotPollingStarted.compareAndSet(false, true)) return
+        scope.launch {
+            var backoffMs = 2_000L
+            while (isActive) {
+                val cfg = app.weChatBotAccountStore.config()
+                val token = app.weChatBotAccountStore.loadBotToken()?.trim().orEmpty()
+                if (!cfg.enabled || token.isEmpty()) {
+                    backoffMs = 2_000L
+                    delay(4_000L)
+                    continue
+                }
+                val updates = runCatching {
+                    app.weChatBotClient.getUpdates(
+                        botToken = token,
+                        baseUrl = cfg.baseUrl,
+                        cursor = cfg.updatesCursor,
+                    )
+                }.getOrNull()
+                if (updates == null) {
+                    delay(backoffMs)
+                    backoffMs = (backoffMs * 2L).coerceAtMost(30_000L)
+                    continue
+                }
+                if (updates.sessionPaused) {
+                    app.weChatBotAccountStore.saveConfig(cfg.copy(enabled = false))
+                    val pauseId = "wxbot-paused-${System.currentTimeMillis() / 3_600_000L}"
+                    if (!app.proactiveStore.hasProposal(pauseId)) {
+                        val notice = ProactiveProposal(
+                            id = pauseId,
+                            source = SignalSource.NOTIFICATION,
+                            sourceLabel = "微信助手",
+                            title = "微信官方助手需要重新扫码",
+                            summary = updates.errorMessage.ifBlank { "微信助手登录已暂停，到「微信官方助手」重新扫一次码就能恢复。" },
+                            recommendedPrompt = "帮我检查微信官方助手绑定状态",
+                            level = AutonomyLevel.L2_PROPOSE,
+                            category = ProactiveCategory.SOCIAL,
+                            situation = "微信官方助手登录已暂停，重新扫码后可继续接收你转发的聊天和文件。",
+                            assistantPitch = "微信那边的登录状态暂停了，点主动页左下角「+ → 微信官方助手」重新扫一次码就能马上续上。",
+                            sourceApp = "微信助手",
+                            conversationKey = "wxbot|session-paused",
+                        )
+                        app.proactiveStore.upsertProposal(notice)
+                    }
+                    delay(6_000L)
+                    continue
+                }
+                if (!updates.success) {
+                    delay(backoffMs)
+                    backoffMs = (backoffMs * 2L).coerceAtMost(30_000L)
+                    continue
+                }
+                backoffMs = 2_000L
+                val now = System.currentTimeMillis()
+                val quiet = ProactiveCategoryClassifier.inQuietHours(now, app.ownerMemoryStore.profile.value.quietHours)
+                updates.messages.forEach { msg ->
+                    app.weChatBotAccountStore.updateLastConversation(msg.fromUserId, msg.contextToken)
+                    val signal = msg.toProactiveSignal(nowMillis = now)
+                    val id = signal.dedupKey
+                    if (!app.proactiveStore.hasProposal(id)) {
+                        val digest = signal.content.replace('\n', ' ').trim().take(160)
+                        val base = ProactiveProposal(
+                            id = id,
+                            source = SignalSource.NOTIFICATION,
+                            sourceLabel = "微信助手",
+                            title = signal.title.take(60),
+                            summary = digest.ifBlank { signal.title },
+                            recommendedPrompt = "根据我从微信转发过来的内容「${signal.title}」（${digest.take(140)}），帮我提炼重点、标出截止时间并列成待办。",
+                            relatedAttachmentHint = "微信官方通道 · 零风控直收",
+                            level = AutonomyLevel.L2_PROPOSE,
+                            preferSecondaryDisplay = true,
+                            createdAt = now,
+                            situation = "${signal.title}${if (digest.isNotBlank()) "——$digest" else ""}".take(240),
+                            assistantPitch = "收到你从微信转发来的「${signal.title}」了！已经整理进主动中心，点一下就能让我帮你拆待办或加进日历。",
+                            suggestedActions = listOf(
+                                ProposalActionOption(
+                                    label = "帮我理要点",
+                                    prompt = "帮我梳理这条从微信转发来的内容重点和待办：${signal.title}\n$digest",
+                                    kind = ProposalActionOption.KIND_CHAT,
+                                ),
+                            ),
+                            conversationSeed = "微信转发内容：${signal.title}。$digest",
+                            contextSummary = signal.content.take(2000),
+                            sourceApp = "微信助手",
+                            conversationKey = "wxbot|${msg.fromUserId}|$id",
+                            directSource = "wxbot",
+                            reconSummary = digest.take(400),
+                        )
+                        val categorized = base.copy(
+                            category = if (quiet) ProactiveCategory.ARCHIVED else ProactiveCategoryClassifier.classify(base),
+                        )
+                        app.proactiveStore.recordSignal(signal, categorized)
+                        runCatching { VelaMascotOverlay.pulseNewMessage() }
+                        if (!quiet) runCatching { app.proactiveNotifications.notifyProposal(categorized) }
+                        if (msg.fromUserId.isNotBlank() && msg.contextToken.isNotBlank()) {
+                            runCatching {
+                                app.weChatBotClient.sendMessage(
+                                    botToken = token,
+                                    baseUrl = cfg.baseUrl,
+                                    toUserId = msg.fromUserId,
+                                    contextToken = msg.contextToken,
+                                    text = "收到啦，已经记进 Vela 主动中心并帮你留好记录，点开即可梳理要点或加日历～",
+                                )
+                            }
+                        }
+                    }
+                }
+                if (updates.cursor.isNotBlank()) {
+                    app.weChatBotAccountStore.updateCursor(updates.cursor)
+                }
+                delay(600L)
+            }
+        }
+    }
+
+    /** Pushes a daily digest or important update back to the bound official WeChat ClawBot chat. */
+    private fun pushDigestToWeChatBot(app: AgentApplication, title: String, body: String) {
+        val cfg = app.weChatBotAccountStore.config()
+        val token = app.weChatBotAccountStore.loadBotToken()?.trim().orEmpty()
+        if (!cfg.enabled || token.isEmpty() || cfg.lastUserId.isBlank() || cfg.lastContextToken.isBlank()) return
+        val content = buildString {
+            if (title.isNotBlank()) append(title.trim()).append('\n')
+            append(body.trim())
+        }.trim()
+        if (content.isEmpty()) return
+        scope.launch {
+            runCatching {
+                app.weChatBotClient.sendMessage(
+                    botToken = token,
+                    baseUrl = cfg.baseUrl,
+                    toUserId = cfg.lastUserId,
+                    contextToken = cfg.lastContextToken,
+                    text = content,
+                )
             }
         }
     }
@@ -288,6 +436,7 @@ object ProactiveRuntime {
                             val ready = digest.copy(id = digestId, category = ProactiveCategory.SCHEDULE)
                             app.proactiveStore.upsertProposal(ready)
                             runCatching { app.proactiveNotifications.notifyProposal(ready) }
+                            runCatching { pushDigestToWeChatBot(app, ready.title, ready.assistantPitch.ifBlank { ready.summary }) }
                         }
                     }
                 }

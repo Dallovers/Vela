@@ -24,6 +24,8 @@ import com.dallovers.phoneagent.autonomy.SafetyDecisionTracker
 import com.dallovers.phoneagent.autonomy.SafetyHabitAdvisor
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
 import com.dallovers.phoneagent.autonomy.SignalToProposalEngine
+import com.dallovers.phoneagent.autonomy.WeChatBotAccountStore
+import com.dallovers.phoneagent.autonomy.WeChatClawBotClient
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.proactive.AdBlockShieldStore
@@ -108,6 +110,9 @@ class AgentApplication : Application() {
         private set
     lateinit var mailAccountStore: MailAccountStore
         private set
+    lateinit var weChatBotAccountStore: WeChatBotAccountStore
+        private set
+    val weChatBotClient: WeChatClawBotClient = WeChatClawBotClient()
     lateinit var feedbackTracker: ProposalFeedbackTracker
         private set
 
@@ -135,6 +140,10 @@ class AgentApplication : Application() {
         mailAccountStore = MailAccountStore(
             storageFile = File(filesDir, "vela_mail_account.json"),
             secretStore = KeystoreMailSecretStore(this),
+        )
+        weChatBotAccountStore = WeChatBotAccountStore(
+            storageFile = File(filesDir, "vela_wechat_bot.json"),
+            secretStore = KeystoreWeChatBotSecretStore(this),
         )
         feedbackTracker = ProposalFeedbackTracker(storageFile = File(filesDir, "vela_feedback_tracker.json"))
 

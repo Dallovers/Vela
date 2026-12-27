@@ -34,6 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.dallovers.phoneagent.AgentApplication
 import com.dallovers.phoneagent.AgentController
 import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.AgentState
@@ -58,6 +59,7 @@ import com.dallovers.phoneagent.memory.ApprovalPolicyMode
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.VelaSegmentedControl
+import com.dallovers.phoneagent.ui.proactive.WeChatClawBotSheet
 import com.dallovers.phoneagent.ui.theme.VelaSpacing
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 
@@ -166,6 +168,8 @@ private fun OwnerMemoryPanel(
     }
     val mailConfigState = mailStore.config()
     var showMailConfig by remember { mutableStateOf(false) }
+    var showWeChatBotSheet by remember { mutableStateOf(false) }
+    var weChatBotTick by remember { mutableIntStateOf(0) }
     var mailProviderDraft by remember { mutableStateOf(mailConfigState.provider) }
     var mailHostDraft by remember { mutableStateOf(mailConfigState.host) }
     var mailEmailDraft by remember { mutableStateOf(mailConfigState.email) }
@@ -737,6 +741,60 @@ private fun OwnerMemoryPanel(
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
+            )
+        }
+
+        val appForWeChat = context.applicationContext as? AgentApplication
+        val weChatConfig = remember(weChatBotTick) { appForWeChat?.weChatBotAccountStore?.config() }
+        val weChatBound = remember(weChatBotTick) {
+            weChatConfig?.botId?.isNotBlank() == true && !appForWeChat?.weChatBotAccountStore?.loadBotToken().isNullOrBlank()
+        }
+        VelaCard {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "微信官方助手（安全直连）",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                    )
+                    Text(
+                        text = "走微信官方机器人通道，不碰微信界面、不触发风控、不消红点",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                }
+                TextButton(
+                    onClick = { showWeChatBotSheet = true },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = if (weChatBound) "管理" else "扫码绑定",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            Text(
+                text = when {
+                    weChatBound && weChatConfig?.enabled == true ->
+                        "已连接 · 在微信里转发文件、聊天或图片给助手，Vela 会自动帮你整理"
+                    weChatBound ->
+                        "已连接（已暂停同步）· 点「管理」随时恢复"
+                    else ->
+                        "未绑定 · 扫一次官方二维码即可在微信里直接发文件/收简报"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+            )
+        }
+
+        if (showWeChatBotSheet) {
+            WeChatClawBotSheet(
+                onDismiss = {
+                    showWeChatBotSheet = false
+                    weChatBotTick++
+                },
             )
         }
 

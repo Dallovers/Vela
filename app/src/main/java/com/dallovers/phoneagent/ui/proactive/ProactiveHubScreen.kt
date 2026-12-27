@@ -163,6 +163,7 @@ fun ProactiveHubScreen(
     var showHistory by rememberSaveable { mutableStateOf(false) }
     var showAdShield by rememberSaveable { mutableStateOf(false) }
     var showMascotSheet by rememberSaveable { mutableStateOf(false) }
+    var showWeChatBot by rememberSaveable { mutableStateOf(false) }
     var showLedger by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -1235,6 +1236,10 @@ fun ProactiveHubScreen(
                                 onClick = { toolMenu = false; showMascotSheet = true },
                             )
                             DropdownMenuItem(
+                                text = { Text("微信官方助手") },
+                                onClick = { toolMenu = false; showWeChatBot = true },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("整理已处理消息") },
                                 onClick = { toolMenu = false; confirmArchive = true },
                             )
@@ -1332,6 +1337,9 @@ fun ProactiveHubScreen(
     }
     if (showMascotSheet) {
         MascotSkinSheet(onDismiss = { showMascotSheet = false })
+    }
+    if (showWeChatBot) {
+        WeChatClawBotSheet(onDismiss = { showWeChatBot = false })
     }
     if (showLedger) {
         ProactiveLedgerSheet(logs = snapshot.actionLogs, onDismiss = { showLedger = false })
@@ -2017,7 +2025,7 @@ private fun VelaProactiveBubble(
     val directSource = message.directSource.ifBlank { linked?.directSource.orEmpty() }
     val reconSteps = if (message.reconSteps > 0) message.reconSteps else (linked?.reconSteps ?: 0)
     val mayHaveClearedOriginUnread = message.mayHaveClearedOriginUnread || linked?.mayHaveClearedOriginUnread == true
-    val hasLookupBadge = directSource == "web" || directSource == "sms" || directSource == "mail" || reconSteps > 0 || mayHaveClearedOriginUnread
+    val hasLookupBadge = directSource == "web" || directSource == "sms" || directSource == "mail" || directSource == "wxbot" || reconSteps > 0 || mayHaveClearedOriginUnread
     val urgency = remember(message.id, message.text, linked?.id, linked?.title, now) {
         ProactiveVisuals.urgency(linked, message.text, zonedNow)
     }
@@ -2113,7 +2121,7 @@ private fun VelaProactiveBubble(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (directSource == "web" || directSource == "sms" || directSource == "mail") DirectLookupCapsule()
+                                if (directSource == "web" || directSource == "sms" || directSource == "mail" || directSource == "wxbot") DirectLookupCapsule()
                                 if (reconSteps > 0) ReconLookupCapsule(reconSteps)
                                 if (mayHaveClearedOriginUnread) OriginUnreadCapsule()
                                 if (deadline != null) DeadlineCapsule(deadline)
