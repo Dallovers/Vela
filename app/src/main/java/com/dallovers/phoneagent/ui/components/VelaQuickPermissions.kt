@@ -415,7 +415,7 @@ internal class QuickPermissionUnlocker(
         running = false
         unlockedCount = totalCount
         checkTick++
-        message = if (missing().isEmpty()) "全部权限已开好 ✓" else "选好的 $totalCount 项已开好 ✓"
+        message = if (missing().isEmpty()) "全部权限已开好" else "选好的 $totalCount 项已开好"
         onChanged()
     }
 
@@ -430,7 +430,7 @@ internal class QuickPermissionUnlocker(
 
     private fun remainingHint(reason: String): String {
         val left = missing()
-        return if (left.isEmpty()) "全部权限已开好 ✓"
+        return if (left.isEmpty()) "全部权限已开好"
         else "$reason，还有 ${left.size} 项没开：${left.joinToString("、") { it.label }}。随时可以再点「一键开启全部权限」"
     }
 }
@@ -514,11 +514,8 @@ private fun QuickUnlockBlockContent(
                 else "默认权限：还有 ${missing.size} 项没开，已勾选 ${chosenPending.size} 项"
             },
         shape = RoundedCornerShape(14.dp),
-        color = if (allReady) colors.mintContainer else colors.surfaceElevated,
-        border = BorderStroke(
-            1.dp,
-            if (allReady) colors.mintPulse.copy(alpha = 0.45f) else colors.outlineSubtle,
-        ),
+        color = colors.surfaceElevated,
+        border = BorderStroke(1.dp, colors.outlineSubtle),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -533,24 +530,24 @@ private fun QuickUnlockBlockContent(
                     text = "默认权限",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (allReady) colors.onMintContainer else colors.textPrimary,
+                    color = colors.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
                     text = if (allReady) "全部已开启" else "还有 ${missing.size} 项没开",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (allReady) colors.onMintContainer else colors.warning,
+                    color = if (allReady) colors.textSecondary else colors.warning,
                 )
             }
             Text(
                 text = if (allReady) {
-                    "需要的权限都开好了，Vela 可以完整帮你了。"
+                    "需要的权限都开好了。"
                 } else {
-                    "勾选要开启的权限（默认全选）。点下面的按钮：能自动开的会直接帮你开好，不用去系统设置；其余会弹出授权或打开对应开关页。"
+                    "勾选要开启的权限，能自动开的会直接开好，其余会打开授权页。"
                 },
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                color = if (allReady) colors.onMintContainer.copy(alpha = 0.85f) else colors.textSecondary,
+                color = colors.textSecondary,
             )
             if (!allReady && !unlocker.running) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -565,10 +562,10 @@ private fun QuickUnlockBlockContent(
                             },
                             enabled = !ready,
                             shape = RoundedCornerShape(10.dp),
-                            color = if (checked && !ready) colors.mintContainer else colors.bgCanvas,
+                            color = if (checked && !ready) colors.surfaceCard else colors.bgCanvas,
                             border = BorderStroke(
                                 1.dp,
-                                if (checked && !ready) colors.mintPulse.copy(alpha = 0.45f) else colors.outlineSubtle,
+                                if (checked && !ready) colors.brandPrimary.copy(alpha = 0.45f) else colors.outlineSubtle,
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -587,17 +584,17 @@ private fun QuickUnlockBlockContent(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(5.dp),
-                                    color = if (checked && !ready) colors.mintPulse else colors.bgCanvas,
+                                    color = if (checked && !ready) colors.brandPrimary else colors.bgCanvas,
                                     border = BorderStroke(
                                         1.dp,
-                                        if (checked && !ready) colors.mintPulse else colors.outlineSubtle,
+                                        if (checked && !ready) colors.brandPrimary else colors.outlineSubtle,
                                     ),
                                 ) {
                                     Text(
                                         text = if (checked && !ready) "✓" else "",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = colors.onMintPulse,
+                                        color = colors.onBrandPrimary,
                                         textAlign = TextAlign.Center,
                                         modifier = Modifier.width(16.dp),
                                     )
@@ -640,7 +637,7 @@ private fun QuickUnlockBlockContent(
                         CircularProgressIndicator(
                             modifier = Modifier.size(14.dp),
                             strokeWidth = 1.8.dp,
-                            color = colors.mintPulse,
+                            color = colors.brandPrimary,
                         )
                         Text(
                             text = "正在开启 ${(unlocker.unlockedCount + 1).coerceAtMost(unlocker.totalCount)}/${unlocker.totalCount}"
@@ -664,7 +661,7 @@ private fun QuickUnlockBlockContent(
                         onClick = { unlocker.start(chosenPending.toSet(), onEnableInAppNotifications) },
                         enabled = canUnlock,
                         shape = RoundedCornerShape(999.dp),
-                        color = if (canUnlock) colors.mintPulse else colors.outlineSubtle,
+                        color = if (canUnlock) colors.brandPrimary else colors.outlineSubtle,
                         modifier = Modifier.semantics {
                             contentDescription = if (chosenPending.size == missing.size) {
                                 "一键开启全部权限（默认权限）"
@@ -681,7 +678,7 @@ private fun QuickUnlockBlockContent(
                             },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (canUnlock) colors.onMintPulse else colors.textSecondary,
+                            color = if (canUnlock) colors.onBrandPrimary else colors.textSecondary,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                         )
                     }
@@ -691,7 +688,7 @@ private fun QuickUnlockBlockContent(
                 Text(
                     text = unlocker.message,
                     style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp),
-                    color = if (allReady) colors.onMintContainer else colors.textSecondary,
+                    color = colors.textSecondary,
                 )
             }
         }
@@ -713,9 +710,9 @@ internal fun VelaPermissionPill(
 ) {
     val colors = VelaThemeTokens.colors
     val allReady = readyCount >= totalCount
-    val container = if (allReady || active) colors.mintContainer else colors.warningContainer
-    val content = if (allReady || active) colors.onMintContainer else colors.warning
-    val border = if (allReady || active) colors.mintPulse.copy(alpha = 0.45f) else colors.warning.copy(alpha = 0.35f)
+    val container = if (allReady || active) colors.surfaceElevated else colors.warningContainer
+    val content = if (allReady || active) colors.textSecondary else colors.warning
+    val border = if (allReady || active) colors.outlineSubtle else colors.warning.copy(alpha = 0.35f)
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),

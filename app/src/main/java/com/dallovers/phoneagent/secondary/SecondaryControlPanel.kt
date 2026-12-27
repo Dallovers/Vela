@@ -114,35 +114,23 @@ fun SecondaryEngineControlSection(
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (snap.displayStatus.available) {
-                            "${snap.displayStatus.transport}（#${snap.displayStatus.displayId}）"
-                        } else {
-                            "当前未连接后台副屏"
-                        },
+                        text = if (snap.displayStatus.available) "后台副屏已连接" else "当前未连接后台副屏",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary,
                     )
-                    val subtitle = buildString {
-                        if (snap.displayStatus.available) {
-                            append(snap.displayStatus.displayName)
-                            if (snap.displayStatus.resolutionSummary.isNotBlank()) {
-                                append(" · ").append(snap.displayStatus.resolutionSummary)
-                            }
-                            if (snap.activePackage.isNotBlank()) {
-                                append(" · ").append(snap.activePackage)
-                            }
-                        } else {
-                            append(snap.shizuku.detail)
-                        }
+                    val subtitle = if (snap.displayStatus.available) {
+                        "已在后台待命，不抢当前屏幕"
+                    } else {
+                        snap.shizuku.detail
                     }
                     Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                 }
                 VelaStatusPill(
                     text = snap.shizuku.status.label,
-                    dotColor = if (snap.shizuku.isConnected) colors.mintPulse else colors.warning,
-                    containerColor = if (snap.shizuku.isConnected) colors.mintContainer else colors.surfaceElevated,
-                    contentColor = if (snap.shizuku.isConnected) colors.onMintContainer else colors.textSecondary,
+                    dotColor = if (snap.shizuku.isConnected) colors.textSecondary else colors.warning,
+                    containerColor = colors.surfaceElevated,
+                    contentColor = colors.textSecondary,
                 )
             }
 
@@ -496,21 +484,6 @@ fun SecondaryPeekBottomSheet(
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
     val displayStatus = snap.displayStatus
-    var showTutorialSheet by remember { mutableStateOf(false) }
-
-    if (showTutorialSheet) {
-        SecondaryWirelessTutorialSheet(
-            onStartPairing = {
-                showTutorialSheet = false
-                engine.startWirelessPairingDiscovery()
-                runCatching {
-                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-                }
-                onDismiss()
-            },
-            onDismiss = { showTutorialSheet = false },
-        )
-    }
 
     LaunchedEffect(displayStatus.displayId, state.connected) {
         if (displayStatus.available && state.connected && !state.running && snap.previewBitmap == null) {
@@ -543,23 +516,17 @@ fun SecondaryPeekBottomSheet(
                 )
                 if (displayStatus.available && displayStatus.displayId != null) {
                     VelaStatusPill(
-                        text = "#${displayStatus.displayId} · 轻量预览",
-                        dotColor = colors.mintPulse,
-                        containerColor = colors.mintContainer,
-                        contentColor = colors.onMintContainer,
+                        text = "轻量预览",
+                        dotColor = colors.textSecondary,
+                        containerColor = colors.surfaceElevated,
+                        contentColor = colors.textSecondary,
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                if (!displayStatus.available) {
-                    TextButton(
-                        onClick = { showTutorialSheet = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    ) { Text("配对教程", color = colors.mintPulse) }
-                }
                 TextButton(
                     onClick = { onDismiss(); onOpenControl() },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                ) { Text("连接设置 ›") }
+                ) { Text(if (displayStatus.available) "连接设置 ›" else "去连接 ›") }
             }
 
             Text(
@@ -582,10 +549,7 @@ fun SecondaryPeekBottomSheet(
             ) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(
-                        width = 1.5.dp,
-                        color = if (displayStatus.available) colors.mintPulse.copy(alpha = 0.7f) else colors.outlineSubtle,
-                    ),
+                    border = BorderStroke(1.dp, colors.outlineSubtle),
                     color = colors.surfaceElevated,
                     modifier = Modifier.width(196.dp).height(272.dp),
                 ) {
@@ -606,7 +570,7 @@ fun SecondaryPeekBottomSheet(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(22.dp),
                                     strokeWidth = 2.dp,
-                                    color = colors.mintPulse,
+                                    color = colors.textSecondary,
                                 )
                                 Text(
                                     text = "正在同步副屏画面…",
@@ -626,13 +590,13 @@ fun SecondaryPeekBottomSheet(
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = colors.surfaceCard,
-                                border = BorderStroke(1.dp, colors.mintPulse),
+                                border = BorderStroke(1.dp, colors.outlineSubtle),
                                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                             ) {
                                 Text(
-                                    text = "轻量预览 1fps",
+                                    text = "轻量预览",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = colors.mintPulse,
+                                    color = colors.textSecondary,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
                             }
@@ -650,8 +614,8 @@ fun SecondaryPeekBottomSheet(
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(999.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.mintPulse,
-                    contentColor = colors.onMintPulse,
+                    containerColor = colors.brandPrimary,
+                    contentColor = colors.onBrandPrimary,
                 ),
             ) {
                 Text(
@@ -665,22 +629,22 @@ fun SecondaryPeekBottomSheet(
                 OutlinedButton(
                     onClick = { controller.captureSecondaryPreview() },
                     enabled = displayStatus.available && state.connected && !state.running,
-                    modifier = Modifier.weight(1f).height(42.dp),
+                    modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(999.dp),
                 ) { Text("刷新画面") }
                 OutlinedButton(
                     onClick = { controller.switchSecondaryToMainDisplay(onDone = onDismiss) },
                     enabled = displayStatus.available && state.connected,
-                    modifier = Modifier.weight(1f).height(42.dp),
+                    modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(999.dp),
                 ) { Text("切到主屏") }
             }
             if (state.running) {
                 OutlinedButton(
                     onClick = { controller.stop("已暂停副屏任务"); onDismiss() },
-                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(999.dp),
-                ) { Text("暂停当前 AI 任务", color = colors.danger) }
+                ) { Text("暂停当前任务", color = colors.danger) }
             }
         }
     }
@@ -946,7 +910,7 @@ fun SecondaryWirelessTutorialSheet(
                     modifier = Modifier.weight(0.85f).height(46.dp),
                     shape = RoundedCornerShape(999.dp),
                 ) {
-                    Text("我知道了")
+                    Text("关闭教程")
                 }
             }
         }

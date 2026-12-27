@@ -805,7 +805,7 @@ internal fun ColumnScope.SessionWorkspace(
                             }
                             if (!state.running && task.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    TextButton(onClick = { editing = task }) { Text("编辑") }
+                                    TextButton(onClick = { onDetail(-1); editing = task }) { Text("编辑") }
                                     TextButton(onClick = { controller.changeTask(session.id, task.id, -1) }, enabled = index > 0) { Text("上移") }
                                     TextButton(onClick = { controller.changeTask(session.id, task.id, 1) }, enabled = index < session.tasks.lastIndex) { Text("下移") }
                                 }
@@ -824,7 +824,7 @@ internal fun ColumnScope.SessionWorkspace(
                 Button(onClick = { focus.clearFocus(); controller.updateContext(session.id, memory) }, enabled = !state.running) { Text("保存") }
                 TextButton(onClick = { memory = ""; controller.updateContext(session.id, "") }, enabled = !state.running) { Text("清空记忆") }
                 HorizontalDivider()
-                TextButton(onClick = { deleting = true }, enabled = !state.running) { Text("删除对话") }
+                TextButton(onClick = { onDetail(-1); deleting = true }, enabled = !state.running) { Text("删除对话") }
             }
                 }
             }
@@ -852,12 +852,12 @@ internal fun ColumnScope.SessionWorkspace(
             text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(text, { text = it }, minLines = 3, label = { Text("想做什么") })
                 TextButton(onClick = { controller.changeTask(session!!.id, task.id, 0); editing = null }) { Text("删除这一步") }
-            } }, confirmButton = { TextButton(onClick = { controller.editTask(session!!.id, task.id, text); editing = null }, enabled = text.isNotBlank()) { Text("保存") } },
+            } }, confirmButton = { TextButton(onClick = { controller.editTask(session!!.id, task.id, text); editing = null }, enabled = text.isNotBlank()) { Text("保存修改") } },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } })
     }
     if (deleting && session != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("删除这个对话？") },
         text = { Text("消息、步骤和记住的信息都会删除。") },
-        confirmButton = { TextButton(onClick = { controller.deleteSession(session.id); deleting = false }) { Text("删除") } },
+        confirmButton = { TextButton(onClick = { controller.deleteSession(session.id); deleting = false }) { Text("删除对话") } },
         dismissButton = { TextButton(onClick = { deleting = false }) { Text("保留") } })
 }
 

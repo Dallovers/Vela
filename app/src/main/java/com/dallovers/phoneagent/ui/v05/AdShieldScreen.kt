@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -40,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -81,27 +83,18 @@ fun AdShieldScreen(
             .padding(horizontal = VelaSpacing.lg, vertical = VelaSpacing.md),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = "广告拦截盾",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = colors.textPrimary,
-            )
-            Text(
-                text = "Vela 会悄悄清掉一眼就能看出的推销广告通知。验证码、银行和支付、取件码、作业和日程、聊天消息都不会动。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-            )
-        }
+        Text(
+            text = "会悄悄清掉明显的推销通知；验证码、支付、取件码、作业和聊天消息不会动。",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+        )
 
-        // Weekly stat hero — solid brand surface, no glass / blur.
+        // Weekly stat card: neutral solid surface, calm hierarchy.
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            color = colors.brandPrimary,
-            shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-            border = if (colors.isDark) BorderStroke(1.dp, colors.outlineSubtle) else null,
+            shape = RoundedCornerShape(18.dp),
+            color = colors.surfaceCard,
+            border = BorderStroke(1.dp, colors.outlineSubtle),
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
@@ -110,57 +103,54 @@ fun AdShieldScreen(
                 Text(
                     text = "本周已帮你拦下",
                     style = MaterialTheme.typography.labelMedium,
-                    color = colors.onBrandPrimary.copy(alpha = 0.78f),
+                    color = colors.textSecondary,
                 )
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = weeklyCount.toString(),
-                        style = MaterialTheme.typography.headlineMedium.copy(fontSize = 36.sp),
+                        style = MaterialTheme.typography.headlineMedium.copy(fontSize = 36.sp, fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
-                        color = colors.onBrandPrimary,
+                        color = colors.textPrimary,
                     )
                     Text(
                         text = "条广告通知",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onBrandPrimary.copy(alpha = 0.86f),
+                        color = colors.textSecondary,
                         modifier = Modifier.padding(bottom = 5.dp),
                     )
                 }
                 Text(
-                    text = ranking.firstOrNull()?.let { "最吵的是 ${it.appLabel}（${it.count} 条）" }
-                        ?: "这周暂时还没拦到广告，安静得很",
+                    text = ranking.firstOrNull()?.let { "本周最多的是 ${it.appLabel}（${it.count} 条）" }
+                        ?: "这周还没拦到广告",
                     style = MaterialTheme.typography.bodySmall,
-                    color = colors.onBrandPrimary.copy(alpha = 0.86f),
+                    color = colors.textSecondary,
                 )
             }
         }
 
         VelaCard(contentPadding = PaddingValues(14.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .toggleable(
+                        value = snapshot.autoCleanEnabled,
+                        role = Role.Switch,
+                        onValueChange = { controller.setAdShieldAutoClean(it) },
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "自动清理广告通知",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.textPrimary,
-                    )
-                    Text(
-                        text = if (snapshot.autoCleanEnabled) {
-                            "已开启：看到明显的推销广告会悄悄收走，不响铃也不弹横幅"
-                        } else {
-                            "已关闭：只记录，不会清走任何通知"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary,
-                    )
-                }
+                Text(
+                    text = "自动清理广告通知",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
                 Switch(
                     checked = snapshot.autoCleanEnabled,
-                    onCheckedChange = { controller.setAdShieldAutoClean(it) },
+                    onCheckedChange = null,
                     modifier = Modifier.semantics { contentDescription = "自动清理广告通知" },
                 )
             }
@@ -169,14 +159,14 @@ fun AdShieldScreen(
         // Loudest apps this week
         VelaCard(contentPadding = PaddingValues(14.dp)) {
             Text(
-                text = "这周最吵的 App",
+                text = "本周拦得最多的应用",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.textPrimary,
             )
             if (ranking.isEmpty()) {
                 Text(
-                    text = "没有吵闹的 App，清清爽爽。",
+                    text = "这周还没有拦到广告。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -250,12 +240,12 @@ fun AdShieldScreen(
                 )
                 V05Tag(
                     text = "${recent.size} 条",
-                    container = if (recent.isEmpty()) colors.surfaceElevated else colors.mintContainer,
-                    content = if (recent.isEmpty()) colors.textSecondary else colors.onMintContainer,
+                    container = colors.surfaceElevated,
+                    content = colors.textSecondary,
                 )
             }
             if (recent.isEmpty()) {
-                VelaCard(containerColor = colors.bgCanvas, contentPadding = PaddingValues(16.dp)) {
+                VelaCard(contentPadding = PaddingValues(16.dp)) {
                     Text(
                         text = "暂时没有拦下的广告通知",
                         style = MaterialTheme.typography.bodyMedium,
@@ -270,7 +260,7 @@ fun AdShieldScreen(
                 }
             } else {
                 recent.forEach { record ->
-                    VelaCard(containerColor = colors.bgCanvas, contentPadding = PaddingValues(14.dp)) {
+                    VelaCard(contentPadding = PaddingValues(14.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -331,7 +321,7 @@ fun AdShieldScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                text = "你点的「放行并记住」只会记在本机，不会上传通知内容。想反悔的话，去「主动 → 规则与权限 → 提醒偏好」里恢复就行。",
+                text = "「放行并记住」只记在本机，不会上传通知内容。想恢复的话，到「设置 → 主动提醒与通知」里改回来。",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textSecondary,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

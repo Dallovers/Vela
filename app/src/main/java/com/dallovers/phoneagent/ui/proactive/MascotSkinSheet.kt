@@ -3,10 +3,12 @@ package com.dallovers.phoneagent.ui.proactive
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -97,7 +99,7 @@ internal fun MascotSkinSheet(onDismiss: () -> Unit) {
                 color = colors.textPrimary,
             )
             Text(
-                text = "打开 Vela 的辅助服务后，奶龙会待在屏幕边上。拖着能挪位置，松手会靠在边上半藏，不挡字；点一下能总结当前页面、帮你盯着更新、记日历或直接问 Vela；长按可以先藏起来，随时从通知栏叫回来。",
+                text = "打开辅助服务后，奶龙会待在屏幕边上；点一下能总结页面、记日历或直接问 Vela。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
@@ -105,7 +107,7 @@ internal fun MascotSkinSheet(onDismiss: () -> Unit) {
             VelaCard(containerColor = colors.bgCanvas) {
                 Text("现在用的是：${current.name}", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                 Text(
-                    text = "内置是奶龙（会呼吸、托腮思考、穿西装干活、开心大笑）。累了也可以换成本地动图。",
+                    text = "内置奶龙，也能换成本地动图或皮肤包。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -113,13 +115,22 @@ internal fun MascotSkinSheet(onDismiss: () -> Unit) {
 
             Text("换个样子", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
             skins.forEach { skin ->
+                val isCurrent = skin.id == current.id
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable(enabled = !busy && !isCurrent) {
+                            store.select(skin)
+                            refresh++
+                            VelaMascotOverlay.reloadCurrentSkin()
+                            Toast.makeText(context, "换好了：${skin.name}", Toast.LENGTH_SHORT).show()
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = skin.name + if (skin.id == current.id) "（正在用）" else "",
+                            text = skin.name,
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textPrimary,
                         )
@@ -127,22 +138,16 @@ internal fun MascotSkinSheet(onDismiss: () -> Unit) {
                             text = when {
                                 skin.assetBase != null -> "内置奶龙"
                                 skin.isSingleImage -> "本地动图"
-                                else -> "精灵图皮肤"
+                                else -> "皮肤包"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary,
                         )
                     }
-                    if (skin.id != current.id) {
-                        TextButton(
-                            enabled = !busy,
-                            onClick = {
-                                store.select(skin)
-                                refresh++
-                                VelaMascotOverlay.reloadCurrentSkin()
-                                Toast.makeText(context, "换好了：${skin.name}", Toast.LENGTH_SHORT).show()
-                            },
-                        ) { Text("用它") }
+                    if (isCurrent) {
+                        Text("正在使用", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                    } else {
+                        Text("使用", style = MaterialTheme.typography.labelMedium, color = colors.brandPrimary)
                     }
                     if (skin.id != store.defaultSkin.id) {
                         TextButton(
@@ -154,7 +159,7 @@ internal fun MascotSkinSheet(onDismiss: () -> Unit) {
                                     Toast.makeText(context, "已删掉这个皮肤", Toast.LENGTH_SHORT).show()
                                 }
                             },
-                        ) { Text("删掉", color = colors.textSecondary) }
+                        ) { Text("删除", color = colors.textSecondary) }
                     }
                 }
                 HorizontalDivider(color = colors.outlineSubtle)
@@ -164,14 +169,14 @@ internal fun MascotSkinSheet(onDismiss: () -> Unit) {
                 enabled = !busy,
                 onClick = { imagePicker.launch(arrayOf("image/gif", "image/webp", "image/png")) },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("从手机里选一张动图（支持常见动图格式）") }
+            ) { Text("从手机里选一张动图") }
             TextButton(
                 enabled = !busy,
                 onClick = { packPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("换一套自己喜欢的桌宠动画（选个皮肤包）") }
+            ) { Text("选择桌宠皮肤包") }
             Text(
-                text = "导入的皮肤只存在这台手机上，不会上传，也不会混进 Vela 的安装包。",
+                text = "皮肤只保存在这台手机里，不会上传。",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.textSecondary,
             )

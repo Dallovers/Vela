@@ -6,9 +6,19 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -18,32 +28,36 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.AgentState
 import com.dallovers.phoneagent.ServiceAvailability
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
 import com.dallovers.phoneagent.proactive.ProactiveSnapshot
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
 import com.dallovers.phoneagent.ui.components.VelaCard
-import com.dallovers.phoneagent.ui.components.VelaIconBadge
 import com.dallovers.phoneagent.ui.theme.VelaSpacing
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import com.dallovers.phoneagent.v05.AdShieldSnapshot
+import com.dallovers.phoneagent.v05.AppAccessCenter
+import com.dallovers.phoneagent.v05.AppAccessStats
+import com.dallovers.phoneagent.v05.AppAccessUiLogic
 import com.dallovers.phoneagent.v05.MascotSettings
 import com.dallovers.phoneagent.v05.V05UiLogic
 import com.dallovers.phoneagent.v05.VelaV05Controller
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 
 @Composable
 fun VelaSettingsScreen(
@@ -58,14 +72,14 @@ fun VelaSettingsScreen(
     secondaryStatus: SecondaryDisplayStatus,
     onOpenModels: () -> Unit,
     onOpenControl: () -> Unit,
-    onOpenProactive: () -> Unit,
-    onOpenFiles: () -> Unit,
-    onOpenMemory: () -> Unit,
+    /** Independent secondary pages — never jump to the Files / Proactive bottom tabs. */
+    onOpenProactiveRules: () -> Unit,
+    onOpenWorkspaces: () -> Unit,
+    onOpenProfile: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenLogs: () -> Unit,
     serviceAvailability: ServiceAvailability = if (state.connected) ServiceAvailability.READY else ServiceAvailability.DISABLED,
     onOpenDemoStudio: (() -> Unit)? = null,
-    /** v0.5 local UI state (mascot / ad shield / notification apps). */
     v05Controller: VelaV05Controller? = null,
     onOpenMascot: () -> Unit = {},
     onOpenAdShield: () -> Unit = {},
@@ -109,40 +123,54 @@ fun VelaSettingsScreen(
     val enabledRulesCount = proactiveSnapshot.rules.count { it.enabled }
     val memoryCount = ownerProfile.courses.size + ownerProfile.habitRules.size + if (ownerProfile.identityNote.isNotBlank()) 1 else 0
     val shortModelValue = when {
-        currentModel.isBlank() -> "去配置"
+        currentModel.isBlank() -> "未配置"
         currentModel.contains("deepseek", ignoreCase = true) -> "DeepSeek"
         else -> currentModel.substringAfterLast('/').take(12)
     }
+
+    // Real permission/listening statistics from the 4-level app access store.
+    val accessStats by produceState<AppAccessStats?>(initialValue = null, proactiveSnapshot.whitelist, ownerProfile) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val accessStore = AppAccessCenter.store(context)
+                AppAccessCenter.ensureLegacyMigrated(
+                    context = context,
+                    store = accessStore,
+                    whitelist = proactiveSnapshot.whitelist,
+                    appRules = ownerProfile.appRules,
+                    approvalMode = ownerProfile.approvalMode,
+                )
+                val rows = AppAccessCenter.rows(context, accessStore.snapshot())
+                AppAccessUiLogic.stats(rows)
+            }.getOrNull()
+        }
+    }
+    val accessValue = accessStats?.let { "可留意 ${it.monitored} · 禁止 ${it.forbidden}" } ?: "查看全部应用"
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = VelaSpacing.lg, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        // Large crisp header matching flagship light/dark reference
         Text(
             text = "设置",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
             color = colors.textPrimary,
-            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp).then(Modifier.padding(bottom = 8.dp)),
         )
 
-        // Deep Ink Teal "Vela 本机助手" Status Hub Card
+        // Status hub: solid brand surface, calm neutral status pill.
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
             color = colors.heroStart,
-            shadowElevation = if (colors.isDark) 0.dp else 3.dp,
             border = if (colors.isDark) BorderStroke(1.dp, colors.outlineSubtle) else null,
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Brush.linearGradient(listOf(colors.heroStart, colors.heroEnd)))
-                    .padding(VelaSpacing.xl),
+                modifier = Modifier.fillMaxWidth().padding(VelaSpacing.xl),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
@@ -155,19 +183,19 @@ fun VelaSettingsScreen(
                             text = "Vela 本机助手",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            color = colors.onUserBubble,
                         )
                         Text(
-                            text = currentModel.ifBlank { "尚未配置模型接口" },
+                            text = currentModel.ifBlank { "还没有配置模型" },
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.72f),
+                            color = colors.onUserBubble.copy(alpha = 0.72f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = if (serviceAvailability == ServiceAvailability.READY) colors.mintPulse else Color.White.copy(alpha = 0.16f),
+                        color = colors.onUserBubble.copy(alpha = 0.14f),
                     ) {
                         Text(
                             text = when (serviceAvailability) {
@@ -176,14 +204,14 @@ fun VelaSettingsScreen(
                                 ServiceAvailability.DISABLED -> "待开启"
                             },
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onUserBubble,
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                         )
                     }
                 }
-                HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.14f))
+                HorizontalDivider(thickness = 0.5.dp, color = colors.onUserBubble.copy(alpha = 0.14f))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -195,158 +223,146 @@ fun VelaSettingsScreen(
             }
         }
 
-        // Group 0: v0.5 highlights — prominent right under the status hub so they are easy to find
-        Text(
-            text = "新功能 · 萌宠与通知",
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.textSecondary,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+        SettingsGroupTitle("模型与资料")
+        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
             SettingsTileRow(
                 glyph = "spark",
-                badgeColor = Color(0xFF10B981),
+                title = "模型与账号",
+                value = shortModelValue,
+                onClick = onOpenModels,
+            )
+            SettingsRowDivider()
+            SettingsTileRow(
+                glyph = "user",
+                title = "我的资料与偏好",
+                value = if (memoryCount > 0) "$memoryCount 项" else "未填写",
+                onClick = onOpenProfile,
+            )
+        }
+
+        SettingsGroupTitle("提醒与权限")
+        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
+            SettingsTileRow(
+                glyph = "bell",
+                title = "应用权限中心",
+                value = accessValue,
+                onClick = onOpenNotifyApps,
+            )
+            SettingsRowDivider()
+            SettingsTileRow(
+                glyph = "spark",
+                title = "主动提醒与通知",
+                value = if (enabledRulesCount > 0) "$enabledRulesCount 条规则" else "未启用",
+                onClick = onOpenProactiveRules,
+            )
+            SettingsRowDivider()
+            SettingsTileRow(
+                glyph = "display",
+                title = "后台副屏与手机操控",
+                value = if (secondaryStatus.available) "已就绪" else "未连接",
+                onClick = onOpenControl,
+            )
+            SettingsRowDivider()
+            SettingsTileRow(
+                glyph = "shield",
+                title = "权限体检与安全边界",
+                value = "$readyCount/6 已开启",
+                onClick = onOpenControl,
+            )
+        }
+
+        SettingsGroupTitle("桌面与外观")
+        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
+            SettingsTileRow(
+                glyph = "spark",
                 title = "桌面悬浮萌宠",
                 value = when {
                     !mascotSettings.enabled -> "未开启"
                     mascotSettings.hasCustomSkin -> mascotSettings.customSkinName.take(8).ifBlank { "自定义皮肤" }
                     else -> "奶龙（默认）"
                 },
-                valueHighlight = mascotSettings.enabled,
                 onClick = onOpenMascot,
             )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
+            SettingsRowDivider()
             SettingsTileRow(
                 glyph = "shield",
-                badgeColor = Color(0xFF14B8A6),
                 title = "广告拦截盾",
                 value = if (adShieldSnapshot.autoCleanEnabled) "本周 $weeklyBlockedCount 条" else "已关闭",
-                valueHighlight = adShieldSnapshot.autoCleanEnabled,
                 onClick = onOpenAdShield,
             )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
-            SettingsTileRow(
-                glyph = "bell",
-                badgeColor = Color(0xFF0EA5E9),
-                title = "全应用通知管理",
-                value = "允许 ${proactiveSnapshot.whitelist.size} 个",
-                valueHighlight = false,
-                onClick = onOpenNotifyApps,
-            )
-        }
-
-        // Group 1: AI & Memory
-        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-            SettingsTileRow(
-                glyph = "spark",
-                badgeColor = Color(0xFF0EA5E9),
-                title = "模型与接口配置",
-                value = shortModelValue,
-                valueHighlight = currentModel.isNotBlank(),
-                onClick = onOpenModels,
-            )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
-            SettingsTileRow(
-                glyph = "user",
-                badgeColor = Color(0xFF4F46E5),
-                title = "我的资料与偏好",
-                value = if (memoryCount > 0) "$memoryCount 项" else "未填写",
-                valueHighlight = false,
-                onClick = onOpenMemory,
-            )
-        }
-
-        // Group 2: Dual-Screen Control & Permissions
-        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-            SettingsTileRow(
-                glyph = "display",
-                badgeColor = Color(0xFF10B981),
-                title = "后台副屏与手机操控",
-                value = if (secondaryStatus.available) "已就绪" else ownerProfile.preferredChannel.label,
-                valueHighlight = secondaryStatus.available,
-                onClick = onOpenControl,
-            )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
-            SettingsTileRow(
-                glyph = "shield",
-                badgeColor = Color(0xFFF59E0B),
-                title = "权限体检与安全边界",
-                value = "$readyCount/6",
-                valueHighlight = readyCount >= 5,
-                onClick = onOpenControl,
-            )
-        }
-
-        // Group 3: Proactive & Appearance
-        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-            SettingsTileRow(
-                glyph = "bell",
-                badgeColor = Color(0xFF475569),
-                title = "主动提醒与通知",
-                value = if (enabledRulesCount > 0) "$enabledRulesCount 条" else "未启用",
-                valueHighlight = false,
-                onClick = onOpenProactive,
-            )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
+            SettingsRowDivider()
             SettingsTileRow(
                 glyph = if (colors.isDark) "moon" else "sun",
-                badgeColor = Color(0xFF7C3AED),
                 title = "外观主题",
                 value = appearanceLabel,
-                valueHighlight = false,
                 onClick = onOpenAppearance,
             )
         }
 
-        // Group 4: Files, Logs & Demo Studio
-        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+        SettingsGroupTitle("文件与记录")
+        VelaCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
             SettingsTileRow(
                 glyph = "folder",
-                badgeColor = Color(0xFF0F766E),
                 title = "文件与文件夹",
                 value = activeWorkspaceName,
-                valueHighlight = false,
-                onClick = onOpenFiles,
+                onClick = onOpenWorkspaces,
             )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
+            SettingsRowDivider()
             SettingsTileRow(
                 glyph = "file",
-                badgeColor = Color(0xFF64748B),
                 title = "运行记录与诊断",
                 value = formatBytes(runLogSizeBytes),
-                valueHighlight = false,
                 onClick = onOpenLogs,
             )
             if (onOpenDemoStudio != null) {
-                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle, modifier = Modifier.padding(start = 48.dp))
+                SettingsRowDivider()
                 SettingsTileRow(
                     glyph = "play",
-                    badgeColor = Color(0xFF059669),
                     title = "比赛演示台",
-                    value = "演练",
-                    valueHighlight = true,
+                    value = "打开",
                     onClick = onOpenDemoStudio,
                 )
             }
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.size(14.dp))
     }
 }
 
 @Composable
+private fun SettingsGroupTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Medium,
+        color = VelaThemeTokens.colors.textSecondary,
+        modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun SettingsRowDivider() {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = VelaThemeTokens.colors.outlineSubtle,
+        modifier = Modifier.padding(start = 48.dp),
+    )
+}
+
+@Composable
 private fun HeroMetricColumn(label: String, value: String, modifier: Modifier = Modifier) {
+    val colors = VelaThemeTokens.colors
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.68f),
+            color = colors.onUserBubble.copy(alpha = 0.68f),
         )
         Text(
             text = value,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            color = Color.White,
+            color = colors.onUserBubble,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -356,29 +372,30 @@ private fun HeroMetricColumn(label: String, value: String, modifier: Modifier = 
 @Composable
 private fun SettingsTileRow(
     glyph: String,
-    badgeColor: Color,
     title: String,
     value: String,
-    valueHighlight: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = VelaThemeTokens.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp, horizontal = 2.dp),
+            .padding(vertical = 8.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        VelaIconBadge(
-            glyph = glyph,
-            badgeColor = badgeColor,
-            size = 34.dp,
-            iconSize = 17.dp,
-            cornerRadius = 9.dp,
-        )
+        Surface(
+            shape = RoundedCornerShape(9.dp),
+            color = colors.surfaceElevated,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                AgentGlyph(glyph, color = colors.textSecondary, modifier = Modifier.size(17.dp))
+            }
+        }
         Text(
             text = title,
             style = MaterialTheme.typography.bodyLarge,
@@ -391,12 +408,11 @@ private fun SettingsTileRow(
         Text(
             text = value,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (valueHighlight) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (valueHighlight) colors.mintPulse else colors.textSecondary,
+            color = colors.textSecondary,
             textAlign = TextAlign.End,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 124.dp),
+            modifier = Modifier.widthIn(max = 132.dp),
         )
         Text("›", style = MaterialTheme.typography.titleMedium, color = colors.textSecondary.copy(alpha = 0.7f))
     }

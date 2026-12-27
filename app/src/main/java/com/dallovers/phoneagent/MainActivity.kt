@@ -1,6 +1,6 @@
 package com.dallovers.phoneagent
 
-import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -69,6 +69,7 @@ import com.dallovers.phoneagent.proactive.NotificationHistoryStore
 import com.dallovers.phoneagent.proactive.ProactiveFeedbackLedger
 import com.dallovers.phoneagent.proactive.ProactiveNarrator
 import com.dallovers.phoneagent.proactive.ProactiveNotifications
+import com.dallovers.phoneagent.proactive.ProactiveRuntime
 import com.dallovers.phoneagent.proactive.ProactiveStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.dallovers.phoneagent.secondary.ExecutionChannel
@@ -85,7 +86,13 @@ import com.dallovers.phoneagent.ui.demo.VelaDemoStudioSheet
 import com.dallovers.phoneagent.ui.drawer.VelaNavigationDrawerSheet
 import com.dallovers.phoneagent.ui.files.FilesAndMemoryScreen
 import com.dallovers.phoneagent.ui.proactive.ProactiveHubScreen
+import com.dallovers.phoneagent.ui.settings.DeepSeekAccountUiBridge
+import com.dallovers.phoneagent.ui.settings.ModelConfigScreen
+import com.dallovers.phoneagent.ui.settings.PROFILE_KEY_AUTO_LEARNING
+import com.dallovers.phoneagent.ui.settings.PROFILE_PREFS_NAME
+import com.dallovers.phoneagent.ui.settings.ProactiveSettingsScreen
 import com.dallovers.phoneagent.ui.settings.ProfileSettingsScreen
+import com.dallovers.phoneagent.ui.settings.WorkspaceSettingsScreen
 import com.dallovers.phoneagent.ui.settings.VelaAllFeaturesScreen
 import com.dallovers.phoneagent.ui.settings.VelaSettingsScreen
 import com.dallovers.phoneagent.ui.v05.AdShieldScreen
@@ -126,6 +133,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ChatMemorySuggestions.learningEnabled = {
+            getSharedPreferences(PROFILE_PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(PROFILE_KEY_AUTO_LEARNING, true)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -199,13 +210,15 @@ internal enum class VelaRoute(val id: String, val title: String, val isPrimaryTa
     SETTINGS("settings", "设置", true),
     CONTROL("control", "手机操控与副屏", false),
     ALL_FEATURES("all_features", "全部功能", false),
-    MODELS("models", "模型设置", false),
+    MODELS("models", "模型与账号", false),
     APPEARANCE("appearance", "外观主题", false),
     LOGS("logs", "运行记录", false),
     MASCOT("mascot", "桌面萌宠", false),
     AD_SHIELD("ad_shield", "广告拦截盾", false),
-    NOTIFY_APPS("notify_apps", "全应用通知管理", false),
-    PROFILE("profile", "我的资料与偏好", false);
+    NOTIFY_APPS("notify_apps", "应用权限中心", false),
+    PROFILE("profile", "我的资料与偏好", false),
+    PROACTIVE_RULES("proactive_rules", "主动提醒与通知", false),
+    WORKSPACES("workspaces", "文件与文件夹", false);
 
     companion object {
         fun fromId(id: String): VelaRoute = entries.firstOrNull { it.id == id } ?: CHAT
@@ -262,8 +275,6 @@ private fun AgentScreen(
     var model by rememberSaveable { mutableStateOf(initial.model) }
     var thinking by rememberSaveable { mutableStateOf(initial.thinking) }
     var key by remember { mutableStateOf(initial.apiKey) }
-    var showKey by remember { mutableStateOf(false) }
-    var keyPasteMessage by remember { mutableStateOf<String?>(null) }
     var routeId by rememberSaveable { mutableStateOf(VelaRoute.CHAT.id) }
     var previousRouteId by rememberSaveable { mutableStateOf(VelaRoute.CHAT.id) }
     var isNavigatingBack by remember { mutableStateOf(false) }
@@ -298,7 +309,6 @@ private fun AgentScreen(
     var workspacePicker by remember { mutableStateOf(false) }
     var modelPicker by remember { mutableStateOf(false) }
     var showDemoStudio by rememberSaveable { mutableStateOf(false) }
-    var profileDelete by remember { mutableStateOf<ModelProfile?>(null) }
     var filesDirty by remember { mutableStateOf(false) }
     var filesBack by remember { mutableStateOf<(() -> Unit)?>(null) }
     var folderFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -311,6 +321,8 @@ private fun AgentScreen(
         (context.applicationContext as? AgentApplication)?.v05State
             ?: VelaV05Controller(context.applicationContext)
     }
+    val deepSeekBridge = remember(context) { DeepSeekAccountUiBridge(context.applicationContext) }
+    val deepSeekState by deepSeekBridge.state.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     var envTick by remember { mutableIntStateOf(0) }
     var showSecondaryPeek by remember { mutableStateOf(false) }
@@ -434,6 +446,12 @@ private fun AgentScreen(
         (context as? ComponentActivity)?.enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
     }
 
+    LaunchedEffect(route, deepSeekState.signedIn) {
+        if (route == VelaRoute.MODELS && deepSeekState.signedIn && deepSeekState.rechargedBalance.isBlank() && !deepSeekState.busy && deepSeekState.error == null) {
+            deepSeekBridge.refreshDeepSeekAccountAndBalance()
+        }
+    }
+
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     VelaTheme(darkTheme = useDark) {
@@ -489,18 +507,6 @@ private fun AgentScreen(
                 Spacer(Modifier.height(20.dp))
             }
         }
-        profileDelete?.let { profile ->
-            AlertDialog(
-                onDismissRequest = { profileDelete = null },
-                title = { Text("删除这套配置？") },
-                text = { Text("只删除已保存的“${profile.name}”，当前正在使用的配置保留。") },
-                confirmButton = {
-                    TextButton(onClick = { controller.removeModelProfile(profile.id); profiles = controller.modelProfiles(); profileDelete = null }) { Text("删除") }
-                },
-                dismissButton = { TextButton(onClick = { profileDelete = null }) { Text("取消") } },
-            )
-        }
-
         ModalNavigationDrawer(
             drawerState = drawer,
             gesturesEnabled = route == VelaRoute.CHAT,
@@ -769,7 +775,6 @@ private fun AgentScreen(
                             secondaryEngine = secondaryEngine,
                             secondaryStatus = secondaryStatus,
                             onRefreshEnvironment = { envTick++ },
-                            onOpenLogs = { routeId = VelaRoute.LOGS.id },
                         )
 
                         VelaRoute.FILES -> FilesAndMemoryScreen(
@@ -818,9 +823,9 @@ private fun AgentScreen(
                             secondaryStatus = secondaryStatus,
                             onOpenModels = { navigateTo(VelaRoute.MODELS) },
                             onOpenControl = { navigateTo(VelaRoute.CONTROL); envTick++ },
-                            onOpenProactive = { navigateTo(VelaRoute.PROACTIVE) },
-                            onOpenFiles = { workspacePicker = true },
-                            onOpenMemory = { navigateTo(VelaRoute.PROFILE) },
+                            onOpenProactiveRules = { navigateTo(VelaRoute.PROACTIVE_RULES) },
+                            onOpenWorkspaces = { navigateTo(VelaRoute.WORKSPACES) },
+                            onOpenProfile = { navigateTo(VelaRoute.PROFILE) },
                             onOpenAppearance = { navigateTo(VelaRoute.APPEARANCE) },
                             onOpenLogs = { navigateTo(VelaRoute.LOGS) },
                             serviceAvailability = serviceAvailability,
@@ -831,7 +836,7 @@ private fun AgentScreen(
                             onOpenNotifyApps = { navigateTo(VelaRoute.NOTIFY_APPS); envTick++ },
                         )
 
-                        VelaRoute.MODELS -> ModelSettingsContent(
+                        VelaRoute.MODELS -> ModelConfigScreen(
                             state = state,
                             profiles = profiles,
                             endpoint = endpoint,
@@ -839,33 +844,47 @@ private fun AgentScreen(
                             model = model,
                             onModel = { model = it },
                             key = key,
-                            onKey = { key = it; keyPasteMessage = null },
-                            showKey = showKey,
-                            onShowKey = { showKey = !showKey },
-                            keyPasteMessage = keyPasteMessage,
-                            onPasteKey = {
-                                val clipboard = context.getSystemService(ClipboardManager::class.java).primaryClip
-                                val pasted = clipboard?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.trim()
-                                if (pasted.isNullOrEmpty()) keyPasteMessage = "剪贴板里没有文字，请先复制密钥"
-                                else {
-                                    key = pasted
-                                    keyPasteMessage = "密钥已粘贴，请保存配置"
-                                }
-                            },
+                            onKey = { key = it },
                             thinking = thinking,
                             onThinking = { thinking = it },
                             profileName = profileName,
                             onProfileName = { profileName = it.take(40) },
+                            deepSeekState = deepSeekState,
+                            onDeepSeekSignIn = { deepSeekBridge.startDeepSeekBrowserSignIn() },
+                            onDeepSeekRefresh = { deepSeekBridge.refreshDeepSeekAccountAndBalance() },
+                            onDeepSeekSignOut = { deepSeekBridge.signOutDeepSeekAccount() },
+                            onDeepSeekCancelSignIn = { deepSeekBridge.cancelDeepSeekSignIn() },
+                            onDeepSeekOpenRecharge = { deepSeekBridge.openRechargePage() },
                             onUseProfile = useProfile,
-                            onDeleteProfile = { profileDelete = it },
-                            onSave = { controller.saveSettings(settings) },
-                            onSaveProfile = {
-                                if (controller.saveModelProfile(profileName, settings)) {
+                            onDeleteProfile = { profile ->
+                                controller.removeModelProfile(profile.id)
+                                profiles = controller.modelProfiles()
+                            },
+                            onSave = { draft ->
+                                endpoint = draft.endpoint
+                                model = draft.model
+                                key = draft.apiKey
+                                thinking = draft.thinking
+                                controller.saveSettings(draft)
+                            },
+                            onSaveProfile = { name, draft ->
+                                endpoint = draft.endpoint
+                                model = draft.model
+                                key = draft.apiKey
+                                thinking = draft.thinking
+                                if (controller.saveModelProfile(name, draft)) {
                                     profiles = controller.modelProfiles()
                                     profileName = ""
                                 }
                             },
-                            onTest = { if (controller.saveSettings(settings)) controller.testModel(settings) },
+                            onTest = { draft ->
+                                endpoint = draft.endpoint
+                                model = draft.model
+                                key = draft.apiKey
+                                thinking = draft.thinking
+                                if (controller.saveSettings(draft)) controller.testModel(draft)
+                            },
+                            statusMessage = state.status,
                         )
 
                         VelaRoute.APPEARANCE -> AppearanceSettingsContent(
@@ -886,6 +905,19 @@ private fun AgentScreen(
                         VelaRoute.NOTIFY_APPS -> NotificationAppsScreen(store = proactiveStore)
 
                         VelaRoute.PROFILE -> ProfileSettingsScreen(memoryStore = memoryStore)
+
+                        VelaRoute.PROACTIVE_RULES -> ProactiveSettingsScreen(
+                            store = proactiveStore,
+                            onTestNotification = { proactiveNotifications.notifyTestMessage() },
+                            quietHours = ownerProfile.quietHours,
+                            feedback = feedbackLedger,
+                            onRunRecon = { ProactiveRuntime.runReconNow(context) },
+                            onOpenMascot = { navigateTo(VelaRoute.MASCOT) },
+                            onOpenAdShield = { navigateTo(VelaRoute.AD_SHIELD) },
+                            onOpenNotifyApps = { navigateTo(VelaRoute.NOTIFY_APPS); envTick++ },
+                        )
+
+                        VelaRoute.WORKSPACES -> WorkspaceSettingsScreen(controller = controller, state = state)
                         }
                     }
                 }
@@ -918,119 +950,6 @@ private fun AgentScreen(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ModelSettingsContent(
-    state: AgentState,
-    profiles: List<ModelProfile>,
-    endpoint: String,
-    onEndpoint: (String) -> Unit,
-    model: String,
-    onModel: (String) -> Unit,
-    key: String,
-    onKey: (String) -> Unit,
-    showKey: Boolean,
-    onShowKey: () -> Unit,
-    keyPasteMessage: String?,
-    onPasteKey: () -> Unit,
-    thinking: Boolean,
-    onThinking: (Boolean) -> Unit,
-    profileName: String,
-    onProfileName: (String) -> Unit,
-    onUseProfile: (ModelProfile) -> Unit,
-    onDeleteProfile: (ModelProfile) -> Unit,
-    onSave: () -> Unit,
-    onSaveProfile: () -> Unit,
-    onTest: () -> Unit,
-) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        VelaCard {
-            Text("模型配置", style = MaterialTheme.typography.titleMedium)
-            Text("日常聊天用文字模型就行；让 Vela 看屏幕、操作手机时，需要选支持图片的模型。兼容常见的 OpenAI 格式接口。", style = MaterialTheme.typography.bodySmall, color = VelaThemeTokens.colors.textSecondary)
-            if (profiles.isNotEmpty()) {
-                Text("已保存的配置", style = MaterialTheme.typography.titleSmall)
-                profiles.forEach { profile ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = { onUseProfile(profile) }, enabled = !state.running, modifier = Modifier.weight(1f)) {
-                            Text(profile.name + " · " + profile.settings.model, maxLines = 2)
-                        }
-                        TextButton(onClick = { onDeleteProfile(profile) }, enabled = !state.running) { Text("删除") }
-                    }
-                }
-            }
-            OutlinedTextField(
-                value = endpoint,
-                onValueChange = onEndpoint,
-                enabled = !state.running,
-                label = { Text("接口地址") },
-                placeholder = { Text("https://api.deepseek.com") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = model,
-                onValueChange = onModel,
-                enabled = !state.running,
-                label = { Text("模型名称") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = key,
-                onValueChange = onKey,
-                enabled = !state.running,
-                label = { Text("访问密钥（API Key）") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    Row {
-                        TextButton(onClick = onPasteKey, enabled = !state.running) { Text("粘贴") }
-                        TextButton(onClick = onShowKey) { Text(if (showKey) "隐藏" else "显示") }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            keyPasteMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            Text("密钥只会加密保存在这台手机里。", style = MaterialTheme.typography.bodySmall, color = VelaThemeTokens.colors.textSecondary)
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("深度思考", style = MaterialTheme.typography.titleSmall)
-                    Text("DeepSeek 官方接口适用；想得更细，但要多等一会儿。", style = MaterialTheme.typography.bodySmall, color = VelaThemeTokens.colors.textSecondary)
-                }
-                Switch(checked = thinking, onCheckedChange = onThinking, enabled = !state.running, modifier = Modifier.semantics { contentDescription = "深度思考" })
-            }
-            Button(onClick = onSave, enabled = !state.running, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(999.dp)) { Text("保存配置") }
-            HorizontalDivider(color = VelaThemeTokens.colors.outlineSubtle)
-            OutlinedTextField(
-                value = profileName,
-                onValueChange = onProfileName,
-                label = { Text("配置名称") },
-                placeholder = { Text("比如：日常聊天、手机操控") },
-                enabled = !state.running,
-                supportingText = { Text("同名配置会更新，密钥仍加密保存在本机。") },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedButton(
-                onClick = onSaveProfile,
-                enabled = !state.running && profileName.isNotBlank() && endpoint.isNotBlank() && model.isNotBlank(),
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(999.dp),
-            ) { Text("保存为常用配置") }
-            OutlinedButton(
-                onClick = onTest,
-                enabled = !state.running && endpoint.isNotBlank() && model.isNotBlank(),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                shape = RoundedCornerShape(999.dp),
-            ) { Text("测试图片请求") }
         }
     }
 }
