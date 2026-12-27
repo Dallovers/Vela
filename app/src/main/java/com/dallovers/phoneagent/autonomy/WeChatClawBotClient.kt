@@ -12,6 +12,8 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
 import kotlin.random.Random
 
 /**
@@ -66,32 +68,76 @@ data class ClawBotHttpResponse(
     val body: String = "",
 )
 
+/** Binary boundary for CDN ciphertext downloads; defaults to JDK TLS in [JdkClawBotHttpTransport]. */
+interface ClawBotBinaryTransport {
+    fun download(request: ClawBotHttpRequest): ClawBotBinaryResponse
+}
+
+data class ClawBotBinaryResponse(
+    val statusCode: Int,
+    val bytes: ByteArray = ByteArray(0),
+)
+
+/** Decrypted attachment with safe filename and MIME metadata. */
+data class ClawBotAttachment(
+    val bytes: ByteArray,
+    val fileName: String,
+    val mimeType: String,
+    val kind: ClawBotMessageKind,
+    val sizeBytes: Int = bytes.size,
+)
+
+data class ClawBotAttachmentResult(
+    val success: Boolean = false,
+    val attachment: ClawBotAttachment? = null,
+    val errorMessage: String = "",
+)
+
 /** Default JDK-only TLS transport. Plain HTTP is rejected so tokens never travel unencrypted. */
-class JdkClawBotHttpTransport : ClawBotHttpTransport {
+class JdkClawBotHttpTransport : ClawBotHttpTransport, ClawBotBinaryTransport {
     override fun request(request: ClawBotHttpRequest): ClawBotHttpResponse {
         require(request.url.startsWith("https://", ignoreCase = true)) { "微信助手只走安全连接" }
-        val connection = URL(request.url).openConnection() as HttpURLConnection
+        val connection = openConnection(request)
         return try {
-            connection.requestMethod = request.method
-            connection.connectTimeout = request.connectTimeoutMs
-            connection.readTimeout = request.readTimeoutMs
-            request.headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
-            val payload = request.body?.toByteArray(StandardCharsets.UTF_8)
-            if (payload != null) {
-                connection.doOutput = true
-                connection.setFixedLengthStreamingMode(payload.size)
-                connection.outputStream.use { it.write(payload) }
-            }
-            val stream = try {
-                connection.inputStream
-            } catch (_: IOException) {
-                connection.errorStream
-            }
+            val stream = responseStream(connection)
             val text = stream?.use { it.readBytes().toString(StandardCharsets.UTF_8) } ?: ""
             ClawBotHttpResponse(connection.responseCode, text)
         } finally {
             connection.disconnect()
         }
+    }
+
+    override fun download(request: ClawBotHttpRequest): ClawBotBinaryResponse {
+        require(request.url.startsWith("https://", ignoreCase = true)) { "微信助手只走安全连接" }
+        val connection = openConnection(request)
+        return try {
+            val stream = responseStream(connection)
+            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            ClawBotBinaryResponse(connection.responseCode, bytes)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun openConnection(request: ClawBotHttpRequest): HttpURLConnection {
+        val connection = URL(request.url).openConnection() as HttpURLConnection
+        connection.requestMethod = request.method
+        connection.connectTimeout = request.connectTimeoutMs
+        connection.readTimeout = request.readTimeoutMs
+        request.headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
+        val payload = request.body?.toByteArray(StandardCharsets.UTF_8)
+        if (payload != null) {
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(payload.size)
+            connection.outputStream.use { it.write(payload) }
+        }
+        return connection
+    }
+
+    private fun responseStream(connection: HttpURLConnection) = try {
+        connection.inputStream
+    } catch (_: IOException) {
+        connection.errorStream
     }
 }
 
@@ -323,6 +369,7 @@ class WeChatClawBotClient(
     private val transport: ClawBotHttpTransport = JdkClawBotHttpTransport(),
     private val headerFactory: ClawBotHeaderFactory = ClawBotHeaderFactory(),
     private val apiBaseUrl: String = ClawBotProtocol.DEFAULT_API_BASE_URL,
+    private val binaryTransport: ClawBotBinaryTransport = transport as? ClawBotBinaryTransport ?: JdkClawBotHttpTransport(),
 ) {
     /** Step 1: create the bind QR code (`POST /ilink/bot/get_bot_qrcode?bot_type=3`). */
     fun fetchQrCode(botSpamTicket: String = "", verifyPin: Boolean = false): ClawBotQrResult {
@@ -571,7 +618,138 @@ class WeChatClawBotClient(
         sourceLabel: String = ClawBotProtocol.SOURCE_LABEL,
     ): ProactiveSignal = message.toProactiveSignal(nowMillis, sourceLabel)
 
+    /**
+     * Downloads ciphertext from the Tencent CDN and decrypts it with AES-128-ECB
+     * + PKCS#7 (JDK `AES/ECB/PKCS5Padding`), returning safe plaintext bytes plus
+     * filename / MIME metadata. Images without a key fall back to plaintext bytes
+     * per the official protocol.
+     */
+    fun fetchAttachment(
+        message: ClawBotInboundMessage,
+        cdnBaseUrl: String = ClawBotProtocol.DEFAULT_CDN_BASE_URL,
+        maxBytes: Int = DEFAULT_MAX_ATTACHMENT_BYTES,
+    ): ClawBotAttachmentResult {
+        val media = message.media
+        if (media == null || message.kind !in setOf(
+                ClawBotMessageKind.IMAGE,
+                ClawBotMessageKind.VOICE,
+                ClawBotMessageKind.FILE,
+                ClawBotMessageKind.VIDEO,
+            )
+        ) {
+            return ClawBotAttachmentResult(errorMessage = "这条消息里没有可以下载的文件")
+        }
+        val url = media.downloadUrl(cdnBaseUrl)
+        if (url.isEmpty()) return ClawBotAttachmentResult(errorMessage = "这个文件暂时取不到，稍后再试")
+        val response = runCatching {
+            binaryTransport.download(
+                ClawBotHttpRequest(method = "GET", url = url, readTimeoutMs = 30_000),
+            )
+        }.getOrElse { return ClawBotAttachmentResult(errorMessage = "文件下载没成功，稍后再试") }
+        if (response.statusCode !in 200..299) {
+            return ClawBotAttachmentResult(errorMessage = "文件下载没成功，稍后再试")
+        }
+        val cipherBytes = response.bytes
+        if (cipherBytes.isEmpty()) return ClawBotAttachmentResult(errorMessage = "文件是空的，可能还没传完")
+        if (cipherBytes.size > maxBytes) return ClawBotAttachmentResult(errorMessage = "文件太大了，暂时打不开")
+        val keyText = media.aesKeyHex.ifBlank { media.aesKey }
+        val plain = if (keyText.isBlank()) {
+            if (message.kind == ClawBotMessageKind.IMAGE) cipherBytes
+            else return ClawBotAttachmentResult(errorMessage = "这个文件的信息不全，暂时打不开")
+        } else {
+            decryptAesEcbPkcs5(cipherBytes, keyText)
+                ?: return ClawBotAttachmentResult(errorMessage = "文件解不开，可能已经过期")
+        }
+        val fileName = safeFileName(media.fileName.ifBlank { defaultFileName(message.kind) })
+        return ClawBotAttachmentResult(
+            success = true,
+            attachment = ClawBotAttachment(plain, fileName, mimeTypeFor(fileName), message.kind, plain.size),
+        )
+    }
+
     companion object {
+        const val DEFAULT_MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
+
+        /** Decodes a 32-hex key, base64 of 16 raw bytes, or base64 of a 32-hex key into a 16-byte AES key. */
+        fun decodeAesKey(keyText: String): ByteArray? {
+            val clean = keyText.trim()
+            if (clean.isEmpty()) return null
+            if (clean.length == 32 && clean.all { it.isHexDigit() }) return clean.hexToBytes()
+            val decoded = runCatching { Base64.getDecoder().decode(clean) }.getOrNull() ?: return null
+            if (decoded.size == 16) return decoded
+            if (decoded.size == 32) {
+                val asText = String(decoded, StandardCharsets.US_ASCII)
+                if (asText.length == 32 && asText.all { it.isHexDigit() }) return asText.hexToBytes()
+            }
+            return null
+        }
+
+        fun decryptAesEcbPkcs5(cipherBytes: ByteArray, keyText: String): ByteArray? {
+            val key = decodeAesKey(keyText) ?: return null
+            if (cipherBytes.isEmpty() || cipherBytes.size % 16 != 0) return null
+            return runCatching {
+                val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"))
+                cipher.doFinal(cipherBytes)
+            }.getOrNull()
+        }
+
+        fun encryptAesEcbPkcs5(plainBytes: ByteArray, keyText: String): ByteArray? {
+            val key = decodeAesKey(keyText) ?: return null
+            return runCatching {
+                val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")
+                cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"))
+                cipher.doFinal(plainBytes)
+            }.getOrNull()
+        }
+
+        fun defaultFileName(kind: ClawBotMessageKind): String = when (kind) {
+            ClawBotMessageKind.IMAGE -> "图片.png"
+            ClawBotMessageKind.VOICE -> "语音.amr"
+            ClawBotMessageKind.VIDEO -> "视频.mp4"
+            else -> "文件.bin"
+        }
+
+        fun safeFileName(raw: String): String = raw.trim()
+            .replace('\\', '/')
+            .substringAfterLast('/')
+            .filter { it != '\u0000' && it != '\r' && it != '\n' }
+            .take(120)
+            .ifBlank { "文件.bin" }
+
+        fun mimeTypeFor(fileName: String): String = when (
+            fileName.substringAfterLast('.').lowercase(Locale.ROOT)
+        ) {
+            "pdf" -> "application/pdf"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "mp4" -> "video/mp4"
+            "amr" -> "audio/amr"
+            "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
+            "doc" -> "application/msword"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "xls" -> "application/vnd.ms-excel"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "txt" -> "text/plain"
+            else -> "application/octet-stream"
+        }
+
+        private fun Char.isHexDigit(): Boolean = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
+
+        private fun String.hexToBytes(): ByteArray {
+            val result = ByteArray(length / 2)
+            var i = 0
+            while (i < result.size) {
+                result[i] = ((Character.digit(this[i * 2], 16) shl 4) or Character.digit(this[i * 2 + 1], 16)).toByte()
+                i++
+            }
+            return result
+        }
         /** Splits without breaking a UTF-16 surrogate pair at the segment boundary. */
         fun splitText(text: String, maxChars: Int = ClawBotProtocol.MAX_TEXT_CHARS): List<String> {
             val limit = maxChars.coerceIn(1, ClawBotProtocol.MAX_TEXT_CHARS)

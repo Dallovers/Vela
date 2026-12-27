@@ -11,6 +11,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -77,6 +85,7 @@ import com.dallovers.phoneagent.ui.demo.VelaDemoStudioSheet
 import com.dallovers.phoneagent.ui.drawer.VelaNavigationDrawerSheet
 import com.dallovers.phoneagent.ui.files.FilesAndMemoryScreen
 import com.dallovers.phoneagent.ui.proactive.ProactiveHubScreen
+import com.dallovers.phoneagent.ui.settings.ProfileSettingsScreen
 import com.dallovers.phoneagent.ui.settings.VelaAllFeaturesScreen
 import com.dallovers.phoneagent.ui.settings.VelaSettingsScreen
 import com.dallovers.phoneagent.ui.v05.AdShieldScreen
@@ -195,7 +204,8 @@ internal enum class VelaRoute(val id: String, val title: String, val isPrimaryTa
     LOGS("logs", "运行记录", false),
     MASCOT("mascot", "桌面萌宠", false),
     AD_SHIELD("ad_shield", "广告拦截盾", false),
-    NOTIFY_APPS("notify_apps", "全应用通知管理", false);
+    NOTIFY_APPS("notify_apps", "全应用通知管理", false),
+    PROFILE("profile", "我的资料与偏好", false);
 
     companion object {
         fun fromId(id: String): VelaRoute = entries.firstOrNull { it.id == id } ?: CHAT
@@ -256,19 +266,24 @@ private fun AgentScreen(
     var keyPasteMessage by remember { mutableStateOf<String?>(null) }
     var routeId by rememberSaveable { mutableStateOf(VelaRoute.CHAT.id) }
     var previousRouteId by rememberSaveable { mutableStateOf(VelaRoute.CHAT.id) }
+    var isNavigatingBack by remember { mutableStateOf(false) }
     var filesSegment by rememberSaveable { mutableIntStateOf(0) }
     val route = VelaRoute.fromId(routeId)
     fun navigateTo(target: VelaRoute) {
         if (target.id != routeId) {
-            previousRouteId = routeId
+            isNavigatingBack = false
+            if (route.isPrimaryTab || !target.isPrimaryTab) {
+                previousRouteId = routeId
+            }
             routeId = target.id
         }
     }
     fun navigateBack() {
-        val backTarget = when (route) {
-            VelaRoute.CONTROL, VelaRoute.MODELS, VelaRoute.APPEARANCE, VelaRoute.LOGS,
-            VelaRoute.MASCOT, VelaRoute.AD_SHIELD, VelaRoute.NOTIFY_APPS ->
-                if (previousRouteId == VelaRoute.SETTINGS.id) VelaRoute.SETTINGS else VelaRoute.CHAT
+        isNavigatingBack = true
+        val prev = VelaRoute.fromId(previousRouteId)
+        val backTarget = when {
+            !route.isPrimaryTab && prev.isPrimaryTab -> prev
+            !route.isPrimaryTab -> VelaRoute.SETTINGS
             else -> VelaRoute.CHAT
         }
         routeId = backTarget.id
@@ -651,9 +666,43 @@ private fun AgentScreen(
                     }
                 }
 
-                // Main Content Area
+                // Main Content Area with smooth native-like transitions
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    when (route) {
+                    AnimatedContent(
+                        targetState = route,
+                        transitionSpec = {
+                            val tabSwitch = initialState.isPrimaryTab && targetState.isPrimaryTab
+                            val enteringSubPage = !targetState.isPrimaryTab && (initialState.isPrimaryTab || !isNavigatingBack)
+                            when {
+                                tabSwitch -> {
+                                    fadeIn(animationSpec = tween(durationMillis = 150)) togetherWith
+                                        fadeOut(animationSpec = tween(durationMillis = 150))
+                                }
+                                enteringSubPage -> {
+                                    (slideInHorizontally(
+                                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                        initialOffsetX = { fullWidth -> (fullWidth * 0.18f).toInt() },
+                                    ) + fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))) togetherWith
+                                        (slideOutHorizontally(
+                                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                            targetOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
+                                        ) + fadeOut(animationSpec = tween(durationMillis = 180)))
+                                }
+                                else -> {
+                                    (slideInHorizontally(
+                                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                        initialOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
+                                    ) + fadeIn(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))) togetherWith
+                                        (slideOutHorizontally(
+                                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                            targetOffsetX = { fullWidth -> (fullWidth * 0.18f).toInt() },
+                                        ) + fadeOut(animationSpec = tween(durationMillis = 180)))
+                                }
+                            }
+                        },
+                        label = "vela_route_transition",
+                    ) { currentRoute ->
+                        when (currentRoute) {
                         VelaRoute.CHAT -> Column(Modifier.fillMaxSize()) {
                             SessionWorkspace(
                                 controller = controller,
@@ -771,8 +820,8 @@ private fun AgentScreen(
                             onOpenModels = { navigateTo(VelaRoute.MODELS) },
                             onOpenControl = { navigateTo(VelaRoute.CONTROL); envTick++ },
                             onOpenProactive = { navigateTo(VelaRoute.PROACTIVE) },
-                            onOpenFiles = { filesSegment = 0; navigateTo(VelaRoute.FILES) },
-                            onOpenMemory = { filesSegment = 1; navigateTo(VelaRoute.FILES) },
+                            onOpenFiles = { workspacePicker = true },
+                            onOpenMemory = { navigateTo(VelaRoute.PROFILE) },
                             onOpenAppearance = { navigateTo(VelaRoute.APPEARANCE) },
                             onOpenLogs = { navigateTo(VelaRoute.LOGS) },
                             serviceAvailability = serviceAvailability,
@@ -836,6 +885,9 @@ private fun AgentScreen(
                         VelaRoute.AD_SHIELD -> AdShieldScreen(controller = v05Controller)
 
                         VelaRoute.NOTIFY_APPS -> NotificationAppsScreen(store = proactiveStore)
+
+                        VelaRoute.PROFILE -> ProfileSettingsScreen(memoryStore = memoryStore)
+                        }
                     }
                 }
 
