@@ -29,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -436,8 +437,9 @@ internal fun DeepSeekAccountSheet(onDismiss: () -> Unit) {
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
     val bridge = remember(context) { (context.applicationContext as? AgentApplication)?.deepSeekAccount }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     if (bridge == null) {
-        ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
+        ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard, sheetState = sheetState) {
             Text(
                 text = "DeepSeek 账号暂时不可用，请重新打开 Vela 再试。",
                 style = MaterialTheme.typography.bodyMedium,
@@ -449,7 +451,7 @@ internal fun DeepSeekAccountSheet(onDismiss: () -> Unit) {
     }
     val state by bridge.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
@@ -581,7 +583,8 @@ internal fun TokenFocusSheet(onDismiss: () -> Unit) {
         runCatching { TokenPolicyRuntime.setFocusApps(context, next) }
             .onFailure { Toast.makeText(context, "没能保存，请再试一次", Toast.LENGTH_SHORT).show() }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
