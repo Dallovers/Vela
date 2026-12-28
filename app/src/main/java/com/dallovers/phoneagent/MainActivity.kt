@@ -969,8 +969,8 @@ private fun AppearanceSettingsContent(appearance: String, onSelect: (String) -> 
                     val selected = appearance == value
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (selected) colors.mintContainer else colors.surfaceElevated,
-                        border = BorderStroke(1.dp, if (selected) colors.mintPulse else colors.outlineSubtle),
+                        color = colors.surfaceElevated,
+                        border = BorderStroke(1.dp, if (selected) colors.brandPrimary.copy(alpha = 0.45f) else colors.outlineSubtle),
                     ) {
                         Row(
                             modifier = Modifier
