@@ -86,6 +86,16 @@ sealed interface ProactivePhoneOutcome {
 /** Tool name exposed to the proactive chat model so spoken instructions really operate the phone. */
 internal const val PROACTIVE_PHONE_TOOL_NAME = "run_phone_task"
 
+/** Tool names for pure-HTTP webpage reading and scheduled website monitoring from Chat / OpenClaw. */
+internal const val FETCH_URL_TOOL_NAME = "fetch_url"
+internal const val WATCH_WEBSITE_TOOL_NAME = "watch_website"
+
+/** Pure-HTTP web fetch & scheduled website-watch bridge for Chat / OpenClaw tool calls. */
+internal interface ProactiveWebToolExecutor {
+    suspend fun fetchUrl(url: String): JSONObject
+    suspend fun watchWebsite(url: String, title: String, intervalMinutes: Int, keyword: String): JSONObject
+}
+
 /**
  * Bridge behind the model's `run_phone_task` tool: executes a real phone task through
  * [AgentController.executeProactivePhoneTask] and reports progress/questions back into the chat.
@@ -345,18 +355,22 @@ internal class ProactiveChatRunner(
         onDelta: (String) -> Unit,
         onStep: (ProactiveToolStep) -> Unit,
         phoneExecutor: ProactivePhoneToolExecutor? = null,
+        webExecutor: ProactiveWebToolExecutor? = null,
     ): String {
         val conversation = JSONArray(messages.toString())
         if (conversation.length() > 0) {
             val first = conversation.optJSONObject(0)
             if (first?.optString("role") == "system") {
                 val base = first.optString("content")
-                val additions = ArrayList<String>(2)
+                val additions = ArrayList<String>(3)
                 if (tools != null && tools.description.isNotBlank() && !base.contains(tools.description)) {
                     additions += tools.description
                 }
                 if (phoneExecutor != null && !base.contains(PHONE_TOOL_GUIDE)) {
                     additions += PHONE_TOOL_GUIDE
+                }
+                if (webExecutor != null && !base.contains(WEB_TOOL_GUIDE)) {
+                    additions += WEB_TOOL_GUIDE
                 }
                 if (additions.isNotEmpty()) {
                     first.put("content", base + additions.joinToString("") { "\n$it" })
@@ -381,6 +395,10 @@ internal class ProactiveChatRunner(
                 for (i in 0 until fileSchema.length()) toolSchema.put(fileSchema.get(i))
             }
             if (phoneExecutor != null) toolSchema.put(phoneToolSchema())
+            if (webExecutor != null) {
+                toolSchema.put(fetchUrlToolSchema())
+                toolSchema.put(watchWebsiteToolSchema())
+            }
             if (toolSchema.length() > 0) {
                 body.put("tools", toolSchema)
                 body.put("tool_choice", "auto")
@@ -393,7 +411,7 @@ internal class ProactiveChatRunner(
                 require(outcome.finishReason == "stop" && text.isNotEmpty()) { "回复未完整结束，请重试" }
                 return text
             }
-            if (tools == null && phoneExecutor == null) {
+            if (tools == null && phoneExecutor == null && webExecutor == null) {
                 val text = outcome.text.trim()
                 if (text.isNotEmpty()) return text
                 error("模型返回了不可用的工具调用")
@@ -427,11 +445,29 @@ internal class ProactiveChatRunner(
                 callsLeft--
                 val args = runCatching { JSONObject(call.arguments.trim().ifEmpty { "{}" }) }.getOrNull()
                 val isPhoneCall = call.name == PROACTIVE_PHONE_TOOL_NAME
+                val isWebCall = call.name == FETCH_URL_TOOL_NAME || call.name == WATCH_WEBSITE_TOOL_NAME
                 val result: JSONObject = when {
                     args == null -> JSONObject().put("error", "工具参数不是合法 JSON")
                     isPhoneCall && phoneExecutor != null ->
                         executePhoneTool(call, args, phoneExecutor, onStep)
                     isPhoneCall -> JSONObject().put("error", "当前没有可用的手机操作通道")
+                    isWebCall && webExecutor != null -> try {
+                        if (call.name == FETCH_URL_TOOL_NAME) {
+                            webExecutor.fetchUrl(args.optString("url").trim())
+                        } else {
+                            webExecutor.watchWebsite(
+                                url = args.optString("url").trim(),
+                                title = args.optString("title").trim(),
+                                intervalMinutes = args.optInt("interval_minutes", 30),
+                                keyword = args.optString("keyword").trim(),
+                            )
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        JSONObject().put("ok", false).put("error", error.message?.take(180) ?: "网页操作失败")
+                    }
+                    isWebCall -> JSONObject().put("error", "当前没有可用的网页监控工具")
                     tools == null -> JSONObject().put("error", "文件工具未连接")
                     else -> try {
                         tools.executeAsync(call.name, args)
@@ -557,6 +593,43 @@ internal class ProactiveChatRunner(
             ),
     )
 
+    private fun fetchUrlToolSchema(): JSONObject = JSONObject().put("type", "function").put(
+        "function",
+        JSONObject()
+            .put("name", FETCH_URL_TOOL_NAME)
+            .put("description", "直接后台抓取公开网页（学校教务通知、公告栏、新闻文章等）的正文内容，无需打开手机浏览器。用户发来网址让你总结或查看内容时优先调用。")
+            .put(
+                "parameters",
+                JSONObject()
+                    .put("type", "object")
+                    .put("properties", JSONObject().put("url", JSONObject().put("type", "string").put("description", "以 http:// 或 https:// 开头的公开网页链接")))
+                    .put("required", JSONArray().put("url"))
+                    .put("additionalProperties", false),
+            ),
+    )
+
+    private fun watchWebsiteToolSchema(): JSONObject = JSONObject().put("type", "function").put(
+        "function",
+        JSONObject()
+            .put("name", WATCH_WEBSITE_TOOL_NAME)
+            .put("description", "创建定时后台网页监控任务（每 5–60 分钟静默抓一次公开网页并比对内容变化，有新公告立刻提醒主人，0 抢屏）。当用户说“帮我盯着这个学校通知网站/公告栏，有更新告诉我”时调用。")
+            .put(
+                "parameters",
+                JSONObject()
+                    .put("type", "object")
+                    .put(
+                        "properties",
+                        JSONObject()
+                            .put("url", JSONObject().put("type", "string").put("description", "要监控的公开网页链接（http:// 或 https://）"))
+                            .put("title", JSONObject().put("type", "string").put("description", "监控任务简称，例如「学校教务处通知」"))
+                            .put("interval_minutes", JSONObject().put("type", "integer").put("description", "巡检间隔分钟数，默认 30，最小 5"))
+                            .put("keyword", JSONObject().put("type", "string").put("description", "可选：重点关注关键词，如「奖学金」「考试」")),
+                    )
+                    .put("required", JSONArray().put("url").put("title"))
+                    .put("additionalProperties", false),
+            ),
+    )
+
     companion object {
         private const val MAX_TOOL_CALLS = 12
         private val STOP_HINT = Regex("停止|取消|中断|中止|撤回|已暂停")
@@ -564,18 +637,22 @@ internal class ProactiveChatRunner(
             "真正去操作主人的手机或副屏：打开 App、查看屏幕内容、点击滑动、发消息回消息、签到打卡、下单付款、查订单/作业/通知等。主人用口语让你去做事时调用；纯聊天、只要建议、查文件或记日历不要调用。goal 写清完整目标和指代对象。调用后必须依据返回值：只有 ok=true 且 status=done 才能说已经操作成功，failed/cancelled/暂停要如实说明没办成及原因，严禁在没执行成功前谎称已操作。"
         private const val PHONE_TOOL_GUIDE =
             "你可以调用 run_phone_task 工具真正操作主人手机或副屏（打开 App、看屏幕、发消息、签到、查订单/作业等）：主人用口语或指代让你办事时要调用它，而不是只用文字答应。只有工具返回 ok=true/status=done 才能说操作成功；failed/cancelled/暂停必须如实说明原因，严禁谎称已操作。"
+        private const val WEB_TOOL_GUIDE =
+            "当主人发来公开网页链接让你总结内容时，优先调用 fetch_url 直接抓正文（无需打开浏览器）；当主人让你长期盯着某个学校通知网站或公告栏更新时，调用 watch_website 建立后台定时巡检任务，并根据返回值如实说明是否抓取到初始基线（若需要登录或纯 JS 渲染则坦诚告知）。"
     }
 }
 
 /** Human-readable progress line for one executed file tool call. */
 internal fun describeProactiveToolStep(name: String, args: JSONObject?, result: JSONObject): ProactiveToolStep {
-    val path = args?.optString("path").orEmpty()
+    val path = args?.optString("path").orEmpty().ifBlank { args?.optString("url").orEmpty() }
     val ok = result.optBoolean("ok", !result.has("error"))
     val label = when (name) {
         "list_directory" -> "查看目录 ${path.ifBlank { "根目录" }}"
         "read_text", "read_file" -> "读取 ${path.ifBlank { "文件" }}"
         "write_text" -> if (ok) "写入 $path" else "未写入 $path"
         "edit_text" -> if (ok) "修改 $path" else "未修改 $path"
+        FETCH_URL_TOOL_NAME -> if (ok) "已读取网页正文" else "网页读取失败"
+        WATCH_WEBSITE_TOOL_NAME -> if (ok) "已建立定时网页监控" else "未建立网页监控"
         else -> name
     }
     return ProactiveToolStep(name = name, label = label, path = path, done = true, ok = ok)

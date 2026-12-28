@@ -13,6 +13,7 @@ import com.dallovers.phoneagent.AgentApplication
 import com.dallovers.phoneagent.ProactiveChatRunner
 import com.dallovers.phoneagent.ProactivePhoneOutcome
 import com.dallovers.phoneagent.ProactiveStreamingTransport
+import com.dallovers.phoneagent.ProactiveWebToolExecutor
 import com.dallovers.phoneagent.UserUploadedFilesRegistry
 import com.dallovers.phoneagent.WorkspacePaths
 import com.dallovers.phoneagent.autonomy.AttachmentContentExtractor
@@ -33,6 +34,7 @@ import com.dallovers.phoneagent.autonomy.OpenClawScreenPreference
 import com.dallovers.phoneagent.autonomy.toProactiveSignal
 import com.dallovers.phoneagent.overlay.VelaMascotOverlay
 import com.dallovers.phoneagent.autonomy.SensitiveAppShield
+import com.dallovers.phoneagent.autonomy.WatchdogChannel
 import com.dallovers.phoneagent.autonomy.WatchdogStore
 import com.dallovers.phoneagent.autonomy.WatchdogTask
 import com.dallovers.phoneagent.autonomy.WorkspaceAttachmentIndex
@@ -438,6 +440,7 @@ object ProactiveRuntime {
                     onDelta = {},
                     onStep = {},
                     phoneExecutor = null,
+                    webExecutor = DefaultProactiveWebTools(app.filesDir),
                 )
             }.getOrNull()?.trim().orEmpty()
 
@@ -1164,7 +1167,10 @@ object ProactiveRuntime {
             proposal,
         )
         runCatching { VelaMascotOverlay.pulseNewMessage() }
-        if (!quiet) runCatching { app.proactiveNotifications.notifyProposal(proposal) }
+        if (!quiet) {
+            runCatching { app.proactiveNotifications.notifyProposal(proposal) }
+            runCatching { pushDigestToWeChatBot(app, proposal.title, proposal.assistantPitch) }
+        }
     }
 
     /** "现在帮我看一次" from the rules sheet. Returns false when both recon and read-only mail are off. */

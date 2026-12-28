@@ -61,4 +61,39 @@ class RuntimeStabilityAndAttachmentGuardTest {
         assertFalse(isHardStopPhoneError("截图期间屏幕方向发生变化，请重新开始"))
         assertFalse(isHardStopPhoneError("回复未完整结束，请重试"))
     }
+
+    @Test
+    fun watchWebsiteToolCreatesBaselineAndRejectsPrivateUrls() = kotlinx.coroutines.runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("vela_watch_tool").toFile()
+        try {
+            val tools = DefaultProactiveWebTools(
+                filesDir = dir,
+                fetcher = { url ->
+                    WebFetchResult.Success(
+                        WebSnippet(
+                            url = url,
+                            title = "教务处通知公告",
+                            text = "关于2026年秋季学期期末考试安排的通知：各学院请注意时间节点。",
+                        ),
+                    )
+                },
+                clock = { 1_800_000_000_000L },
+            )
+
+            val blocked = tools.watchWebsite("http://127.0.0.1:8080/admin", "内网", 10, "")
+            assertFalse(blocked.getBoolean("ok"))
+
+            val created = tools.watchWebsite("https://jwc.example.edu.cn/notice", "学校教务处通知", 15, "考试")
+            assertTrue(created.getBoolean("ok"))
+            assertTrue(created.getBoolean("baseline_ok"))
+            org.junit.Assert.assertEquals(15, created.getInt("interval_minutes"))
+
+            val saved = com.dallovers.phoneagent.autonomy.WatchdogStore(java.io.File(dir, "vela_watchdogs.json")).active(1_800_000_001_000L)
+            org.junit.Assert.assertEquals(1, saved.size)
+            org.junit.Assert.assertEquals("https://jwc.example.edu.cn/notice", saved.first().url)
+            assertTrue(saved.first().lastDigest.contains("期末考试安排"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
