@@ -1012,6 +1012,7 @@ class AgentController(
                 unchangedClicks = 0
                 val availableFiles = withContext(Dispatchers.IO) { fileTools(latest, task) }
                 var taskSteps = 0
+                var autoRecoveries = 0
                 var taskComplete = false
                 stepLoop@ while (!taskComplete) {
                     ensureActive()
@@ -1032,7 +1033,23 @@ class AgentController(
                         continue@stepLoop
                     }
                     if (++taskSteps > 60) error("这件事已尝试 60 步仍未完成，已暂停，请补充更具体的要求")
-                    val frame = capture(stepDisplayId)
+                    val frame = try {
+                        capture(stepDisplayId)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        val msg = error.message.orEmpty()
+                        if (!isHardStopPhoneError(msg) && autoRecoveries < MAX_AUTO_RECOVERIES) {
+                            autoRecoveries++
+                            taskSteps = (taskSteps - 1).coerceAtLeast(0)
+                            log("画面读取瞬时抖动（${msg.take(60)}），自动等待 1.2 秒重拍继续（第 $autoRecoveries/$MAX_AUTO_RECOVERIES 次）")
+                            status("页面加载中，正在自动核对当前画面…")
+                            delay(1200)
+                            if (isProtectedAppInForeground()) throw error
+                            continue@stepLoop
+                        }
+                        throw error
+                    }
                     val observed = frame.observation
                     if (readOnlyRecon) {
                         lastReconSnapshot = observed?.targets
@@ -1062,10 +1079,24 @@ class AgentController(
                         if (visits >= 6) error("多次尝试仍回到同一页面，已暂停，请补充要求或换一种方式")
                         if (visits >= 3) history = (history + "近期同一页面反复出现，请先核对是否已完成；无法推进则询问用户。").takeLast(8)
                     }
-                    lastTapObservation?.let { before ->
-                        val unchanged = observed != null && before.visiblySameAs(observed)
+                    val beforeTap = lastTapObservation
+                    if (beforeTap != null) {
+                        val unchanged = observed != null && beforeTap.visiblySameAs(observed)
                         unchangedClicks = if (unchanged) unchangedClicks + 1 else 0
-                        if (unchangedClicks >= 3) error("连续点击后页面没有变化，已停止，请检查目标")
+                        if (!unchanged) autoRecoveries = 0
+                        if (unchangedClicks >= 3) {
+                            if (autoRecoveries < MAX_AUTO_RECOVERIES) {
+                                autoRecoveries++
+                                unchangedClicks = 0
+                                lastTapObservation = null
+                                log("页面连续未变化，自动等待 1.3 秒刷新当前画面继续（第 $autoRecoveries/$MAX_AUTO_RECOVERIES 次）")
+                                status("页面加载较慢，正在自动核对最新画面…")
+                                history = (history + "页面刚才可能还在加载动画，已自动等待刷新画面，请核对最新界面并换一种操作方式，不要重复点击无效位置。").takeLast(8)
+                                delay(1300)
+                                continue@stepLoop
+                            }
+                            error("连续点击后页面没有变化，已停止，请检查目标")
+                        }
                         if (unchanged) history = (history + "上次点击后可识别内容未变化，重新评估当前画面并避免重复猜测。").takeLast(8)
                     }
                     lastTapObservation = null
@@ -1115,6 +1146,19 @@ class AgentController(
                         if (rejectedActions >= 3) error("模型连续返回无效决策，任务已安全暂停")
                         history = (history + "动作未执行 [${rejected.code}]：${rejected.message}。根据最新屏幕重新决定。").takeLast(8)
                         continue
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        val msg = error.message.orEmpty()
+                        if (!isHardStopPhoneError(msg) && autoRecoveries < MAX_AUTO_RECOVERIES) {
+                            autoRecoveries++
+                            log("模型决策瞬时异常（${msg.take(60)}），自动核对当前页面重试（第 $autoRecoveries/$MAX_AUTO_RECOVERIES 次）")
+                            status("正在自动重试当前步骤…")
+                            delay(1200)
+                            if (isProtectedAppInForeground()) throw error
+                            continue@stepLoop
+                        }
+                        throw error
                     }
                     rejectedActions = 0
                     ensureActive()
@@ -1303,7 +1347,7 @@ class AgentController(
                                 }
                                 history = (history + "$description\n$result").takeLast(6)
                                 modelClient.recordOutcome("动作：${action.kind}。$result")
-                                delay(900)
+                                delay(if (action.kind == "open_app") 1550L else 900L)
                             }
                         }
                     }
@@ -1942,3 +1986,33 @@ private const val QUESTION_RESUME_WAIT_MS = 6_000L
 
 /** Maximum wait window for a WeChat-OpenClaw deferred phone task before expiring cleanly. */
 private const val DEFERRED_PROTECTED_TASK_TTL_MS = 10 * 60 * 1_000L
+
+/** Maximum automatic silent self-heal retries before asking the user to verify the screen. */
+private const val MAX_AUTO_RECOVERIES = 2
+
+/** True for safety blocks / hardware disconnects that must NEVER be silently auto-retried. */
+internal fun isHardStopPhoneError(message: String): Boolean {
+    if (message.isBlank()) return false
+    return HARD_STOP_ERROR_HINTS.any { message.contains(it, ignoreCase = true) }
+}
+
+private val HARD_STOP_ERROR_HINTS = listOf(
+    "微信",
+    "金融",
+    "支付",
+    "银行",
+    "锁屏",
+    "副屏已断开",
+    "副屏还没",
+    "操作服务",
+    "只允许留意消息",
+    "已设为禁止",
+    "已禁止",
+    "严格模式",
+    "已删除",
+    "60 步",
+    "未配置",
+    "API Key",
+    "请先登录",
+    "已过期",
+)

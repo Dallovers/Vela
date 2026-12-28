@@ -3,7 +3,11 @@ package com.dallovers.phoneagent.proactive
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
 import android.os.BatteryManager
+import android.os.ParcelFileDescriptor
 import android.util.Base64
 import com.dallovers.phoneagent.AgentApplication
 import com.dallovers.phoneagent.ProactiveChatRunner
@@ -84,6 +88,8 @@ object ProactiveRuntime {
     /** Short per-user conversation memory for the official WeChat OpenClaw bot (not persisted). */
     private val weChatBotTurns = ConcurrentHashMap<String, ArrayDeque<Pair<String, String>>>()
     private val weChatBotProcessedIds = ConcurrentHashMap.newKeySet<String>()
+    private val weChatBotProcessedIdsLoaded = AtomicBoolean(false)
+    private val weChatBotProcessedFileLock = Any()
 
     fun start(context: Context) {
         val app = context.applicationContext as? AgentApplication ?: return
@@ -136,8 +142,40 @@ object ProactiveRuntime {
         startWeChatBotPolling(app)
     }
 
+    private fun loadPersistedWeChatIds(app: AgentApplication) {
+        if (!weChatBotProcessedIdsLoaded.compareAndSet(false, true)) return
+        runCatching {
+            val file = File(app.filesDir, WXBOT_PROCESSED_IDS_FILE)
+            if (file.isFile) {
+                file.readLines(Charsets.UTF_8)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .takeLast(MAX_PERSISTED_WXBOT_IDS)
+                    .forEach { weChatBotProcessedIds.add(it) }
+            }
+        }
+    }
+
+    private fun markWeChatMessageProcessed(app: AgentApplication, id: String): Boolean {
+        if (id.isBlank()) return true
+        loadPersistedWeChatIds(app)
+        if (!weChatBotProcessedIds.add(id)) return false
+        runCatching {
+            synchronized(weChatBotProcessedFileLock) {
+                val file = File(app.filesDir, WXBOT_PROCESSED_IDS_FILE)
+                val existing = if (file.isFile) {
+                    file.readLines(Charsets.UTF_8).map { it.trim() }.filter { it.isNotEmpty() }
+                } else emptyList()
+                val updated = (existing + id).distinct().takeLast(MAX_PERSISTED_WXBOT_IDS)
+                file.writeText(updated.joinToString("\n"), Charsets.UTF_8)
+            }
+        }
+        return true
+    }
+
     private fun startWeChatBotPolling(app: AgentApplication) {
         if (!weChatBotPollingStarted.compareAndSet(false, true)) return
+        loadPersistedWeChatIds(app)
         scope.launch {
             var backoffMs = 2_000L
             while (isActive) {
@@ -189,6 +227,10 @@ object ProactiveRuntime {
                     continue
                 }
                 backoffMs = 2_000L
+                // Persist cursor IMMEDIATELY so an app restart or slow LLM/CDN reply never re-fetches this batch.
+                if (updates.cursor.isNotBlank() && updates.cursor != cfg.updatesCursor) {
+                    app.weChatBotAccountStore.updateCursor(updates.cursor)
+                }
                 val now = System.currentTimeMillis()
                 val quiet = ProactiveCategoryClassifier.inQuietHours(now, app.ownerMemoryStore.profile.value.quietHours)
                 updates.messages.forEach { msg ->
@@ -202,7 +244,7 @@ object ProactiveRuntime {
                         rawSignal.copy(content = (rawSignal.content + "\n【微信附件：$attachedName】$extraText").take(4000))
                     } else rawSignal
                     val id = signal.dedupKey
-                    if (weChatBotProcessedIds.add(id)) {
+                    if (markWeChatMessageProcessed(app, id)) {
                         val userText = msg.text.trim()
                         // v0.8 + v13: WeChat OpenClaw messages are routed by Member C's
                         // OpenClawPhoneIntentRouter (pure intent / screen / shield decision);
@@ -260,22 +302,13 @@ object ProactiveRuntime {
                                 category = if (quiet) ProactiveCategory.ARCHIVED else ProactiveCategoryClassifier.classify(base),
                             )
                             app.proactiveStore.recordSignal(signal, categorized)
-                            runCatching { VelaMascotOverlay.pulseNewMessage() }
-                            if (!quiet) runCatching { app.proactiveNotifications.notifyProposal(categorized) }
+                            // Owner is already chatting with OpenClaw in WeChat — do NOT echo a redundant Android notification.
                         }
                         if (msg.fromUserId.isNotBlank() && msg.contextToken.isNotBlank()) {
                             when {
                                 decision == null || decision.intent == OpenClawIntent.CHAT_ONLY -> {
                                     val replyText = buildSmartWeChatBotReply(app, msg, ingested, now)
-                                    // v13 contract: when WeChat is in the foreground the router forces
-                                    // mustDeferUntilExitWeChat and gives a natural confirmation line.
-                                    val confirmation = decision?.confirmation.orEmpty()
-                                    val merged = if (confirmation.isNotBlank() && !replyText.contains(confirmation)) {
-                                        "$confirmation\n$replyText"
-                                    } else {
-                                        replyText
-                                    }
-                                    sendWeChatBotReply(app, msg.fromUserId, msg.contextToken, merged)
+                                    sendWeChatBotReply(app, msg.fromUserId, msg.contextToken, replyText)
                                 }
                                 decision.intent == OpenClawIntent.BLOCKED_BY_SHIELD -> {
                                     val refusal = decision.blockedReason.ifBlank { decision.confirmation }
@@ -287,9 +320,6 @@ object ProactiveRuntime {
                         }
                     }
                 }
-                if (updates.cursor.isNotBlank()) {
-                    app.weChatBotAccountStore.updateCursor(updates.cursor)
-                }
                 delay(600L)
             }
         }
@@ -298,7 +328,8 @@ object ProactiveRuntime {
     private data class IngestedWeChatAttachment(
         val fileName: String,
         val extractedText: String = "",
-        val imageDataUrl: String? = null,
+        val imageDataUrls: List<String> = emptyList(),
+        val unreadableHint: String = "",
     )
 
     private fun shouldRecordWeChatMessageInHub(text: String, hasAttachment: Boolean): Boolean {
@@ -330,6 +361,10 @@ object ProactiveRuntime {
                 append("（附带文件：").append(ingested.fileName).append("）")
                 if (ingested.extractedText.isNotBlank()) {
                     append("\n文件内容摘录：\n").append(ingested.extractedText.take(2400))
+                } else if (ingested.imageDataUrls.isNotEmpty()) {
+                    append("\n（已将文件页面渲染为高清图片附上，请直接识图阅读并提炼重点）")
+                } else if (ingested.unreadableHint.isNotBlank()) {
+                    append("\n【系统说明：").append(ingested.unreadableHint).append("】")
                 }
             }
         }.ifBlank { "（收到一条空消息）" }
@@ -375,14 +410,16 @@ object ProactiveRuntime {
             historySnapshot.takeLast(6).forEach { (role, content) ->
                 messages.put(org.json.JSONObject().put("role", role).put("content", content.take(600)))
             }
-            if (ingested?.imageDataUrl != null) {
+            if (ingested != null && ingested.imageDataUrls.isNotEmpty()) {
                 val parts = org.json.JSONArray()
                     .put(org.json.JSONObject().put("type", "text").put("text", userText))
-                    .put(
+                ingested.imageDataUrls.forEach { url ->
+                    parts.put(
                         org.json.JSONObject()
                             .put("type", "image_url")
-                            .put("image_url", org.json.JSONObject().put("url", ingested.imageDataUrl)),
+                            .put("image_url", org.json.JSONObject().put("url", url)),
                     )
+                }
                 messages.put(org.json.JSONObject().put("role", "user").put("content", parts))
             } else {
                 messages.put(org.json.JSONObject().put("role", "user").put("content", userText))
@@ -457,22 +494,87 @@ object ProactiveRuntime {
             target.name
         }.getOrNull() ?: return null
 
+        val ext = savedName.substringAfterLast('.', "").lowercase(Locale.ROOT)
         val isImage = attachment.mimeType.startsWith("image/") ||
-            savedName.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("png", "jpg", "jpeg", "webp")
-        val imageDataUrl = if (isImage) {
-            runCatching { encodeImageBytesForVision(attachment.bytes) }.getOrNull()
-        } else null
-        val extractedText = if (!isImage) {
+            ext in setOf("png", "jpg", "jpeg", "webp")
+        val isPdf = ext == "pdf" || attachment.mimeType.equals("application/pdf", ignoreCase = true)
+
+        if (!matchesExpectedFileSignature(attachment.bytes, savedName)) {
+            return IngestedWeChatAttachment(
+                fileName = savedName,
+                unreadableHint = "文件「$savedName」在微信传输解密后格式校验未通过（可能加密或格式不兼容），请勿编造内容；如实提醒主人可在 Vela 对话页直接上传原文件或发关键页截图。",
+            )
+        }
+
+        val imageDataUrls = mutableListOf<String>()
+        if (isImage) {
+            runCatching { encodeImageBytesForVision(attachment.bytes) }.getOrNull()?.let { imageDataUrls += it }
+        }
+        var extractedText = if (!isImage) {
             runCatching {
                 val extracted = AttachmentContentExtractor().extract(attachment.bytes, savedName)
-                if (extracted.status == ExtractionStatus.OK) extracted.text.take(3000) else ""
+                if (extracted.status == ExtractionStatus.OK && !isLikelyGarbledText(extracted.text)) {
+                    extracted.text.take(3000)
+                } else ""
             }.getOrDefault("")
         } else ""
+
+        // Chinese / scanned / CIDFont PDFs often fail pure-JDK text extraction; render pages via Android PdfRenderer for native vision!
+        if (isPdf && extractedText.isBlank()) {
+            imageDataUrls += renderPdfPagesForVision(app, attachment.bytes, maxPages = 3)
+        }
+
+        val unreadableHint = if (!isImage && extractedText.isBlank() && imageDataUrls.isEmpty()) {
+            "「$savedName」暂无法直接解析出清晰文字（老版 .doc 或加密文档常见），请如实告诉主人另存为 .docx / PDF 或发关键页截图。"
+        } else ""
+
         return IngestedWeChatAttachment(
             fileName = savedName,
             extractedText = extractedText,
-            imageDataUrl = imageDataUrl,
+            imageDataUrls = imageDataUrls,
+            unreadableHint = unreadableHint,
         )
+    }
+
+    /** Renders up to [maxPages] PDF pages into white-background JPEG data URLs using Android's built-in PdfRenderer. */
+    private fun renderPdfPagesForVision(app: AgentApplication, pdfBytes: ByteArray, maxPages: Int = 3): List<String> {
+        val tempFile = runCatching { File.createTempFile("wx_pdf_", ".pdf", app.cacheDir) }.getOrNull() ?: return emptyList()
+        return try {
+            tempFile.writeBytes(pdfBytes)
+            val pfd = ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            pfd.use { fd ->
+                PdfRenderer(fd).use { renderer ->
+                    val count = minOf(renderer.pageCount, maxPages).coerceAtLeast(0)
+                    val urls = ArrayList<String>(count)
+                    for (index in 0 until count) {
+                        renderer.openPage(index).use { page ->
+                            val scale = (1120f / page.width.coerceAtLeast(1)).coerceIn(1f, 2.2f)
+                            val w = (page.width * scale).toInt().coerceIn(320, 1400)
+                            val h = (page.height * scale).toInt().coerceIn(320, 2000)
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            try {
+                                Canvas(bmp).drawColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                val out = java.io.ByteArrayOutputStream()
+                                if (bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)) {
+                                    val jpeg = out.toByteArray()
+                                    if (jpeg.size <= 1_400_000) {
+                                        urls += "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP)
+                                    }
+                                }
+                            } finally {
+                                bmp.recycle()
+                            }
+                        }
+                    }
+                    urls
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            runCatching { tempFile.delete() }
+        }
     }
 
     private fun encodeImageBytesForVision(rawBytes: ByteArray): String? {
@@ -1247,6 +1349,53 @@ object ProactiveRuntime {
     private const val MAX_URLS_PER_PASS = 8
     private const val MAX_AUTO_URLS_PER_PASS = 3
     private const val MAX_RECON_PER_EMISSION = 3
+    private const val WXBOT_PROCESSED_IDS_FILE = "wxbot_processed_ids.txt"
+    private const val MAX_PERSISTED_WXBOT_IDS = 250
+}
+
+/** Verifies magic bytes for known binary formats so corrupt/wrong-key WeChat attachments never turn into gibberish. */
+internal fun matchesExpectedFileSignature(bytes: ByteArray, fileName: String): Boolean {
+    if (bytes.size < 4) return false
+    val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return when (ext) {
+        "pdf" -> {
+            val head = String(bytes, 0, minOf(bytes.size, 1024), Charsets.ISO_8859_1)
+            head.contains("%PDF-")
+        }
+        "docx", "xlsx", "pptx", "zip" ->
+            bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
+                (bytes[2] == 0x03.toByte() || bytes[2] == 0x05.toByte())
+        "png" ->
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+        "jpg", "jpeg" ->
+            bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+        else -> true
+    }
+}
+
+/** Detects raw binary/wrong-encoding gibberish (e.g. CIDFont PDF Latin-1 or U+FFFD replacement floods). */
+internal fun isLikelyGarbledText(text: String): Boolean {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return true
+    var total = 0
+    var replacementOrCtrl = 0
+    var readable = 0
+    for (ch in trimmed) {
+        if (ch.isWhitespace()) continue
+        total++
+        val code = ch.code
+        when {
+            ch == '\uFFFD' || (code < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') || code == 0x7F ->
+                replacementOrCtrl++
+            ch in '\u4E00'..'\u9FFF' || ch in '0'..'9' || ch in 'a'..'z' || ch in 'A'..'Z' ||
+                ch in ".,!?;:()[]{}<>/-_+*= '\"，。！？；：（）【】《》、·—…@#%&￥$%" ->
+                readable++
+        }
+    }
+    if (total == 0) return true
+    val badRatio = replacementOrCtrl.toDouble() / total
+    val readableRatio = readable.toDouble() / total
+    return badRatio > 0.05 || (total >= 20 && readableRatio < 0.55)
 }
 
 /** Maps C's v13 screen preference onto the execution channel used by the phone agent. */

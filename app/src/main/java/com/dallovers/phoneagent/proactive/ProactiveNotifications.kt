@@ -21,11 +21,16 @@ import com.dallovers.phoneagent.R
  */
 class ProactiveNotifications(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
+    private val throttle = ProactiveNotificationThrottle()
 
     fun notifyProposal(proposal: ProactiveProposal): String {
         if (proposal.level == AutonomyLevel.L1_SILENT) return "silent"
         val body = buildNotificationBody(proposal)
         val title = buildNotificationTitle(proposal)
+        val urgent = isUrgentProposal(proposal, body)
+        if (!throttle.allow(proposal.id, proposal.title.ifBlank { title }, urgent)) {
+            return "throttled"
+        }
         return post(
             title = title,
             body = body,
@@ -118,5 +123,74 @@ class ProactiveNotifications(private val context: Context) {
 
         fun notificationIdFor(proposalId: String): Int =
             1000 + ((proposalId.hashCode() and 0x7fff) % 40)
+
+        internal fun isUrgentProposal(proposal: ProactiveProposal, body: String): Boolean {
+            val combined = "${proposal.title} $body"
+            return URGENT_HINT.containsMatchIn(combined)
+        }
+
+        private val URGENT_HINT = Regex("紧急|马上|立刻|截止|ddl|取件码|验证码|即将开始|快到了|面试", RegexOption.IGNORE_CASE)
+    }
+}
+
+/**
+ * Pure-JVM notification rate limiter & deduplicator preventing proactive background passes
+ * from spamming the owner's shade:
+ * - Same proposal id or normalized title is suppressed for 30 minutes;
+ * - Non-urgent notifications enforce a 3-minute global cooldown and max 6 per rolling hour;
+ * - Urgent items (deadlines, pickup codes, verification codes) bypass the 3-minute cooldown
+ *   while still honoring exact duplicate suppression.
+ */
+internal class ProactiveNotificationThrottle(
+    private val dedupWindowMs: Long = 30L * 60_000L,
+    private val nonUrgentCooldownMs: Long = 3L * 60_000L,
+    private val maxNonUrgentPerHour: Int = 6,
+) {
+    private val seenIds = LinkedHashMap<String, Long>()
+    private val seenTitles = LinkedHashMap<String, Long>()
+    private val recentNonUrgent = ArrayDeque<Long>()
+    private var lastNonUrgentAt = 0L
+
+    @Synchronized
+    fun allow(
+        proposalId: String,
+        title: String,
+        urgent: Boolean,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Boolean {
+        prune(nowMillis)
+        val cleanId = proposalId.trim()
+        val cleanTitle = title.replace(Regex("\\s+"), " ").trim().lowercase()
+        val prevIdAt = if (cleanId.isNotEmpty()) seenIds[cleanId] else null
+        if (prevIdAt != null && (nowMillis - prevIdAt) < dedupWindowMs) {
+            return false
+        }
+        val prevTitleAt = if (cleanTitle.isNotEmpty()) seenTitles[cleanTitle] else null
+        if (prevTitleAt != null && (nowMillis - prevTitleAt) < dedupWindowMs) {
+            return false
+        }
+        if (!urgent) {
+            if (lastNonUrgentAt > 0L && (nowMillis - lastNonUrgentAt) < nonUrgentCooldownMs) {
+                return false
+            }
+            if (recentNonUrgent.size >= maxNonUrgentPerHour) {
+                return false
+            }
+            lastNonUrgentAt = nowMillis
+            recentNonUrgent.addLast(nowMillis)
+        }
+        if (cleanId.isNotEmpty()) seenIds[cleanId] = nowMillis
+        if (cleanTitle.isNotEmpty()) seenTitles[cleanTitle] = nowMillis
+        return true
+    }
+
+    private fun prune(nowMillis: Long) {
+        val hourAgo = nowMillis - 60L * 60_000L
+        while (recentNonUrgent.isNotEmpty() && recentNonUrgent.first() < hourAgo) {
+            recentNonUrgent.removeFirst()
+        }
+        val cutoff = nowMillis - dedupWindowMs
+        seenIds.entries.removeAll { it.value < cutoff }
+        seenTitles.entries.removeAll { it.value < cutoff }
     }
 }
