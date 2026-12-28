@@ -4,20 +4,23 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -27,20 +30,27 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.dallovers.phoneagent.overlay.MascotSkinEntry
+import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.overlay.MascotSkinStore
 import com.dallovers.phoneagent.overlay.VelaMascotOverlay
-import com.dallovers.phoneagent.ui.components.VelaCard
+import com.dallovers.phoneagent.ui.settings.VelaGroupLabel
+import com.dallovers.phoneagent.ui.settings.VelaHairline
+import com.dallovers.phoneagent.ui.settings.VelaRow
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * "桌面奶龙" sheet: explains how the floating mascot works and lets the owner switch skins
- * or import a local GIF / WebP / `pet.json + spritesheet` pack (stored in filesDir only).
+ * "桌面奶龙" sheet: lets the owner switch skins or import a local GIF / WebP / pack
+ * (stored in filesDir only). Rebuilt in v0.7 as a clean hairline list.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,6 +63,7 @@ internal fun MascotSkinSheet(onDismiss: () -> Unit) {
     val skins = remember(refresh) { store.skins() }
     val current = remember(refresh) { store.currentSkin() }
     var busy by remember { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -85,100 +96,124 @@ internal fun MascotSkinSheet(onDismiss: () -> Unit) {
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = colors.surfaceCard,
+        dragHandle = null,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 18.dp),
         ) {
-            Text(
-                text = "桌面奶龙",
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.textPrimary,
-            )
-            Text(
-                text = "打开辅助服务后，奶龙会待在屏幕边上；点一下能总结页面、记日历或直接问 Vela。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-            )
-
-            VelaCard(containerColor = colors.bgCanvas) {
-                Text("现在用的是：${current.name}", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                 Text(
-                    text = "内置奶龙，也能换成本地动图或皮肤包。",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "关闭",
+                    style = MaterialTheme.typography.labelLarge,
                     color = colors.textSecondary,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .padding(horizontal = 8.dp, vertical = 12.dp),
+                )
+                Text(
+                    text = "桌面奶龙",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    modifier = Modifier.align(Alignment.Center),
                 )
             }
+            VelaHairline(startIndent = 0.dp)
 
-            Text("换个样子", style = MaterialTheme.typography.titleSmall, color = colors.textPrimary)
-            skins.forEach { skin ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("正在使用", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                    Text(
+                        text = current.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.textPrimary,
+                    )
+                }
+            }
+
+            VelaGroupLabel(text = "换个样子", topPadding = 12.dp)
+            skins.forEachIndexed { index, skin ->
                 val isCurrent = skin.id == current.id
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .clickable(enabled = !busy && !isCurrent) {
+                if (index > 0) VelaHairline(startIndent = 35.dp)
+                VelaRow(
+                    glyph = when {
+                        skin.assetBase != null -> "spark"
+                        skin.isSingleImage -> "image"
+                        else -> "folder"
+                    },
+                    title = skin.name,
+                    subtitle = when {
+                        skin.assetBase != null -> "内置"
+                        skin.isSingleImage -> "本地动图"
+                        else -> "皮肤包"
+                    },
+                    titleWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                    onClick = {
+                        if (!busy && !isCurrent) {
                             store.select(skin)
                             refresh++
                             VelaMascotOverlay.reloadCurrentSkin()
                             Toast.makeText(context, "换好了：${skin.name}", Toast.LENGTH_SHORT).show()
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = skin.name,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textPrimary,
-                        )
-                        Text(
-                            text = when {
-                                skin.assetBase != null -> "内置奶龙"
-                                skin.isSingleImage -> "本地动图"
-                                else -> "皮肤包"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textSecondary,
-                        )
-                    }
-                    if (isCurrent) {
-                        Text("正在使用", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-                    } else {
-                        Text("使用", style = MaterialTheme.typography.labelMedium, color = colors.brandPrimary)
-                    }
-                    if (skin.id != store.defaultSkin.id) {
-                        TextButton(
-                            enabled = !busy,
-                            onClick = {
-                                if (store.deleteSkin(skin)) {
-                                    refresh++
-                                    VelaMascotOverlay.reloadCurrentSkin()
-                                    Toast.makeText(context, "已删掉这个皮肤", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isCurrent) {
+                                AgentGlyph("check", color = colors.accentBlue, modifier = Modifier.size(16.dp))
+                            }
+                            if (skin.id != store.defaultSkin.id) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .clickable(enabled = !busy, role = Role.Button) {
+                                            if (store.deleteSkin(skin)) {
+                                                refresh++
+                                                VelaMascotOverlay.reloadCurrentSkin()
+                                                Toast.makeText(context, "已删掉这个皮肤", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        .semantics { contentDescription = "删除皮肤 ${skin.name}" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AgentGlyph("close", color = colors.textSecondary, modifier = Modifier.size(14.dp))
                                 }
-                            },
-                        ) { Text("删除", color = colors.textSecondary) }
-                    }
-                }
-                HorizontalDivider(color = colors.outlineSubtle)
+                            }
+                        }
+                    },
+                    showChevron = false,
+                )
             }
 
-            TextButton(
-                enabled = !busy,
-                onClick = { imagePicker.launch(arrayOf("image/gif", "image/webp", "image/png")) },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("从手机里选一张动图") }
-            TextButton(
-                enabled = !busy,
-                onClick = { packPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("选择桌宠皮肤包") }
-            Text(
-                text = "皮肤只保存在这台手机里，不会上传。",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary,
+            VelaGroupLabel(text = "添加", topPadding = 20.dp)
+            VelaRow(
+                glyph = "image",
+                title = "从手机里选动图",
+                onClick = { if (!busy) imagePicker.launch(arrayOf("image/gif", "image/webp", "image/png")) },
+            )
+            VelaHairline(startIndent = 35.dp)
+            VelaRow(
+                glyph = "folder",
+                title = "选择桌宠皮肤包",
+                onClick = { if (!busy) packPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) },
             )
         }
     }

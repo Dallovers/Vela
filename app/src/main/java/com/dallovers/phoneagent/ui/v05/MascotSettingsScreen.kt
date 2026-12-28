@@ -19,36 +19,25 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +47,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -66,15 +56,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -83,11 +68,13 @@ import com.dallovers.phoneagent.autonomy.MascotSkinManifestParser
 import com.dallovers.phoneagent.autonomy.SkinParseResult
 import com.dallovers.phoneagent.overlay.MascotSkinStore
 import com.dallovers.phoneagent.overlay.VelaMascotOverlay
-import com.dallovers.phoneagent.ui.components.VelaCard
+import com.dallovers.phoneagent.ui.components.VelaFloatingToast
 import com.dallovers.phoneagent.ui.components.VelaSegmentedControl
-import com.dallovers.phoneagent.ui.theme.VelaSpacing
+import com.dallovers.phoneagent.ui.settings.VelaGroupLabel
+import com.dallovers.phoneagent.ui.settings.VelaHairline
+import com.dallovers.phoneagent.ui.settings.VelaRow
+import com.dallovers.phoneagent.ui.settings.VelaSwitchRow
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
-import com.dallovers.phoneagent.v05.MascotSettings
 import com.dallovers.phoneagent.v05.MascotSize
 import com.dallovers.phoneagent.v05.VelaV05Controller
 import kotlinx.coroutines.Dispatchers
@@ -97,9 +84,9 @@ import java.io.InputStream
 import java.util.zip.ZipInputStream
 
 /**
- * 「桌面悬浮萌宠」设置与换肤页. Built-in preview is drawn natively (static + animated side by
- * side) so it works offline in both light and dark themes; custom GIF/WebP or a local sprite
- * pack is stored by URI in the owner's own phone and never uploaded.
+ * 「桌面悬浮萌宠」v0.7: one calm animated preview, plain hairline rows, zero stacked cards.
+ * Built-in preview is drawn natively and works offline in light and dark; custom GIF/WebP or a
+ * local sprite pack is stored by URI on the owner's phone and never uploaded.
  */
 @Composable
 fun MascotSettingsScreen(
@@ -111,14 +98,13 @@ fun MascotSettingsScreen(
     val scope = rememberCoroutineScope()
     val settings by controller.mascot.collectAsStateWithLifecycle()
     var busy by remember { mutableStateOf(false) }
-    var notice by remember { mutableStateOf<String?>(null) }
+    var flash by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         busy = true
         error = null
-        notice = null
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -149,8 +135,7 @@ fun MascotSettingsScreen(
                         VelaMascotOverlay.reloadCurrentSkin()
                     }
                 }
-                notice = "换好了：$name"
-                Toast.makeText(context, "换好了：$name", Toast.LENGTH_SHORT).show()
+                flash = "换好了：$name"
             }.onFailure { failure ->
                 error = failure.message ?: "这个文件用不了，换一个试试"
             }
@@ -161,7 +146,6 @@ fun MascotSettingsScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         busy = true
         error = null
-        notice = null
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -213,269 +197,15 @@ fun MascotSettingsScreen(
                         VelaMascotOverlay.reloadCurrentSkin()
                     }
                 }
-                notice = "新皮肤已经选好了：$name"
-                Toast.makeText(context, "新皮肤已经选好了：$name", Toast.LENGTH_SHORT).show()
+                flash = "新皮肤已经选好了：$name"
             }.onFailure { failure ->
                 error = failure.message ?: "这个皮肤包用不了，换一个试试"
             }
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = VelaSpacing.lg, vertical = VelaSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Text(
-            text = "让奶龙待在屏幕边上：不挡字，进微信和支付应用会自动隐身。",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.textSecondary,
-        )
-
-        val nailongPreview = remember(context) { loadNailongFirstFrame(context) }
-        // Built-in Nailong preview: static + animated, side by side.
-        VelaCard(contentPadding = PaddingValues(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "奶龙桌宠（默认）",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PreviewTile(
-                    label = "静态",
-                    modifier = Modifier.weight(1f),
-                ) { _ ->
-                    if (nailongPreview != null) {
-                        Image(
-                            bitmap = nailongPreview,
-                            contentDescription = "奶龙静态预览",
-                            modifier = Modifier.fillMaxSize().padding(6.dp),
-                        )
-                    } else {
-                        MintDragon(progress = 0f, bob = 0f, modifier = Modifier.fillMaxSize())
-                    }
-                }
-                PreviewTile(
-                    label = "动态",
-                    modifier = Modifier.weight(1f),
-                ) { bob ->
-                    if (nailongPreview != null) {
-                        Image(
-                            bitmap = nailongPreview,
-                            contentDescription = "奶龙动态预览",
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(6.dp)
-                                .graphicsLayer {
-                                    translationY = -bob * 6f
-                                    scaleY = 1f + bob * 0.04f
-                                },
-                        )
-                    } else {
-                        MintDragon(progress = bob, modifier = Modifier.fillMaxSize())
-                    }
-                }
-            }
-        }
-
-        // Custom skin card
-        VelaCard(contentPadding = PaddingValues(14.dp)) {
-            Text(
-                text = "自定义换肤",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.textPrimary,
-            )
-            Text(
-                text = "换成本地动图或桌宠皮肤包，只保存在这台手机里。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-            )
-            if (settings.hasCustomSkin) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.bgCanvas,
-                    border = BorderStroke(1.dp, colors.outlineSubtle),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (settings.customSkinKind == "GIF" || settings.customSkinKind == "WEBP") {
-                            CustomAnimatedSkinPreview(
-                                uri = settings.customSkinUri,
-                                modifier = Modifier
-                                    .size(58.dp)
-                                    .background(colors.surfaceElevated, RoundedCornerShape(12.dp)),
-                            )
-                        } else {
-                            Surface(shape = RoundedCornerShape(12.dp), color = colors.surfaceElevated, modifier = Modifier.size(58.dp)) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    V05Tag(text = "皮肤包", container = Color.Transparent, content = colors.textSecondary)
-                                }
-                            }
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = settings.customSkinName.ifBlank { "自定义皮肤" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.textPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = when (settings.customSkinKind) {
-                                    "GIF", "WEBP" -> "本地动图 · 仅保存在本机"
-                                    else -> "本地皮肤包 · 仅保存在本机"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
-                            )
-                        }
-                    }
-                }
-            }
-            OutlinedButton(
-                onClick = { if (!busy) imagePicker.launch(arrayOf("image/*")) },
-                enabled = !busy,
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-            ) { Text("选择本地动图") }
-            OutlinedButton(
-                onClick = { if (!busy) packPicker.launch(arrayOf("*/*")) },
-                enabled = !busy,
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-            ) { Text("选择桌宠皮肤包") }
-            if (busy) {
-                Text(
-                    text = "正在检查这个文件…",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary,
-                )
-            }
-            error?.let { message ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.dangerContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.danger,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    )
-                }
-            }
-            notice?.let { message ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.surfaceElevated,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textPrimary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    )
-                }
-            }
-            if (settings.hasCustomSkin) {
-                TextButton(
-                    onClick = {
-                        controller.resetMascotSkin()
-                        notice = "已经换回默认的奶龙桌宠"
-                        error = null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("恢复默认奶龙") }
-            }
-        }
-
-        // Switches card
-        VelaCard(contentPadding = PaddingValues(14.dp)) {
-            SettingSwitchRow(
-                title = "打开桌面悬浮萌宠",
-                subtitle = "首次使用需要按提示开启辅助服务。",
-                checked = settings.enabled,
-                onCheckedChange = { controller.setMascotEnabled(it) },
-            )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("桌宠大小", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                VelaSegmentedControl(
-                    options = MascotSize.entries.map { it.label },
-                    selectedIndex = MascotSize.entries.indexOf(settings.size),
-                    onSelect = { index -> controller.setMascotSize(MascotSize.entries[index]) },
-                )
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
-            SettingSwitchRow(
-                title = "贴边半隐",
-                subtitle = "松手后靠边藏起一半，拖一下就能拉出来。",
-                checked = settings.edgeHide,
-                onCheckedChange = { controller.setMascotEdgeHide(it) },
-            )
-        }
-
-        Spacer(Modifier.height(16.dp))
-    }
-}
-
-@Composable
-private fun SettingSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val colors = VelaThemeTokens.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = null,
-            modifier = Modifier.semantics { contentDescription = title },
-        )
-    }
-}
-
-@Composable
-private fun PreviewTile(
-    label: String,
-    modifier: Modifier = Modifier,
-    content: @Composable (Float) -> Unit,
-) {
-    val colors = VelaThemeTokens.colors
-    val transition = rememberInfiniteTransition(label = "mintDragonPreview")
+    val nailongPreview = remember(context) { loadNailongFirstFrame(context) }
+    val transition = rememberInfiniteTransition(label = "mascotPreview")
     val bob by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -485,33 +215,177 @@ private fun PreviewTile(
         ),
         label = "bob",
     )
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surfaceElevated,
-        border = BorderStroke(1.dp, colors.outlineSubtle),
-    ) {
+
+    Box(modifier = modifier.fillMaxSize().background(colors.bgCanvas)) {
         Column(
-            modifier = Modifier.padding(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(top = 6.dp, bottom = 36.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(112.dp),
-                contentAlignment = Alignment.Center,
+            VelaGroupLabel(text = "奶龙桌宠", topPadding = 4.dp)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = colors.surfaceCard,
             ) {
-                content(bob)
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(150.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (nailongPreview != null) {
+                            Image(
+                                bitmap = nailongPreview,
+                                contentDescription = "奶龙预览",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(8.dp)
+                                    .graphicsLayer {
+                                        translationY = -bob * 5f
+                                        scaleY = 1f + bob * 0.03f
+                                    },
+                            )
+                        } else {
+                            MintDragon(progress = bob, modifier = Modifier.fillMaxSize())
+                        }
+                    }
+                    Text(
+                        text = "默认奶龙",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                    )
+                }
             }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Medium,
-                color = colors.textSecondary,
-                textAlign = TextAlign.Center,
+
+            if (settings.hasCustomSkin) {
+                VelaGroupLabel(text = "当前皮肤", topPadding = 20.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (settings.customSkinKind == "GIF" || settings.customSkinKind == "WEBP") {
+                        CustomAnimatedSkinPreview(
+                            uri = settings.customSkinUri,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surfaceElevated),
+                        )
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surfaceElevated,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                V05Tag(text = "皮肤包", container = Color.Transparent, content = colors.textSecondary)
+                            }
+                        }
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = settings.customSkinName.ifBlank { "自定义皮肤" },
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (settings.customSkinKind == "GIF" || settings.customSkinKind == "WEBP") "本地动图" else "本地皮肤包",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+            }
+
+            VelaGroupLabel(text = "自定义换肤", topPadding = 22.dp)
+            VelaRow(
+                glyph = "image",
+                title = "选择本地动图",
+                onClick = { if (!busy) imagePicker.launch(arrayOf("image/*")) },
             )
+            VelaHairline(startIndent = 35.dp)
+            VelaRow(
+                glyph = "folder",
+                title = "选择桌宠皮肤包",
+                onClick = { if (!busy) packPicker.launch(arrayOf("*/*")) },
+            )
+            if (settings.hasCustomSkin) {
+                VelaHairline(startIndent = 35.dp)
+                VelaRow(
+                    glyph = "close",
+                    title = "恢复默认奶龙",
+                    onClick = {
+                        controller.resetMascotSkin()
+                        error = null
+                        flash = "已经换回默认的奶龙桌宠"
+                    },
+                    showChevron = false,
+                )
+            }
+            if (busy) {
+                Text(
+                    text = "正在检查这个文件…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+                )
+            }
+            error?.let { message ->
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.danger,
+                    modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+                )
+            }
+
+            VelaGroupLabel(text = "显示", topPadding = 22.dp)
+            VelaSwitchRow(
+                title = "打开桌面悬浮萌宠",
+                checked = settings.enabled,
+                onCheckedChange = { controller.setMascotEnabled(it) },
+            )
+            VelaHairline()
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 10.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "桌宠大小",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textSecondary,
+                )
+                VelaSegmentedControl(
+                    options = MascotSize.entries.map { it.label },
+                    selectedIndex = MascotSize.entries.indexOf(settings.size),
+                    onSelect = { index -> controller.setMascotSize(MascotSize.entries[index]) },
+                )
+            }
+            VelaHairline()
+            VelaSwitchRow(
+                title = "贴边半隐",
+                checked = settings.edgeHide,
+                onCheckedChange = { controller.setMascotEdgeHide(it) },
+            )
+            Spacer(Modifier.height(12.dp))
         }
+
+        VelaFloatingToast(
+            message = flash,
+            onDismiss = { flash = null },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 }
 
