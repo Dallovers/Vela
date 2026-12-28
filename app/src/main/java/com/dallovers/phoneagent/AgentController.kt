@@ -108,7 +108,6 @@ class AgentController(
     private var notificationUrgent: Boolean? = null
     private var questionWindowEvent: String? = null
     private var reminderJob: Job? = null
-    private class ChatPhoneHandoff(val goal: String) : Exception()
     private val returnToChatAfterPhone = mutableSetOf<String>()
     private var pendingPhoneHandoff: Pair<String, ModelSettings>? = null
     /** 界面是否在前台。只有前台且正看着这条会话时才不打扰。 */
@@ -872,7 +871,7 @@ class AgentController(
                     if (!state.value.connected) {
                         ProactivePhoneOutcome.Failed("本机操作服务还没连上，先到「手机操控」打开本机操作服务再试")
                     } else {
-                        throw ChatPhoneHandoff(goal.ifBlank { task.title })
+                        throw ChatPhoneHandoffException(goal.ifBlank { task.title })
                     }
                 }
                 val answer = try {
@@ -890,7 +889,7 @@ class AgentController(
                             phoneExecutor = phoneExecutor,
                         )
                     }
-                } catch (handoff: ChatPhoneHandoff) {
+                } catch (handoff: ChatPhoneHandoffException) {
                     // Model analyzed the request and determined phone operation is truly needed:
                     // seamlessly hand this task over to PHONE execution, then restore CHAT mode when done.
                     val cleanGoal = handoff.goal.trim().take(400)
@@ -900,10 +899,16 @@ class AgentController(
                             status = SessionStatus.READY,
                             notice = "",
                             tasks = s.tasks.map { t ->
-                                if (t.id == task.id) t.copy(
-                                    status = TaskStatus.TODO,
-                                    completion = cleanGoal.ifBlank { t.completion },
-                                ) else t
+                                if (t.id == task.id) {
+                                    val cleanedProgress = t.progress.filterNot { it.action == "tool:$PROACTIVE_PHONE_TOOL_NAME" }
+                                    val dropped = t.progress.size - cleanedProgress.size
+                                    t.copy(
+                                        status = TaskStatus.TODO,
+                                        completion = cleanGoal.ifBlank { t.completion },
+                                        progress = cleanedProgress,
+                                        stepsTaken = (t.stepsTaken - dropped).coerceAtLeast(0),
+                                    )
+                                } else t
                             },
                         )
                     }

@@ -70,6 +70,13 @@ interface ProactiveChatDelegate {
     ): ProactiveChatReply
 }
 
+/**
+ * Control-flow signal thrown by [ProactivePhoneToolExecutor] when a CHAT session wants to hand
+ * off a `run_phone_task` call directly to the full PHONE agent loop instead of executing inline.
+ * Must NOT be caught and converted to [ProactivePhoneOutcome.Failed] by [ProactiveChatRunner].
+ */
+internal class ChatPhoneHandoffException(val goal: String) : Exception("chat_phone_handoff")
+
 /** Outcome of a phone task run in place from the Proactive Chat stream. */
 sealed interface ProactivePhoneOutcome {
     data class Done(val summary: String) : ProactivePhoneOutcome
@@ -487,6 +494,8 @@ internal class ProactiveChatRunner(
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (handoff: ChatPhoneHandoffException) {
+            throw handoff
         } catch (error: Exception) {
             ProactivePhoneOutcome.Failed(error.message?.take(160) ?: "手机操作中断")
         }
@@ -540,7 +549,7 @@ internal class ProactiveChatRunner(
                             "goal",
                             JSONObject()
                                 .put("type", "string")
-                                .put("description", "完整、可执行的手机操作目标，带上必要的对象与上文指代，例如“打开学习通查看有没有新作业”“打开设置看看 Wi-Fi 状态”“打开微信给张敬哲发消息：高数作业一点没写”"),
+                                .put("description", "完整、可执行的手机操作目标，带上必要的对象与上文指代，例如“打开学习通查看有没有新作业”“打开设置看看 Wi-Fi 状态”“打开小红书搜一下周末去哪玩”（严禁操作微信或金融应用）"),
                         ),
                     )
                     .put("required", JSONArray().put("goal"))

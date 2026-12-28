@@ -73,13 +73,18 @@ internal object ExecutionTraceSummary {
         if (task.attachments.isNotEmpty()) {
             parts += formatAttachmentHeadline(task.attachments)
         }
-        val toolSteps = task.progress.count { it.action.startsWith("tool:") }
-        val phoneSteps = maxOf(task.stepsTaken - toolSteps, task.progress.count { !it.action.startsWith("tool:") })
+        val fileToolSteps = task.progress.count { it.action.startsWith("tool:") && it.action != "tool:run_phone_task" }
+        val phoneToolSteps = task.progress.count { it.action == "tool:run_phone_task" }
+        val totalToolSteps = fileToolSteps + phoneToolSteps
+        val phoneSteps = maxOf(task.stepsTaken - totalToolSteps, task.progress.count { !it.action.startsWith("tool:") })
         val running = task.status == TaskStatus.RUNNING
         val channelPrefix = if (preferSecondary || secondaryActive) "副屏" else "手机"
 
-        if (toolSteps > 0) {
-            parts += if (running && phoneSteps == 0) "正在调用文件工具 ($toolSteps)" else "调用 ${toolSteps} 次文件工具"
+        if (fileToolSteps > 0) {
+            parts += if (running && phoneSteps == 0) "正在调用文件工具 ($fileToolSteps)" else "调用 ${fileToolSteps} 次文件工具"
+        }
+        if (phoneToolSteps > 0 && phoneSteps == 0) {
+            parts += if (running) "正在准备${channelPrefix}操作" else "调用 ${phoneToolSteps} 次${channelPrefix}操作"
         }
         if (phoneSteps > 0) {
             val latest = task.progress.lastOrNull { !it.action.startsWith("tool:") }

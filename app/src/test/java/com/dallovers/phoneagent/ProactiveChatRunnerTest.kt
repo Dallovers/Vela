@@ -582,6 +582,35 @@ class ProactiveChatRunnerTest {
     }
 
     @Test
+    fun chatPhoneHandoffExceptionPropagatesOutOfRunnerWithoutBeingSwallowed() = runBlocking {
+        val script = ArrayDeque(
+            listOf(
+                outcome(calls = listOf(call("run_phone_task", """{"goal":"打开学习通查看未完成作业"}""")), finish = "tool_calls"),
+                outcome(text = "不应进入第二轮模型调用"),
+            ),
+        )
+        val runner = ProactiveChatRunner { _, _, _ -> script.removeFirst() }
+        val executor = ProactivePhoneToolExecutor { goal, _, _ ->
+            throw ChatPhoneHandoffException(goal)
+        }
+        var caught: ChatPhoneHandoffException? = null
+        try {
+            runner.run(
+                chatWithSystem("去学习通看看有没有没完成的作业"),
+                settings,
+                null,
+                {},
+                {},
+                phoneExecutor = executor,
+            )
+        } catch (handoff: ChatPhoneHandoffException) {
+            caught = handoff
+        }
+        assertEquals("打开学习通查看未完成作业", caught?.goal)
+        assertEquals(1, script.size)
+    }
+
+    @Test
     fun phoneToolExceptionBecomesFailedResultInsteadOfCrashing() = runBlocking {
         val bodies = mutableListOf<JSONObject>()
         val script = ArrayDeque(
