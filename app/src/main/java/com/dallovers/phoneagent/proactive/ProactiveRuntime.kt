@@ -22,6 +22,10 @@ import com.dallovers.phoneagent.autonomy.ImapMailConfig
 import com.dallovers.phoneagent.autonomy.ImapMailReader
 import com.dallovers.phoneagent.autonomy.ImapReadResult
 import com.dallovers.phoneagent.autonomy.MemoryCandidate
+import com.dallovers.phoneagent.autonomy.OpenClawIntent
+import com.dallovers.phoneagent.autonomy.OpenClawPhoneIntentRouter
+import com.dallovers.phoneagent.autonomy.OpenClawPhoneRouteDecision
+import com.dallovers.phoneagent.autonomy.OpenClawScreenPreference
 import com.dallovers.phoneagent.autonomy.toProactiveSignal
 import com.dallovers.phoneagent.overlay.VelaMascotOverlay
 import com.dallovers.phoneagent.autonomy.SensitiveAppShield
@@ -200,11 +204,22 @@ object ProactiveRuntime {
                     val id = signal.dedupKey
                     if (weChatBotProcessedIds.add(id)) {
                         val userText = msg.text.trim()
-                        // v0.8: WeChat OpenClaw messages that ask Vela to operate the phone are
-                        // routed to the real phone agent (protected apps politely refused) and
-                        // never become noisy hub cards.
-                        val phoneRoute = if (ingested == null) OpenClawPhoneTaskRouter.route(userText) else OpenClawPhoneRoute.Chat
-                        val shouldTrackInHub = phoneRoute is OpenClawPhoneRoute.Chat &&
+                        // v0.8 + v13: WeChat OpenClaw messages are routed by Member C's
+                        // OpenClawPhoneIntentRouter (pure intent / screen / shield decision);
+                        // only plain chat is recorded into the hub as a lightweight card.
+                        val decision: OpenClawPhoneRouteDecision? = if (ingested == null) {
+                            val weChatForeground = runCatching { app.controller.isProtectedAppInForeground() }.getOrDefault(false)
+                            val secondaryReady = runCatching { app.secondaryEngine.currentStatus().available }.getOrDefault(false)
+                            OpenClawPhoneIntentRouter().parse(
+                                message = userText,
+                                weChatInForeground = weChatForeground,
+                                secondaryReady = secondaryReady,
+                            )
+                        } else {
+                            null
+                        }
+                        val chatOnly = decision == null || decision.intent == OpenClawIntent.CHAT_ONLY
+                        val shouldTrackInHub = chatOnly &&
                             shouldRecordWeChatMessageInHub(userText, ingested != null)
                         if (shouldTrackInHub && !app.proactiveStore.hasProposal(id)) {
                             val digest = signal.content.replace('\n', ' ').trim().take(160)
@@ -249,31 +264,25 @@ object ProactiveRuntime {
                             if (!quiet) runCatching { app.proactiveNotifications.notifyProposal(categorized) }
                         }
                         if (msg.fromUserId.isNotBlank() && msg.contextToken.isNotBlank()) {
-                            when (phoneRoute) {
-                                OpenClawPhoneRoute.Chat -> {
+                            when {
+                                decision == null || decision.intent == OpenClawIntent.CHAT_ONLY -> {
                                     val replyText = buildSmartWeChatBotReply(app, msg, ingested, now)
-                                    runCatching {
-                                        app.weChatBotClient.sendMessage(
-                                            botToken = token,
-                                            baseUrl = cfg.baseUrl,
-                                            toUserId = msg.fromUserId,
-                                            contextToken = msg.contextToken,
-                                            text = replyText,
-                                        )
+                                    // v13 contract: when WeChat is in the foreground the router forces
+                                    // mustDeferUntilExitWeChat and gives a natural confirmation line.
+                                    val confirmation = decision?.confirmation.orEmpty()
+                                    val merged = if (confirmation.isNotBlank() && !replyText.contains(confirmation)) {
+                                        "$confirmation\n$replyText"
+                                    } else {
+                                        replyText
                                     }
+                                    sendWeChatBotReply(app, msg.fromUserId, msg.contextToken, merged)
                                 }
-                                is OpenClawPhoneRoute.Refuse -> {
-                                    runCatching {
-                                        app.weChatBotClient.sendMessage(
-                                            botToken = token,
-                                            baseUrl = cfg.baseUrl,
-                                            toUserId = msg.fromUserId,
-                                            contextToken = msg.contextToken,
-                                            text = phoneRoute.reply,
-                                        )
-                                    }
+                                decision.intent == OpenClawIntent.BLOCKED_BY_SHIELD -> {
+                                    val refusal = decision.blockedReason.ifBlank { decision.confirmation }
+                                        .ifBlank { "这个涉及微信或金融应用，为了防风控我不能自动操作它们。" }
+                                    sendWeChatBotReply(app, msg.fromUserId, msg.contextToken, refusal)
                                 }
-                                is OpenClawPhoneRoute.Run -> handleOpenClawPhoneTask(app, msg, phoneRoute)
+                                else -> handleOpenClawPhoneTask(app, msg, userText, decision)
                             }
                         }
                     }
@@ -521,38 +530,51 @@ object ProactiveRuntime {
     }
 
     /**
-     * v0.8 WeChat OpenClaw → real phone task. Registers the request with
-     * [com.dallovers.phoneagent.AgentController.enqueuePhoneTaskAfterLeavingProtectedApp]:
-     *  - returns true while WeChat is in the foreground → reply that we will start as soon as
-     *    the owner leaves WeChat, then push the result back into this chat;
-     *  - returns false → the task runs right away and the result is pushed back when done.
+     * v0.8 + v13 WeChat OpenClaw → real phone task, driven by Member C's
+     * [OpenClawPhoneIntentRouter] decision:
+     *  - [OpenClawIntent.EXECUTE_PHONE] only; the router already refused shielded targets;
+     *  - [OpenClawPhoneRouteDecision.confirmation] is sent first as the natural ack;
+     *  - [OpenClawPhoneRouteDecision.canExecuteNow] runs now; [OpenClawPhoneRouteDecision.mustDeferUntilExitWeChat]
+     *    registers with [com.dallovers.phoneagent.AgentController.enqueuePhoneTaskAfterLeavingProtectedApp]
+     *    so the task starts once the owner leaves WeChat, and the result is pushed back into the chat;
+     *  - secondary display missing (`canExecuteNow == false`, no defer flag) only sends the router's
+     *    「后台副屏还没连上…」 hint and does not touch the phone.
      */
     private fun handleOpenClawPhoneTask(
         app: AgentApplication,
         msg: ClawBotInboundMessage,
-        route: OpenClawPhoneRoute.Run,
+        userText: String,
+        decision: OpenClawPhoneRouteDecision,
     ) {
         val toUserId = msg.fromUserId
         val contextToken = msg.contextToken
-        val channelLabel = if (route.channel == ExecutionChannel.SECONDARY_DISPLAY) "副屏" else "主屏"
-        val deferred = runCatching {
+        val channel = openClawChannel(decision.screenPreference)
+        val channelLabel = channelLabel(channel)
+        if (decision.confirmation.isNotBlank()) {
+            sendWeChatBotReply(app, toUserId, contextToken, decision.confirmation)
+        }
+        if (!decision.canExecuteNow && !decision.mustDeferUntilExitWeChat) {
+            return
+        }
+        runCatching {
             app.controller.enqueuePhoneTaskAfterLeavingProtectedApp(
-                request = route.request,
+                request = userText.trim().take(500),
                 context = "来自微信官方助手的手机任务（$channelLabel）",
-                forceChannel = route.channel,
+                forceChannel = channel,
             ) { outcome ->
                 val resultText = formatOpenClawPhoneOutcome(outcome, channelLabel)
                 scope.launch {
                     runCatching { sendWeChatBotReply(app, toUserId, contextToken, resultText) }
                 }
             }
-        }.getOrDefault(false)
-        val ack = if (deferred) {
-            "收到！为防微信风控，等你切出微信（回桌面或切其他 App）后我马上在${channelLabel}帮你办，办完把结果发回这里～"
-        } else {
-            "收到！我马上在${channelLabel}帮你办，办完把结果发回这里～"
+        }.onFailure { error ->
+            sendWeChatBotReply(
+                app,
+                toUserId,
+                contextToken,
+                "这次没办成：${error.message?.take(120) ?: "任务没排上"}",
+            )
         }
-        sendWeChatBotReply(app, toUserId, contextToken, ack)
     }
 
     private fun sendWeChatBotReply(
@@ -581,6 +603,8 @@ object ProactiveRuntime {
         val app = context.applicationContext as? AgentApplication ?: return false
         val pkg = proposal.sourceApp.trim()
         if (pkg.isBlank() || pkg == "com.tencent.mm" || SensitiveAppShield.isProtectedFromAutomation(pkg)) return false
+        // v13: C's NotificationExcerptFormatter is the single source of truth for peek eligibility.
+        if (NotificationDryGoods.fromProposal(proposal)?.canOfferSecondaryPeek != true) return false
         if (proposal.reconSteps > 0 || proposal.mayHaveClearedOriginUnread) return false
         val ready = runCatching { app.secondaryEngine.currentStatus().available }.getOrDefault(false)
         if (!ready) return false
@@ -1225,67 +1249,16 @@ object ProactiveRuntime {
     private const val MAX_RECON_PER_EMISSION = 3
 }
 
-/** Result of routing one WeChat OpenClaw message: normal chat, gentle refusal, or a real phone task. */
-internal sealed interface OpenClawPhoneRoute {
-    data object Chat : OpenClawPhoneRoute
-    data class Refuse(val reply: String) : OpenClawPhoneRoute
-    data class Run(val request: String, val channel: ExecutionChannel) : OpenClawPhoneRoute
-}
-
-/**
- * v0.8 WeChat OpenClaw → phone-task router (pure, JVM-tested):
- *  - ordinary chat / questions stay in [OpenClawPhoneRoute.Chat];
- *  - phone-operation requests that mention WeChat or a finance/payment target get a gentle
- *    hard refusal and are never enqueued;
- *  - explicit「主屏」runs on [ExecutionChannel.MAIN_SCREEN]; default /「副屏」prefers
- *    [ExecutionChannel.SECONDARY_DISPLAY] so the main screen stays undisturbed.
- */
-internal object OpenClawPhoneTaskRouter {
-    const val REFUSAL_REPLY =
-        "这个涉及微信或金融应用，为了防风控我不能自动操作它们；换成别的 App 我马上帮你办。"
-
-    private val PROTECTED_TARGETS = listOf(
-        "微信", "wechat", "weixin", "支付宝", "alipay", "云闪付", "银行", "网银", "金融", "支付",
-        "付款", "转账", "红包", "信用卡", "花呗", "借呗", "理财", "证券", "股票", "贷款", "钱包", "余额宝",
-    )
-    private val PHONE_TRIGGERS = listOf(
-        Regex("(帮我|请|麻烦|你去|你|去|再)(打开|点开|点一下|点击|进入|操作|启动|切换|下载|安装)"),
-        Regex("(打开|点开|启动|切到|切回|进入).{0,10}(App|app|应用|软件|设置|页面|网页|链接)"),
-        Regex("在手机上|操作手机|用手机|手机上帮我"),
-        Regex("(帮我|请|麻烦)?(签个到|签到|打卡|截个屏|截屏|截图发我)"),
-        Regex("^(打开|点开|启动|切到|进入)"),
-        Regex("(设|定)(个|一下)?闹钟"),
-        Regex("(帮我|请|麻烦)(把|将).{0,16}(打开|关掉|关了|设成|调成|改成|切换到|调高|调低|调到)"),
-        Regex("(帮我把|把).{0,10}(亮度|音量|字体大小|壁纸|铃声|蓝牙|WiFi|无线|飞行模式|热点|静音|震动)"),
-        Regex("(帮我|请|麻烦).{0,14}(发|回)(个|一条|条)?(微信|消息|短信|邮件)"),
-        Regex("(在|用).{0,6}(微信|QQ|钉钉|学习通|App|应用).{0,12}(发|回|点|打开|看|查|交|提交|签到|领)"),
-        Regex("^(去|到).{1,10}(帮我看|看一下|查一下|签到|打卡|领|交|提交|预约)"),
-    )
-
-    fun route(text: String): OpenClawPhoneRoute {
-        val clean = text.trim()
-        if (clean.isEmpty()) return OpenClawPhoneRoute.Chat
-        if (PHONE_TRIGGERS.none { it.containsMatchIn(clean) }) return OpenClawPhoneRoute.Chat
-        if (hitsProtectedTarget(clean)) return OpenClawPhoneRoute.Refuse(REFUSAL_REPLY)
-        return OpenClawPhoneRoute.Run(request = clean.take(500), channel = parseChannel(clean))
+/** Maps C's v13 screen preference onto the execution channel used by the phone agent. */
+internal fun openClawChannel(preference: OpenClawScreenPreference): ExecutionChannel =
+    if (preference == OpenClawScreenPreference.PRIMARY) {
+        ExecutionChannel.MAIN_SCREEN
+    } else {
+        ExecutionChannel.SECONDARY_DISPLAY
     }
 
-    fun hitsProtectedTarget(text: String): Boolean {
-        val lower = text.lowercase(Locale.ROOT)
-        return PROTECTED_TARGETS.any { lower.contains(it) }
-    }
-
-    fun parseChannel(text: String): ExecutionChannel {
-        val noSecondary = Regex("(别|不要|不用|别用|不)用?副屏").containsMatchIn(text)
-        val noMain = Regex("(别|不要|不用|别用|不)用?主屏").containsMatchIn(text)
-        return when {
-            noSecondary -> ExecutionChannel.MAIN_SCREEN
-            noMain -> ExecutionChannel.SECONDARY_DISPLAY
-            text.contains("主屏") && !text.contains("副屏") -> ExecutionChannel.MAIN_SCREEN
-            else -> ExecutionChannel.SECONDARY_DISPLAY
-        }
-    }
-}
+private fun channelLabel(channel: ExecutionChannel): String =
+    if (channel == ExecutionChannel.SECONDARY_DISPLAY) "副屏" else "主屏"
 
 /** Owner-facing result line pushed back into the WeChat OpenClaw chat after a phone task. */
 internal fun formatOpenClawPhoneOutcome(outcome: ProactivePhoneOutcome, channelLabel: String): String = when (outcome) {

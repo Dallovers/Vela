@@ -86,7 +86,6 @@ import com.dallovers.phoneagent.ProactivePhoneOutcome
 import com.dallovers.phoneagent.ProactivePhoneRunner
 import com.dallovers.phoneagent.ProactiveToolStep
 import com.dallovers.phoneagent.GlobalAutonomyRuntime
-import com.dallovers.phoneagent.autonomy.SensitiveAppShield
 import com.dallovers.phoneagent.autonomy.WatchdogCreationResult
 import com.dallovers.phoneagent.autonomy.WatchdogStatus
 import com.dallovers.phoneagent.autonomy.WatchdogTask
@@ -1264,12 +1263,13 @@ fun ProactiveHubScreen(
                                         }
                                     }
                                 } else null,
-                                // v0.8 folded-notice shortcut: only non-WeChat / non-finance apps get it.
+                                // v0.8 + v13 folded-notice shortcut: only C's shield verdict (never
+                                // WeChat / finance, never the wxbot pseudo-source) allows a peek.
                                 onSecondaryPeek = linked?.takeIf { proposal ->
-                                    NotificationDryGoods.fromProposal(proposal)?.folded == true &&
+                                    val dry = NotificationDryGoods.fromProposal(proposal)
+                                    dry != null && dry.folded && dry.canOfferSecondaryPeek &&
                                         proposal.reconSteps == 0 &&
-                                        !proposal.mayHaveClearedOriginUnread &&
-                                        canPeekFromSecondary(proposal)
+                                        !proposal.mayHaveClearedOriginUnread
                                 }?.let { proposal ->
                                     {
                                         if (ProactiveRuntime.requestSecondaryPeek(context, proposal)) {
@@ -4359,14 +4359,6 @@ private fun clockLabel(timestamp: Long): String =
 private fun formatShortTime(timestamp: Long): String =
     SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))
 
-
-/** True only for regular apps: WeChat and finance/payment targets never offer a peek button. */
-private fun canPeekFromSecondary(proposal: ProactiveProposal): Boolean {
-    val pkg = proposal.sourceApp.trim()
-    if (pkg.length < 3 || !pkg.contains('.') || pkg == "com.tencent.mm") return false
-    if (proposal.directSource == "wxbot") return false
-    return !SensitiveAppShield.isProtectedFromAutomation(pkg)
-}
 
 /** Highlights deadline / pickup code / location spans inside the raw notification excerpt. */
 private fun highlightDryGoods(excerpt: DryGoodsExcerpt, highlightColor: Color): AnnotatedString {
