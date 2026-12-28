@@ -1,11 +1,13 @@
 package com.dallovers.phoneagent.overlay
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -24,6 +26,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputType
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -32,11 +35,16 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.view.animation.DecelerateInterpolator
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.dallovers.phoneagent.AgentApplication
+import com.dallovers.phoneagent.ComposerDictation
+import com.dallovers.phoneagent.ProactivePhoneOutcome
 import com.dallovers.phoneagent.MainActivity
 import com.dallovers.phoneagent.R
 import com.dallovers.phoneagent.autonomy.MascotSkinManifest
@@ -57,8 +65,13 @@ import com.dallovers.phoneagent.proactive.ProactiveSignalPolicy
 import com.dallovers.phoneagent.proactive.ReconConfig
 import com.dallovers.phoneagent.proactive.SignalSource
 import com.dallovers.phoneagent.proactive.WebSnippetPolicy
+import com.dallovers.phoneagent.secondary.ExecutionChannel
 import com.dallovers.phoneagent.ui.theme.overlayPalette
 import com.dallovers.phoneagent.v05.MascotSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.time.ZonedDateTime
 import kotlin.math.roundToInt
 
@@ -101,6 +114,18 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
     private var actionAnimator: ValueAnimator? = null
     private var lastSnapshot = ScreenSnapshot("", "", "", emptyList())
     private var lastPanelKind: String = ""
+    // v0.8: in-place mini composer + compact task bubble owned by the mascot.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var composerInput: EditText? = null
+    private var composerVoiceButton: TextView? = null
+    private var composerVoiceHint: TextView? = null
+    private var dictation: ComposerDictation? = null
+    private var dictationTicker: Runnable? = null
+    private var taskBubbleRoot: View? = null
+    private var taskBubbleTitle: TextView? = null
+    private var taskBubbleBody: TextView? = null
+    private var taskBubbleSeq = 0
+    private val taskBubbleDismissRunnable = Runnable { removeTaskBubble() }
 
     private val baseMascotWidth = dp(76)
     private val baseMascotHeight = dp(82)
@@ -179,6 +204,9 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
         if (active === this) active = null
         handler.removeCallbacksAndMessages(null)
         actionAnimator?.cancel()
+        removeTaskBubble()
+        runCatching { dictation?.cancel() }
+        dictation = null
         removePanel()
         removeMascotView()
         cancelRecallNotification(service)
@@ -211,7 +239,11 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
     fun setScreenOn(on: Boolean) {
         if (screenOn == on) return
         screenOn = on
-        if (!on) removePanel()
+        if (!on) {
+            removeTaskBubble()
+            runCatching { dictation?.cancel() }
+            removePanel()
+        }
         applyMood()
     }
 
@@ -219,7 +251,11 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
         val nowQuiet = runCatching { QuietHours.contains(quietHours, System.currentTimeMillis()) }.getOrDefault(false)
         if (quiet == nowQuiet) return
         quiet = nowQuiet
-        if (nowQuiet) removePanel()
+        if (nowQuiet) {
+            removeTaskBubble()
+            runCatching { dictation?.cancel() }
+            removePanel()
+        }
         applyMood()
     }
 
@@ -231,6 +267,8 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
             if (!attached) return@post
             if (suppressed) {
                 cancelHalfHide()
+                removeTaskBubble()
+                runCatching { dictation?.cancel() }
                 removePanel()
                 removeMascotView()
             } else if (!hiddenByUser && mascotView == null) {
@@ -266,6 +304,8 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
     /** Rotation / window-size change: drop any open panel and keep the mascot on screen. */
     fun refreshPosition() {
         handler.post {
+            removeTaskBubble()
+            runCatching { dictation?.cancel() }
             removePanel()
             val view = mascotView ?: return@post
             val params = mascotParams ?: return@post
@@ -585,30 +625,46 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
         }
     }
 
-    private fun showPanel(column: LinearLayout, kind: String) {
+    private fun showPanel(
+        column: LinearLayout,
+        kind: String,
+        width: Int = panelWidth,
+        estimatedHeight: Int = dp(250),
+    ) {
         removePanel()
         lastPanelKind = kind
         val bounds = wm.currentWindowMetrics.bounds
         val mascotY = mascotParams?.y ?: (bounds.height() / 2)
-        val estimatedHeight = dp(250)
         val y = if (mascotY > bounds.height() / 2) {
             (mascotY - estimatedHeight).coerceAtLeast(dp(40))
         } else {
             (mascotY + mascotHeight + dp(8)).coerceAtMost((bounds.height() - estimatedHeight).coerceAtLeast(dp(40)))
         }
-        val x = if (dockedLeft || mascotParams == null) dp(12) else (bounds.width() - panelWidth - dp(12)).coerceAtLeast(dp(12))
-        val params = WindowManager.LayoutParams(
-            panelWidth,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        val x = if (dockedLeft || mascotParams == null) dp(12) else (bounds.width() - width - dp(12)).coerceAtLeast(dp(12))
+        // The mini composer must accept typing + IME, so it is the only focusable overlay panel;
+        // every other panel keeps the original NOT_FOCUSABLE behaviour.
+        val flags = if (kind == KIND_COMPOSER) {
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        } else {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        }
+        val params = WindowManager.LayoutParams(
+            width,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            flags,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             this.x = x
             this.y = y
+            if (kind == KIND_COMPOSER) {
+                softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+            }
         }
         val added = runCatching { wm.addView(column, params) }.isSuccess
         if (!added) return
@@ -620,9 +676,21 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
 
     private fun removePanel() {
         val root = panelRoot ?: return
+        val wasComposer = lastPanelKind == KIND_COMPOSER
         panelRoot = null
         panelOpen = false
         lastPanelKind = ""
+        if (wasComposer) {
+            composerInput = null
+            composerVoiceButton = null
+            composerVoiceHint = null
+            stopDictationTicker()
+            runCatching { dictation?.cancel() }
+            runCatching {
+                service.getSystemService(InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(root.windowToken, 0)
+            }
+        }
         runCatching { wm.removeView(root) }
         if (attached) {
             applyMood()
@@ -637,6 +705,7 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
             return
         }
         cancelHalfHide()
+        removeTaskBubble()
         val snapshot = readScreen()
         lastSnapshot = snapshot
         if (SensitiveAppShield.isProtectedFromAutomation(snapshot.packageName)) {
@@ -647,17 +716,475 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
             showPanel(column, KIND_ACTION)
             return
         }
-        showActionPanel(snapshot)
+        // v0.8: tap → in-place glass mini composer next to the mascot; never leaves the current app.
+        showMiniComposer(snapshot)
     }
 
-    private fun showActionPanel(snapshot: ScreenSnapshot) {
-        val column = panelColumn()
-        column.addView(panelHeader(if (snapshot.text.isBlank()) "先打开想让我看的页面，再点我" else "看到这一页了，想让我做什么？"))
-        column.addView(panelButton("总结这一页", emphasized = true) { summarizePage(snapshot) })
-        column.addView(panelButton("帮我盯着更新") { requestWatch(snapshot) })
-        column.addView(panelButton("记个提醒 / 加日历") { requestReminder(snapshot) })
-        column.addView(panelButton("直接问 Vela") { askVela(snapshot) })
-        showPanel(column, KIND_ACTION)
+    // ---------------------------------------------------------------------
+    // v0.8 in-place mini composer (副屏/主屏 pill + quick chips + typing / voice)
+    // ---------------------------------------------------------------------
+
+    private fun secondaryReady(): Boolean {
+        val app = service.application as? AgentApplication ?: return false
+        return runCatching { app.secondaryEngine.currentStatus().available }.getOrDefault(false)
+    }
+
+    private fun composerPrefersSecondary(): Boolean =
+        runCatching {
+            service.getSharedPreferences(PREFS_COMPOSER, Context.MODE_PRIVATE)
+                .getBoolean(KEY_PREFER_SECONDARY, true)
+        }.getOrDefault(true)
+
+    private fun pillDrawable(fill: Int, stroke: Int): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(999).toFloat()
+        setColor(fill)
+        if (stroke != 0) setStroke(dp(1).coerceAtLeast(1), stroke)
+    }
+
+    private fun showMiniComposer(snapshot: ScreenSnapshot) {
+        val dark = overlayDark()
+        val palette = overlayPalette(dark)
+        val onPrimary = if (dark) 0xFF111111.toInt() else 0xFFFFFFFF.toInt()
+        val column = panelColumn().apply { setPadding(dp(12), dp(10), dp(12), dp(12)) }
+        column.addView(panelHeader("让奶龙去办"))
+
+        // Row 1:「副屏 / 主屏」one-tap capsule + live gentle hint.
+        val channelRow = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        val secondaryPill = TextView(service).apply {
+            text = "副屏"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(dp(14), 0, dp(14), 0)
+            includeFontPadding = false
+            isClickable = true
+            isFocusable = true
+        }
+        val mainPill = TextView(service).apply {
+            text = "主屏"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(dp(14), 0, dp(14), 0)
+            includeFontPadding = false
+            isClickable = true
+            isFocusable = true
+        }
+        val channelHint = TextView(service).apply {
+            textSize = 11f
+            setTextColor(palette.textSecondary)
+            setPadding(dp(8), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        channelRow.addView(
+            secondaryPill,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)),
+        )
+        channelRow.addView(
+            mainPill,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply { leftMargin = dp(6) },
+        )
+        channelRow.addView(channelHint)
+        column.addView(channelRow)
+
+        fun refreshChannelUi() {
+            val secondary = composerPrefersSecondary()
+            val ready = secondaryReady()
+            secondaryPill.background = pillDrawable(
+                if (secondary) palette.brandPrimary else palette.surfaceElevated,
+                if (secondary) 0 else palette.outlineSubtle,
+            )
+            secondaryPill.setTextColor(if (secondary) onPrimary else palette.textPrimary)
+            mainPill.background = pillDrawable(
+                if (!secondary) palette.brandPrimary else palette.surfaceElevated,
+                if (!secondary) 0 else palette.outlineSubtle,
+            )
+            mainPill.setTextColor(if (!secondary) onPrimary else palette.textPrimary)
+            channelHint.text = when {
+                secondary && ready -> "在副屏办，不抢当前屏幕"
+                secondary -> "副屏还没连上，先用主屏办"
+                else -> "在主屏办，会占用当前屏幕"
+            }
+        }
+        fun chooseChannel(secondary: Boolean) {
+            runCatching {
+                service.getSharedPreferences(PREFS_COMPOSER, Context.MODE_PRIVATE)
+                    .edit().putBoolean(KEY_PREFER_SECONDARY, secondary).apply()
+            }
+            refreshChannelUi()
+            if (secondary && !secondaryReady()) toast("副屏还没连上，连上后用副屏；现在会先用主屏帮你办")
+        }
+        secondaryPill.setOnClickListener { chooseChannel(true) }
+        mainPill.setOnClickListener { chooseChannel(false) }
+        refreshChannelUi()
+
+        // Row 2: two high-frequency chips.
+        val chipRow = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        val quickChips: List<Pair<String, () -> String>> = listOf(
+            "总结这页" to { buildSummaryTask(snapshot) },
+            "记个提醒" to { buildReminderTask(snapshot) },
+        )
+        quickChips.forEach { (label, builder) ->
+            val chip = TextView(service).apply {
+                text = label
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(palette.textPrimary)
+                background = pillDrawable(palette.surfaceElevated, palette.outlineSubtle)
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { dispatchComposerTask(builder()) }
+            }
+            chipRow.addView(
+                chip,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    rightMargin = dp(8)
+                },
+            )
+        }
+        column.addView(chipRow)
+
+        // Row 3: compact text input + voice + send.
+        val inputRow = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        val input = EditText(service).apply {
+            hint = "打字派活，比如：打开学习通签到"
+            textSize = 14f
+            setTextColor(palette.textPrimary)
+            setHintTextColor(palette.textSecondary)
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            maxLines = 1
+            minHeight = dp(42)
+            includeFontPadding = false
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(palette.surfaceElevated)
+                setStroke(dp(1).coerceAtLeast(1), palette.outlineSubtle)
+            }
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
+                    dispatchComposerTask(text?.toString().orEmpty())
+                    true
+                } else false
+            }
+        }
+        composerInput = input
+        inputRow.addView(
+            input,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        val voiceButton = TextView(service).apply {
+            text = "语音"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(palette.textPrimary)
+            background = pillDrawable(palette.surfaceElevated, palette.outlineSubtle)
+            setPadding(dp(10), 0, dp(10), 0)
+            includeFontPadding = false
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(40),
+            ).apply { leftMargin = dp(6) }
+            setOnClickListener { toggleVoiceDictation() }
+        }
+        composerVoiceButton = voiceButton
+        inputRow.addView(voiceButton)
+        val sendButton = TextView(service).apply {
+            text = "发送"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(onPrimary)
+            setTypeface(typeface, Typeface.BOLD)
+            background = pillDrawable(palette.brandPrimary, 0)
+            setPadding(dp(12), 0, dp(12), 0)
+            includeFontPadding = false
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(40),
+            ).apply { leftMargin = dp(6) }
+            setOnClickListener { dispatchComposerTask(input.text?.toString().orEmpty()) }
+        }
+        inputRow.addView(sendButton)
+        column.addView(inputRow)
+
+        val voiceHint = TextView(service).apply {
+            textSize = 11f
+            setTextColor(palette.textSecondary)
+            setPadding(0, dp(6), 0, 0)
+            visibility = View.GONE
+        }
+        composerVoiceHint = voiceHint
+        column.addView(voiceHint)
+
+        showPanel(column, KIND_COMPOSER, width = dp(304), estimatedHeight = dp(214))
+        handler.postDelayed({
+            if (panelOpen && lastPanelKind == KIND_COMPOSER) {
+                composerInput?.requestFocus()
+                composerInput?.let { runCatching { service.getSystemService(InputMethodManager::class.java)?.showSoftInput(it, InputMethodManager.SHOW_IMPLICIT) } }
+            }
+        }, 180L)
+    }
+
+    private fun buildSummaryTask(snapshot: ScreenSnapshot): String {
+        if (snapshot.text.isBlank()) return "帮我看看当前页面，总结这一页的要点和要做的事。"
+        val app = if (snapshot.appLabel.isNotBlank()) "（${snapshot.appLabel}）" else ""
+        return "帮我总结这一页${app}的要点，列出截止时间、要交的东西和要做的事。页面文字：\n" + snapshot.text.take(1500)
+    }
+
+    private fun buildReminderTask(snapshot: ScreenSnapshot): String {
+        val title = snapshot.titleCandidate().trim().ifBlank { "当前页面上的事" }
+        val deadline = runCatching {
+            DeadlineParser.find(snapshot.text, ZonedDateTime.now())
+        }.getOrNull()
+        return if (deadline != null) {
+            "帮我记个提醒：「${title.take(40)}」，时间 ${deadline.dateLabel}。"
+        } else {
+            "帮我记个提醒：把「${title.take(40)}」记下来，时间我一会儿再定。"
+        }
+    }
+
+    private fun toggleVoiceDictation() {
+        val hint = composerVoiceHint ?: return
+        if (dictation?.active == true) {
+            runCatching { dictation?.stop() }
+            composerVoiceButton?.text = "转写中"
+            return
+        }
+        if (service.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            hint.visibility = View.VISIBLE
+            hint.text = "还没开麦克风权限：先到 Vela 里打开「麦克风」，就能语音派活。"
+            return
+        }
+        val d = dictation ?: runCatching {
+            ComposerDictation(service.applicationContext, scope) { _, _ -> }
+        }.getOrNull() ?: run {
+            hint.visibility = View.VISIBLE
+            hint.text = "语音暂时用不了，先打字派活吧。"
+            return
+        }.also { dictation = it }
+        composerVoiceButton?.text = "停止"
+        hint.visibility = View.VISIBLE
+        hint.text = "正在准备听写…"
+        d.start(
+            onText = { text ->
+                handler.post {
+                    stopDictationTicker()
+                    composerVoiceButton?.text = "语音"
+                    composerInput?.setText(text)
+                    val hintView = composerVoiceHint
+                    if (hintView != null) {
+                        hintView.visibility = View.VISIBLE
+                        hintView.text = "听清了：「${text.take(40)}」，正在派给奶龙…"
+                    }
+                    if (text.isNotBlank()) dispatchComposerTask(text)
+                }
+            },
+            onError = { message ->
+                handler.post {
+                    stopDictationTicker()
+                    composerVoiceButton?.text = "语音"
+                    val hintView = composerVoiceHint
+                    if (hintView != null) {
+                        hintView.visibility = View.VISIBLE
+                        hintView.text = message
+                    }
+                }
+            },
+        )
+        startDictationTicker()
+    }
+
+    private fun startDictationTicker() {
+        stopDictationTicker()
+        val ticker = object : Runnable {
+            override fun run() {
+                val d = dictation
+                val hint = composerVoiceHint
+                if (d == null || hint == null) return
+                if (!d.active) return
+                hint.text = listOf(d.phase, "${d.elapsedSeconds}秒", d.transcript.take(30))
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · ")
+                handler.postDelayed(this, 200L)
+            }
+        }
+        dictationTicker = ticker
+        handler.post(ticker)
+    }
+
+    private fun stopDictationTicker() {
+        dictationTicker?.let { handler.removeCallbacks(it) }
+        dictationTicker = null
+    }
+
+    private fun dispatchComposerTask(raw: String) {
+        val instruction = raw.trim()
+        if (instruction.isEmpty()) {
+            toast("先告诉我让奶龙办什么")
+            return
+        }
+        if (SensitiveAppShield.isProtectedFromAutomation(instruction) ||
+            instruction.contains("微信") || instruction.contains("WeChat", ignoreCase = true)
+        ) {
+            toast("微信和金融应用不能替你操作，换一个 App 吧")
+            return
+        }
+        val app = service.application as? AgentApplication
+        if (app == null) {
+            toast("Vela 还没准备好，稍后再试一下")
+            return
+        }
+        val wantsSecondary = composerPrefersSecondary()
+        val useSecondary = wantsSecondary && secondaryReady()
+        if (wantsSecondary && !useSecondary) toast("副屏还没连上，这次先用主屏帮你办")
+        val channel = if (useSecondary) ExecutionChannel.SECONDARY_DISPLAY else ExecutionChannel.MAIN_SCREEN
+        val channelLabel = if (useSecondary) "副屏" else "主屏"
+        // Leave the current app untouched: close the composer, show the compact bubble next to the mascot.
+        removePanel()
+        val seq = ++taskBubbleSeq
+        updateTaskBubble("奶龙正在${channelLabel}办…", instruction.take(70))
+        setWorking(true)
+        scope.launch {
+            val outcome = runCatching {
+                app.controller.executeProactivePhoneTask(
+                    request = instruction,
+                    context = "主人从桌面奶龙的原地悬浮输入条直接派活（${channelLabel}）",
+                    onStep = { step, summary ->
+                        handler.post {
+                            if (seq == taskBubbleSeq) {
+                                updateTaskBubble(
+                                    "奶龙正在${channelLabel}办（第 ${step} 步）",
+                                    summary.trim().take(90).ifBlank { instruction.take(70) },
+                                )
+                            }
+                        }
+                    },
+                    onQuestion = { question ->
+                        handler.post {
+                            if (seq == taskBubbleSeq) {
+                                updateTaskBubble("需要你确认一下", question.trim().take(170))
+                            }
+                        }
+                    },
+                    forceChannel = channel,
+                )
+            }.getOrElse { error ->
+                ProactivePhoneOutcome.Failed(error.message?.take(120) ?: "操作被打断")
+            }
+            handler.post {
+                if (seq != taskBubbleSeq) return@post
+                setWorking(false)
+                when (outcome) {
+                    is ProactivePhoneOutcome.Done -> {
+                        pulseHappy()
+                        val detail = outcome.summary.trim().take(180)
+                        updateTaskBubble(
+                            "办好了 · ${channelLabel}",
+                            detail.ifBlank { "「${instruction.take(40)}」已经办完了。" },
+                        )
+                    }
+                    is ProactivePhoneOutcome.Failed -> {
+                        val reason = outcome.message.trim().take(180)
+                        updateTaskBubble("没办成", reason.ifBlank { "这次没成功，再告诉我一次试试。" })
+                    }
+                }
+                handler.removeCallbacks(taskBubbleDismissRunnable)
+                handler.postDelayed(taskBubbleDismissRunnable, TASK_BUBBLE_LINGER_MS)
+            }
+        }
+    }
+
+    private fun updateTaskBubble(title: String, body: String) {
+        handler.removeCallbacks(taskBubbleDismissRunnable)
+        if (taskBubbleRoot != null) {
+            taskBubbleTitle?.text = title
+            taskBubbleBody?.text = body
+            return
+        }
+        val palette = overlayPalette(overlayDark())
+        val column = panelColumn().apply { setPadding(dp(12), dp(10), dp(12), dp(12)) }
+        val header = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleView = TextView(service).apply {
+            text = title
+            textSize = 13f
+            setTextColor(palette.textPrimary)
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        taskBubbleTitle = titleView
+        header.addView(titleView)
+        header.addView(
+            TextView(service).apply {
+                text = "收起"
+                textSize = 12f
+                setTextColor(palette.textSecondary)
+                setPadding(dp(10), dp(4), dp(2), dp(4))
+                setOnClickListener { removeTaskBubble() }
+            },
+        )
+        column.addView(header)
+        val bodyView = panelBody(body).apply {
+            setPadding(0, dp(5), 0, 0)
+            maxLines = 6
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        taskBubbleBody = bodyView
+        column.addView(bodyView)
+
+        val bubbleWidth = dp(252)
+        val bounds = wm.currentWindowMetrics.bounds
+        val mascotY = mascotParams?.y ?: (bounds.height() / 2)
+        val estimated = dp(150)
+        val y = if (mascotY > bounds.height() / 2) {
+            (mascotY - estimated).coerceAtLeast(dp(40))
+        } else {
+            (mascotY + mascotHeight + dp(8)).coerceAtMost((bounds.height() - estimated).coerceAtLeast(dp(40)))
+        }
+        val x = if (dockedLeft || mascotParams == null) dp(12) else (bounds.width() - bubbleWidth - dp(12)).coerceAtLeast(dp(12))
+        val params = WindowManager.LayoutParams(
+            bubbleWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            this.x = x
+            this.y = y
+        }
+        val added = runCatching { wm.addView(column, params) }.isSuccess
+        if (added) taskBubbleRoot = column
+    }
+
+    private fun removeTaskBubble() {
+        handler.removeCallbacks(taskBubbleDismissRunnable)
+        val root = taskBubbleRoot ?: return
+        taskBubbleRoot = null
+        taskBubbleTitle = null
+        taskBubbleBody = null
+        runCatching { wm.removeView(root) }
     }
 
     private fun showConfirm(title: String, message: String, confirmLabel: String, onConfirm: () -> Unit, kind: String) {
@@ -1146,7 +1673,11 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
         private const val HALF_HIDE_DELAY_MS = 4200L
         private const val LONG_PRESS_MS = 460L
         private const val KIND_ACTION = "action"
+        private const val KIND_COMPOSER = "composer"
         private const val KIND_LONG_PRESS = "long_press"
+        private const val PREFS_COMPOSER = "vela_mascot_composer"
+        private const val KEY_PREFER_SECONDARY = "prefer_secondary"
+        private const val TASK_BUBBLE_LINGER_MS = 18_000L
         private const val KIND_WATCH_CONFIRM = "watch_confirm"
         private const val KIND_REMIND_CONFIRM = "remind_confirm"
 

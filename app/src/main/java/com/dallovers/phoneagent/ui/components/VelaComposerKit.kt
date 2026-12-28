@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -201,6 +202,80 @@ internal fun GlobalAutonomyPill(modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+}
+
+/**
+ * v0.8: bottom-sheet version of the three-tier global autonomy picker, opened from the proactive
+ * `+` popover (the inline pill stays for the chat composer). Same [GlobalAutonomyRuntime] state.
+ */
+@Composable
+internal fun GlobalAutonomySheet(onDismiss: () -> Unit) {
+    val colors = VelaThemeTokens.colors
+    val context = LocalContext.current
+    val mode by GlobalAutonomyRuntime.mode.collectAsStateWithLifecycle()
+    VelaFormSheet(
+        title = "全局权限",
+        confirmLabel = "完成",
+        onDismiss = onDismiss,
+        onConfirm = onDismiss,
+        cancelLabel = "关闭",
+    ) {
+        Text(
+            text = "当前：${mode.label}",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.textPrimary,
+        )
+        Column(Modifier.fillMaxWidth()) {
+            GlobalAutonomyMode.entries.forEachIndexed { index, option ->
+                val selected = option == mode
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clickable {
+                            if (!selected) {
+                                runCatching { GlobalAutonomyRuntime.setMode(context, option) }
+                                    .onFailure {
+                                        Toast.makeText(context, it.message ?: "保存失败，请重试", Toast.LENGTH_SHORT).show()
+                                    }
+                            }
+                        }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) colors.accentBlue else colors.textPrimary,
+                        )
+                        Text(
+                            text = modeSummary(option),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    if (selected) {
+                        Text(
+                            text = "✓",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.accentBlue,
+                        )
+                    }
+                }
+                if (index != GlobalAutonomyMode.entries.lastIndex) HorizontalDivider(color = colors.outlineSubtle)
+            }
+        }
+        Text(
+            text = "微信与支付类应用始终受保护，任何权限下都不会自动操作。",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+        )
     }
 }
 
@@ -491,6 +566,14 @@ internal fun DeepSeekAccountSheet(onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val busy = state.busy || state.status == DeepSeekSignInStatus.WAITING_BROWSER ||
         state.status == DeepSeekSignInStatus.EXCHANGING
+    // v0.8: opening the DeepSeek sheet while signed in always refreshes the real wallet once.
+    var autoRefreshed by remember { mutableStateOf(false) }
+    LaunchedEffect(state.signedIn, busy) {
+        if (!autoRefreshed && state.signedIn && !busy) {
+            autoRefreshed = true
+            scope.launch { runCatching { bridge.refreshDeepSeekAccountAndBalance() } }
+        }
+    }
     fun beginSignIn() {
         runCatching { bridge.startDeepSeekBrowserSignIn() }
             .onFailure {
@@ -509,7 +592,9 @@ internal fun DeepSeekAccountSheet(onDismiss: () -> Unit) {
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary,
         )
-        AccountStatusBlock(state = state)
+        AccountStatusBlock(state = state, onRetry = {
+            if (!state.balanceRefreshing) scope.launch { runCatching { bridge.refreshDeepSeekAccountAndBalance() } }
+        })
         when {
             busy -> {
                 Text(
@@ -532,8 +617,16 @@ internal fun DeepSeekAccountSheet(onDismiss: () -> Unit) {
             }
             state.signedIn -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { scope.launch { bridge.refreshDeepSeekAccountAndBalance() } }) {
-                        Text("刷新余额", color = colors.accentBlue)
+                    TextButton(
+                        onClick = {
+                            if (!state.balanceRefreshing) scope.launch { runCatching { bridge.refreshDeepSeekAccountAndBalance() } }
+                        },
+                        enabled = !state.balanceRefreshing,
+                    ) {
+                        Text(
+                            text = if (state.balanceRefreshing) "正在查询…" else "刷新余额",
+                            color = if (state.balanceRefreshing) colors.textSecondary else colors.accentBlue,
+                        )
                     }
                     TextButton(onClick = { bridge.signOutDeepSeekAccount() }) {
                         Text("退出登录", color = colors.danger)
@@ -545,7 +638,7 @@ internal fun DeepSeekAccountSheet(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun AccountStatusBlock(state: DeepSeekAccountState) {
+private fun AccountStatusBlock(state: DeepSeekAccountState, onRetry: (() -> Unit)? = null) {
     val colors = VelaThemeTokens.colors
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -580,17 +673,37 @@ private fun AccountStatusBlock(state: DeepSeekAccountState) {
             }
             if (state.signedIn) {
                 Text(
-                    text = if (state.balanceLabel.isNotBlank()) "账户余额：${state.balanceLabel}" else "点下方「刷新余额」查看账户余额",
+                    text = when {
+                        state.balanceRefreshing -> "正在查询账户余额…"
+                        state.balanceLabel.isNotBlank() -> "账户余额：${state.balanceLabel}"
+                        state.error != null -> "账户余额：暂时没查到"
+                        else -> "点下方「刷新余额」查看账户余额"
+                    },
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.textSecondary,
                 )
             }
             state.error?.takeIf { it.isNotBlank() }?.let { message ->
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.danger,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.danger,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (state.signedIn && onRetry != null && !state.balanceRefreshing) {
+                        TextButton(
+                            onClick = onRetry,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        ) {
+                            Text("重试", style = MaterialTheme.typography.labelMedium, color = colors.accentBlue)
+                        }
+                    }
+                }
             }
         }
     }
