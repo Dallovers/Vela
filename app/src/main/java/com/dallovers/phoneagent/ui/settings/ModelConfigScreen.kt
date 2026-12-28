@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -276,33 +277,100 @@ fun ModelConfigScreen(
                             )
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    ) {
-                        BalanceTile(
-                            label = "充值余额",
-                            value = deepSeekState.rechargedBalance,
-                            loading = deepSeekState.busy && deepSeekState.rechargedBalance.isBlank(),
-                            modifier = Modifier.weight(1f),
+                    val primaryBalance = deepSeekState.rechargedBalance.ifBlank { deepSeekState.bonusBalance }
+                    val secondaryBalance = if (deepSeekState.rechargedBalance.isNotBlank() && deepSeekState.bonusBalance.isNotBlank()) {
+                        deepSeekState.bonusBalance
+                    } else {
+                        ""
+                    }
+                    val hasBalance = primaryBalance.isNotBlank()
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "账户余额",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
                         )
-                        BalanceTile(
-                            label = "赠送余额",
-                            value = deepSeekState.bonusBalance,
-                            loading = deepSeekState.busy && deepSeekState.bonusBalance.isBlank(),
-                            modifier = Modifier.weight(1f),
-                        )
+                        when {
+                            deepSeekState.busy && !hasBalance -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                VelaSkeletonBlock(
+                                    modifier = Modifier.width(116.dp).height(26.dp),
+                                    shape = RoundedCornerShape(7.dp),
+                                )
+                                Text(
+                                    text = "正在刷新余额…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                            hasBalance -> {
+                                Text(
+                                    text = primaryBalance,
+                                    style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (secondaryBalance.isNotBlank()) {
+                                    Text(
+                                        text = "赠送余额 $secondaryBalance",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                            }
+                            else -> {
+                                Text(
+                                    text = "暂未查到余额",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                )
+                                Text(
+                                    text = "账号已连上，点「刷新余额」再试一次",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        VelaCapsuleButton(
-                            text = if (deepSeekState.busy) "刷新中…" else "刷新余额",
-                            onClick = { scope.launch { onDeepSeekRefresh() } },
-                            enabled = !deepSeekState.busy,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 46.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(colors.brandPrimary.copy(alpha = if (deepSeekState.busy) 0.38f else 1f))
+                                .clickable(enabled = !deepSeekState.busy, role = Role.Button) {
+                                    scope.launch { onDeepSeekRefresh() }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            if (deepSeekState.busy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = colors.onBrandPrimary,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                text = if (deepSeekState.busy) "正在刷新…" else "刷新余额",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onBrandPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         VelaCapsuleButton(
                             text = "去充值",
                             onClick = onDeepSeekOpenRecharge,
@@ -352,13 +420,13 @@ fun ModelConfigScreen(
                 deepSeekState.error?.let { error ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = colors.dangerContainer,
+                        color = if (error.contains("不足")) colors.warningContainer else colors.dangerContainer,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
                             text = error,
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.danger,
+                            color = if (error.contains("不足")) colors.warning else colors.danger,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         )
                     }
@@ -731,34 +799,5 @@ fun ModelConfigScreen(
             ),
             onDismiss = { pendingDeleteProfile = null },
         )
-    }
-}
-
-@Composable
-private fun BalanceTile(
-    label: String,
-    value: String,
-    loading: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val colors = VelaThemeTokens.colors
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.textSecondary,
-        )
-        if (loading) {
-            VelaSkeletonBlock(modifier = Modifier.width(72.dp).height(24.dp), shape = RoundedCornerShape(6.dp))
-        } else {
-            Text(
-                text = value.ifBlank { "--" },
-                style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.SemiBold,
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 }
