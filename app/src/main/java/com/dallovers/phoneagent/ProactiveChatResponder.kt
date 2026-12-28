@@ -28,6 +28,8 @@ internal class ProactiveChatResponder(
         userMessage: String,
         onDelta: (String) -> Unit,
         onStep: (ProactiveToolStep) -> Unit,
+        focusedProposal: com.dallovers.phoneagent.proactive.ProactiveProposal?,
+        imageDataUrls: List<String>,
     ): ProactiveChatReply {
         val settings = runCatching { controller.loadSettings() }.getOrNull()
         val notConfigured = when {
@@ -46,6 +48,8 @@ internal class ProactiveChatResponder(
                         recentNotifications = notificationHistory?.records?.value.orEmpty(),
                         recentProposals = store.state.value.proposals,
                         now = now(),
+                        focusedProposal = focusedProposal,
+                        imageDataUrls = imageDataUrls,
                     )
                     val tools = controller.buildProactiveFileTools(
                         onApprovalRequested = { pending ->
@@ -62,7 +66,7 @@ internal class ProactiveChatResponder(
                     )
                     // Spoken instructions ("去学习通看看有没有作业", "帮我查下美团订单") go through
                     // the model's run_phone_task tool, which really drives the phone agent.
-                    val phoneContext = phoneContext(history, userMessage)
+                    val phoneContext = phoneContext(history, userMessage, focusedProposal)
                     val phoneExecutor = ProactivePhoneToolExecutor { goal, onProgress, onQuestion ->
                         try {
                             controller.executeProactivePhoneTask(
@@ -105,8 +109,22 @@ internal class ProactiveChatResponder(
     }
 
     /** Recent turns + the current request handed to the phone agent for pronoun resolution. */
-    private fun phoneContext(history: List<ProactiveChatMessage>, userMessage: String): String = buildString {
-        history.filter { it.text.isNotBlank() }.takeLast(6).forEach { msg ->
+    private fun phoneContext(
+        history: List<ProactiveChatMessage>,
+        userMessage: String,
+        focusedProposal: com.dallovers.phoneagent.proactive.ProactiveProposal? = null,
+    ): String = buildString {
+        if (focusedProposal != null) {
+            append("聚焦线索：").append(focusedProposal.title.take(80))
+            val detail = focusedProposal.contextSummary.ifBlank { focusedProposal.summary }.replace(Regex("\\s+"), " ").trim()
+            if (detail.isNotBlank()) append("（").append(detail.take(260)).append("）")
+        }
+        val scoped = if (focusedProposal != null) {
+            history.filter { it.proposalId == focusedProposal.id && it.text.isNotBlank() }.takeLast(3)
+        } else {
+            history.filter { it.text.isNotBlank() && (it.role == "user" || it.proposalId.isBlank()) }.takeLast(4)
+        }
+        scoped.forEach { msg ->
             if (isNotEmpty()) append('\n')
             append(if (msg.role == "user") "主人：" else "Vela：")
             append(msg.text.replace(Regex("\\s+"), " ").trim().take(200))

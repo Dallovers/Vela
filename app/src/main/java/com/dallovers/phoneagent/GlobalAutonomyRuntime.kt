@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 object GlobalAutonomyRuntime {
     const val STORE_FILE_NAME = "app_access_policy.json"
+    private const val SELF_PACKAGE = "com.dallovers.phoneagent"
 
     private val _mode = MutableStateFlow(GlobalAutonomyMode.DEFAULT)
     val mode: StateFlow<GlobalAutonomyMode> = _mode.asStateFlow()
@@ -61,16 +62,27 @@ object GlobalAutonomyRuntime {
     fun allowsNotificationRead(packageName: String): Boolean =
         decide(packageName, AppAccessAction.LISTEN_NOTIFICATION).allowed
 
-    /** Screen capture only runs when the engine fully allows reading this app's screen. */
-    fun allowsScreenRead(packageName: String): Boolean =
-        decide(packageName, AppAccessAction.READ_SCREEN).allowed
+    /**
+     * Hard service-side gate before reading a screen. Only a hard DENY (WeChat/finance shield,
+     * FORBIDDEN, NOTIFY_ONLY, or STRICT global mode) blocks capture here; ASK_USER for normal
+     * apps in DEFAULT mode is confirmed by the safety gate instead of crashing step 0.
+     * Vela's own package is always exempt so transitioning out of Vela never self-blocks.
+     */
+    fun allowsScreenRead(packageName: String): Boolean {
+        val pkg = packageName.trim()
+        if (pkg == SELF_PACKAGE) return true
+        return decide(pkg, AppAccessAction.READ_SCREEN).verdict != AppAccessVerdict.DENY
+    }
 
     /**
      * Hard service-side gate before executing a gesture. Only a DENY blocks here; ASK_USER is
      * handled by the safety gate's confirmation flow ([RuntimeAccessPolicy.applyDecision]).
      */
-    fun allowsAutomation(packageName: String): Boolean =
-        decide(packageName, AppAccessAction.OPEN_AND_ACT).verdict != AppAccessVerdict.DENY
+    fun allowsAutomation(packageName: String): Boolean {
+        val pkg = packageName.trim()
+        if (pkg == SELF_PACKAGE) return true
+        return decide(pkg, AppAccessAction.OPEN_AND_ACT).verdict != AppAccessVerdict.DENY
+    }
 
     fun setMode(context: Context, mode: GlobalAutonomyMode) {
         install(context)

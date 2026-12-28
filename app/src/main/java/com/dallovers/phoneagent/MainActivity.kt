@@ -307,6 +307,21 @@ private fun AgentScreen(
     var deleteIds by remember { mutableStateOf(emptySet<String>()) }
 
     val context = LocalContext.current
+    val deepSeekAccount = remember(context) {
+        (context.applicationContext as? AgentApplication)?.deepSeekAccount
+    }
+    val deepSeekStateFlow = remember(deepSeekAccount) {
+        deepSeekAccount?.state ?: MutableStateFlow(DeepSeekAccountState())
+    }
+    val deepSeekState by deepSeekStateFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(deepSeekState.signedIn) {
+        if (deepSeekState.signedIn) {
+            deepSeekAccount?.ensureDefaultDeepSeekSettings()
+            val reloaded = controller.loadSettings()
+            if (endpoint.isBlank() && reloaded.endpoint.isNotBlank()) endpoint = reloaded.endpoint
+            if (model.isBlank() && reloaded.model.isNotBlank()) model = reloaded.model
+        }
+    }
     val v05Controller = remember(context) {
         (context.applicationContext as? AgentApplication)?.v05State
             ?: VelaV05Controller(context.applicationContext)
@@ -329,8 +344,8 @@ private fun AgentScreen(
         if (state.connected) ServiceAvailability.READY
         else ServiceAvailabilityRules.of(false, context.enabledAccessibilityPackages(), context.packageName)
     }
-    val setupChecklist = remember(endpoint, model, key, serviceAvailability, ownerProfile) {
-        VelaDemoPlaybook.evaluateSetup(endpoint, model, key, serviceAvailability, ownerProfile)
+    val setupChecklist = remember(endpoint, model, key, serviceAvailability, ownerProfile, deepSeekState.signedIn) {
+        VelaDemoPlaybook.evaluateSetup(endpoint, model, key, serviceAvailability, ownerProfile, deepSeekState.signedIn)
     }
 
     val useProfile: (ModelProfile) -> Unit = { profile ->
@@ -346,11 +361,16 @@ private fun AgentScreen(
     val drawerFocus = LocalFocusManager.current
     val uiScope = rememberCoroutineScope()
     val settings = ModelSettings(endpoint.trim(), model.trim(), key, thinking)
-    val proactiveResponder = remember(controller, proactiveStore, notificationHistory, memoryStore, shortTermMemoryStore) {
+    val proactiveResponder = remember(controller, proactiveStore, notificationHistory, memoryStore, shortTermMemoryStore, deepSeekAccount) {
         ProactiveChatResponder(
             controller = controller,
             store = proactiveStore,
             notificationHistory = notificationHistory,
+            runner = ProactiveChatRunner(
+                transport = ProactiveStreamingTransport(
+                    dshTokenProvider = { deepSeekAccount?.tokenOrNull() },
+                ),
+            ),
             ownerSummary = {
                 buildString {
                     val longTerm = memoryStore.profile.value.toPromptSummary()

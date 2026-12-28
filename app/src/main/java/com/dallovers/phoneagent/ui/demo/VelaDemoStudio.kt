@@ -65,8 +65,10 @@ internal object VelaDemoPlaybook {
         apiKey: String,
         serviceAvailability: ServiceAvailability,
         profile: OwnerMemoryProfile,
+        deepSeekSignedIn: Boolean = false,
     ): SetupChecklistStatus = SetupChecklistStatus(
-        modelReady = endpoint.isNotBlank() && model.isNotBlank() && apiKey.isNotBlank(),
+        modelReady = endpoint.isNotBlank() && model.isNotBlank() &&
+            (apiKey.isNotBlank() || (deepSeekSignedIn && endpoint.contains("deepseek.com", ignoreCase = true))),
         serviceReady = serviceAvailability == ServiceAvailability.READY,
         memoryReady = profile.courses.isNotEmpty() || profile.identityNote.isNotBlank(),
     )

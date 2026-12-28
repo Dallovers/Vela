@@ -73,7 +73,7 @@ internal fun mergeAttachmentsIntoPrompt(userText: String, files: List<TextAttach
     val block = files.joinToString("\n") { file ->
         val body = when {
             file.text.isNotBlank() -> file.text.trim().take(1600)
-            file.pages.isNotEmpty() -> "（图片 ${file.pages.size} 张，已保存在工作区附件中）"
+            file.pages.isNotEmpty() -> "（图片 ${file.pages.size} 张，已随消息附上原图，请直接看图理解）"
             file.document.isNotBlank() -> "（文档 ${file.name}，共 ${file.pageCount} 页，已保存在工作区附件中）"
             else -> "（已保存在工作区附件中）"
         }

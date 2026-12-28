@@ -78,7 +78,7 @@ internal fun ColumnScope.SessionWorkspace(
     var extras by remember { mutableStateOf(false) }
     var composing by remember(session?.id) { mutableStateOf(false) }
     var replaceCurrent by remember(session?.id) { mutableStateOf(true) }
-    val mode = session?.mode ?: ConversationMode.PHONE
+    val mode = session?.mode ?: ConversationMode.CHAT
     val workspaceId = session?.workspaceId ?: state.activeWorkspaceId
     val workspaceName = state.workspaces.firstOrNull { it.id == workspaceId }?.name ?: "工作区"
     if (session?.fileChatDirectory != null) {
@@ -763,7 +763,12 @@ internal fun ColumnScope.SessionWorkspace(
                                 focus.clearFocus()
                                 val oldId = session?.id
                                 val oldQuestion = question?.id
-                                if (controller.sendMessage(draft.ifBlank { "请看看这些附件，概括主要内容。" }, settings, replaceCurrent = replaceCurrent && session?.status in setOf(SessionStatus.RUNNING, SessionStatus.PAUSED, SessionStatus.FAILED), mode = if (session == null && visibleFiles.isNotEmpty() && !useScreen) ConversationMode.CHAT else mode, attachments = visibleFiles)) {
+                                val resolvedMode = if (session == null) {
+                                    if (useScreen) ConversationMode.PHONE else ConversationMode.CHAT
+                                } else {
+                                    mode
+                                }
+                                if (controller.sendMessage(draft.ifBlank { "请看看这些附件，概括主要内容。" }, settings, replaceCurrent = replaceCurrent && session?.status in setOf(SessionStatus.RUNNING, SessionStatus.PAUSED, SessionStatus.FAILED), mode = resolvedMode, attachments = visibleFiles)) {
                                     controller.saveDraft(oldId, oldQuestion, ""); draft = ""
                                     if (oldQuestion == null) { controller.saveAttachmentDraft(oldId, workspaceId, emptyList()); attachments = emptyList() }
                                 }

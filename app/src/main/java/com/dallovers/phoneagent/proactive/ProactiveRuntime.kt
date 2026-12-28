@@ -1,12 +1,19 @@
 package com.dallovers.phoneagent.proactive
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.BatteryManager
+import android.util.Base64
 import com.dallovers.phoneagent.AgentApplication
+import com.dallovers.phoneagent.ProactiveChatRunner
+import com.dallovers.phoneagent.ProactiveStreamingTransport
 import com.dallovers.phoneagent.UserUploadedFilesRegistry
 import com.dallovers.phoneagent.WorkspacePaths
+import com.dallovers.phoneagent.autonomy.AttachmentContentExtractor
 import com.dallovers.phoneagent.autonomy.CalendarSlot
 import com.dallovers.phoneagent.autonomy.ClawBotInboundMessage
+import com.dallovers.phoneagent.autonomy.ExtractionStatus
 import com.dallovers.phoneagent.autonomy.CrossSourceContext
 import com.dallovers.phoneagent.autonomy.DailyDigestContext
 import com.dallovers.phoneagent.autonomy.DigestKind
@@ -69,6 +76,9 @@ object ProactiveRuntime {
     private val reconPassRunning = AtomicBoolean(false)
     private val watchdogPassRunning = AtomicBoolean(false)
     private val weChatBotPollingStarted = AtomicBoolean(false)
+    /** Short per-user conversation memory for the official WeChat OpenClaw bot (not persisted). */
+    private val weChatBotTurns = ConcurrentHashMap<String, ArrayDeque<Pair<String, String>>>()
+    private val weChatBotProcessedIds = ConcurrentHashMap.newKeySet<String>()
 
     fun start(context: Context) {
         val app = context.applicationContext as? AgentApplication ?: return
@@ -178,62 +188,69 @@ object ProactiveRuntime {
                 val quiet = ProactiveCategoryClassifier.inQuietHours(now, app.ownerMemoryStore.profile.value.quietHours)
                 updates.messages.forEach { msg ->
                     app.weChatBotAccountStore.updateLastConversation(msg.fromUserId, msg.contextToken)
-                    // v10: decrypt WeChat CDN attachments into the workspace before building the card.
-                    val attachedName = ingestWeChatAttachment(app, msg)
+                    // v10/v11: decrypt WeChat CDN attachments into workspace + extract text or vision data URL.
+                    val ingested = ingestWeChatAttachment(app, msg)
+                    val attachedName = ingested?.fileName
                     val rawSignal = msg.toProactiveSignal(nowMillis = now)
                     val signal = if (attachedName != null) {
-                        rawSignal.copy(content = (rawSignal.content + "\n【微信附件：$attachedName】").take(4000))
+                        val extraText = ingested.extractedText.takeIf { it.isNotBlank() }?.let { "\n【附件摘要】${it.take(800)}" }.orEmpty()
+                        rawSignal.copy(content = (rawSignal.content + "\n【微信附件：$attachedName】$extraText").take(4000))
                     } else rawSignal
                     val id = signal.dedupKey
-                    if (!app.proactiveStore.hasProposal(id)) {
-                        val digest = signal.content.replace('\n', ' ').trim().take(160)
-                        val attachmentHint = if (attachedName != null) "微信官方通道 · 附件：$attachedName" else "微信官方通道 · 零风控直收"
-                        val prompt = buildString {
-                            append("根据我从微信转发过来的内容「${signal.title}」（${digest.take(140)}）")
-                            if (attachedName != null) append("以及附件「$attachedName」")
-                            append("，帮我提炼重点、标出截止时间并列成待办。")
-                        }
-                        val base = ProactiveProposal(
-                            id = id,
-                            source = SignalSource.NOTIFICATION,
-                            sourceLabel = "微信助手",
-                            title = signal.title.take(60),
-                            summary = digest.ifBlank { signal.title },
-                            recommendedPrompt = prompt,
-                            relatedAttachmentHint = attachmentHint,
-                            level = AutonomyLevel.L2_PROPOSE,
-                            preferSecondaryDisplay = true,
-                            createdAt = now,
-                            situation = "${signal.title}${if (digest.isNotBlank()) "——$digest" else ""}".take(240),
-                            assistantPitch = "收到你从微信转发来的「${signal.title}」了！已经整理进主动中心，点一下就能让我帮你拆待办或加进日历。",
-                            suggestedActions = listOf(
-                                ProposalActionOption(
-                                    label = "帮我理要点",
-                                    prompt = "帮我梳理这条从微信转发来的内容重点和待办：${signal.title}\n$digest",
-                                    kind = ProposalActionOption.KIND_CHAT,
+                    if (weChatBotProcessedIds.add(id)) {
+                        val userText = msg.text.trim()
+                        val shouldTrackInHub = shouldRecordWeChatMessageInHub(userText, ingested != null)
+                        if (shouldTrackInHub && !app.proactiveStore.hasProposal(id)) {
+                            val digest = signal.content.replace('\n', ' ').trim().take(160)
+                            val attachmentHint = if (attachedName != null) "微信官方通道 · 附件：$attachedName" else "微信官方通道 · 零风控直收"
+                            val prompt = buildString {
+                                append("根据我从微信转发过来的内容「${signal.title}」（${digest.take(140)}）")
+                                if (attachedName != null) append("以及附件「$attachedName」")
+                                append("，帮我提炼重点、标出截止时间并列成待办。")
+                            }
+                            val base = ProactiveProposal(
+                                id = id,
+                                source = SignalSource.NOTIFICATION,
+                                sourceLabel = "微信助手",
+                                title = signal.title.take(60),
+                                summary = digest.ifBlank { signal.title },
+                                recommendedPrompt = prompt,
+                                relatedAttachmentHint = attachmentHint,
+                                level = AutonomyLevel.L2_PROPOSE,
+                                preferSecondaryDisplay = true,
+                                createdAt = now,
+                                situation = "${signal.title}${if (digest.isNotBlank()) "——$digest" else ""}".take(240),
+                                assistantPitch = "收到你从微信转发来的「${signal.title}」了！已经整理进主动中心，点一下就能让我帮你拆待办或加进日历。",
+                                suggestedActions = listOf(
+                                    ProposalActionOption(
+                                        label = "帮我理要点",
+                                        prompt = "帮我梳理这条从微信转发来的内容重点和待办：${signal.title}\n$digest",
+                                        kind = ProposalActionOption.KIND_CHAT,
+                                    ),
                                 ),
-                            ),
-                            conversationSeed = "微信转发内容：${signal.title}。$digest" + if (attachedName != null) "（附件：$attachedName）" else "",
-                            contextSummary = signal.content.take(2000),
-                            sourceApp = "微信助手",
-                            conversationKey = "wxbot|${msg.fromUserId}|$id",
-                            directSource = "wxbot",
-                            reconSummary = digest.take(400),
-                        )
-                        val categorized = base.copy(
-                            category = if (quiet) ProactiveCategory.ARCHIVED else ProactiveCategoryClassifier.classify(base),
-                        )
-                        app.proactiveStore.recordSignal(signal, categorized)
-                        runCatching { VelaMascotOverlay.pulseNewMessage() }
-                        if (!quiet) runCatching { app.proactiveNotifications.notifyProposal(categorized) }
+                                conversationSeed = "微信转发内容：${signal.title}。$digest" + if (attachedName != null) "（附件：$attachedName）" else "",
+                                contextSummary = signal.content.take(2000),
+                                sourceApp = "微信助手",
+                                conversationKey = "wxbot|${msg.fromUserId}|$id",
+                                directSource = "wxbot",
+                                reconSummary = digest.take(400),
+                            )
+                            val categorized = base.copy(
+                                category = if (quiet) ProactiveCategory.ARCHIVED else ProactiveCategoryClassifier.classify(base),
+                            )
+                            app.proactiveStore.recordSignal(signal, categorized)
+                            runCatching { VelaMascotOverlay.pulseNewMessage() }
+                            if (!quiet) runCatching { app.proactiveNotifications.notifyProposal(categorized) }
+                        }
                         if (msg.fromUserId.isNotBlank() && msg.contextToken.isNotBlank()) {
+                            val replyText = buildSmartWeChatBotReply(app, msg, ingested, now)
                             runCatching {
                                 app.weChatBotClient.sendMessage(
                                     botToken = token,
                                     baseUrl = cfg.baseUrl,
                                     toUserId = msg.fromUserId,
                                     contextToken = msg.contextToken,
-                                    text = "收到啦，已经记进 Vela 主动中心并帮你留好记录，点开即可梳理要点或加日历～",
+                                    text = replyText,
                                 )
                             }
                         }
@@ -247,19 +264,151 @@ object ProactiveRuntime {
         }
     }
 
+    private data class IngestedWeChatAttachment(
+        val fileName: String,
+        val extractedText: String = "",
+        val imageDataUrl: String? = null,
+    )
+
+    private fun shouldRecordWeChatMessageInHub(text: String, hasAttachment: Boolean): Boolean {
+        if (hasAttachment) return true
+        val clean = text.trim().lowercase(Locale.ROOT)
+        if (clean.isEmpty()) return false
+        val casualGreetings = setOf(
+            "hi", "hello", "hey", "你好", "您好", "在吗", "在不在", "早", "早安", "晚安",
+            "谢谢", "感谢", "好的", "好", "ok", "okay", "收到", "测试", "test", "哈哈", "哈哈哈",
+        )
+        if (clean in casualGreetings) return false
+        if (clean.length >= 24) return true
+        val trackKeywords = listOf("截止", "作业", "通知", "考试", "会议", "日程", "提醒", "取件", "快递", "报名", "提交", "ddl", "群公告", "转发")
+        return trackKeywords.any { clean.contains(it) }
+    }
+
+    private suspend fun buildSmartWeChatBotReply(
+        app: AgentApplication,
+        msg: ClawBotInboundMessage,
+        ingested: IngestedWeChatAttachment?,
+        now: Long,
+    ): String {
+        val userKey = msg.fromUserId.ifBlank { "owner" }
+        val userText = buildString {
+            val clean = msg.text.trim()
+            if (clean.isNotBlank()) append(clean)
+            if (ingested != null) {
+                if (isNotEmpty()) append('\n')
+                append("（附带文件：").append(ingested.fileName).append("）")
+                if (ingested.extractedText.isNotBlank()) {
+                    append("\n文件内容摘录：\n").append(ingested.extractedText.take(2400))
+                }
+            }
+        }.ifBlank { "（收到一条空消息）" }
+
+        val settings = runCatching { app.controller.loadSettings() }.getOrNull()
+        if (settings != null && settings.endpoint.isNotBlank() && settings.model.isNotBlank()) {
+            val historyDeque = weChatBotTurns.computeIfAbsent(userKey) { ArrayDeque() }
+            val historySnapshot = synchronized(historyDeque) { historyDeque.toList() }
+            val systemPrompt = buildString {
+                append(
+                    "你是 Vela，主人的私人手机助手，正在微信官方助手聊天窗口里和主人自然交流。" +
+                        "请像真人助理一样直接、简洁、有温度地回复（通常 1–4 句话，避免长篇大论和机械模板话）。" +
+                        "严禁复读「收到啦，已经记进 Vela 主动中心」这种固定话术！" +
+                        "如果主人只是打招呼（如 hello / 你好 / 在吗），就自然亲切地打招呼并问有什么需要帮忙；" +
+                        "如果主人发了图片、文件、通知或问今日安排/消息，直接看懂内容并提炼重点、截止时间或行动建议回复主人。" +
+                        "严禁编造不存在的日程，也绝不要声称自己自动点击或操作了微信。"
+                )
+                val ownerSummary = runCatching { app.ownerMemoryStore.profile.value.toPromptSummary() }.getOrDefault("")
+                if (ownerSummary.isNotBlank()) append("\n\n【主人资料与偏好】\n").append(ownerSummary.take(500))
+                val props = app.proactiveStore.state.value.proposals.take(5)
+                if (props.isNotEmpty()) {
+                    append("\n\n【Vela 近期记录的要事】")
+                    props.forEach { p ->
+                        append("\n- [").append(p.sourceLabel.ifBlank { p.source.label }).append("] ")
+                            .append(p.title.take(40)).append("：").append(p.summary.take(100))
+                    }
+                }
+                val notifs = app.notificationHistory.records.value
+                    .filter { it.postedAt <= now }
+                    .sortedByDescending { it.postedAt }
+                    .take(8)
+                if (notifs.isNotEmpty()) {
+                    append("\n\n【今日最近通知】")
+                    notifs.forEach { n ->
+                        append("\n- [").append(n.appLabel).append("] ")
+                            .append(n.threadLabel.take(20)).append("：")
+                            .append(n.text.ifBlank { n.title }.replace('\n', ' ').take(80))
+                    }
+                }
+            }
+            val messages = org.json.JSONArray()
+                .put(org.json.JSONObject().put("role", "system").put("content", systemPrompt))
+            historySnapshot.takeLast(6).forEach { (role, content) ->
+                messages.put(org.json.JSONObject().put("role", role).put("content", content.take(600)))
+            }
+            if (ingested?.imageDataUrl != null) {
+                val parts = org.json.JSONArray()
+                    .put(org.json.JSONObject().put("type", "text").put("text", userText))
+                    .put(
+                        org.json.JSONObject()
+                            .put("type", "image_url")
+                            .put("image_url", org.json.JSONObject().put("url", ingested.imageDataUrl)),
+                    )
+                messages.put(org.json.JSONObject().put("role", "user").put("content", parts))
+            } else {
+                messages.put(org.json.JSONObject().put("role", "user").put("content", userText))
+            }
+
+            val llmReply = runCatching {
+                val runner = ProactiveChatRunner(
+                    transport = ProactiveStreamingTransport(
+                        dshTokenProvider = { app.deepSeekAccount.tokenOrNull() },
+                    ),
+                )
+                runner.run(
+                    messages = messages,
+                    settings = settings.copy(thinking = false),
+                    tools = null,
+                    onDelta = {},
+                    onStep = {},
+                    phoneExecutor = null,
+                )
+            }.getOrNull()?.trim().orEmpty()
+
+            if (llmReply.isNotBlank()) {
+                val cleanReply = ProactiveReplyPolish.polish(llmReply).ifBlank { llmReply }
+                synchronized(historyDeque) {
+                    historyDeque.addLast("user" to userText.take(600))
+                    historyDeque.addLast("assistant" to cleanReply.take(800))
+                    while (historyDeque.size > 12) historyDeque.removeFirst()
+                }
+                return cleanReply
+            }
+        }
+
+        // Graceful fallback only when offline or model is not configured yet.
+        val low = msg.text.trim().lowercase(Locale.ROOT)
+        return when {
+            low in setOf("hi", "hello", "hey", "你好", "您好", "在吗") ->
+                "嗨，我在呢！现在手机上的 Vela 暂时还没连上在线模型，先到 Vela 里登录 DeepSeek 账号后，我就能在这里直接和你聊和帮你看文件啦。"
+            ingested != null ->
+                "收到你发来的「${ingested.fileName}」啦，已经存进工作区；等 Vela 连上模型后我就能直接帮你读内容提要点。"
+            else ->
+                "收到啦，不过 Vela 这边暂时没连上模型，先帮你记下来，联网后再整理。"
+        }
+    }
+
     /**
-     * v10 WeChat CDN attachment decryption: downloads + decrypts the inbound media through
+     * v10/v11 WeChat CDN attachment decryption: downloads + decrypts the inbound media through
      * C's [com.dallovers.phoneagent.autonomy.WeChatClawBotClient.fetchAttachment], saves it in
-     * the default workspace and registers it so attachment matching and files page see it.
-     * Returns the saved file name, or null when the message has no downloadable attachment.
+     * the default workspace, and prepares either a compressed JPEG data URL (for native vision)
+     * or pure-JDK extracted text (for Office/TXT/MD/PDF files).
      */
-    private fun ingestWeChatAttachment(app: AgentApplication, msg: ClawBotInboundMessage): String? {
+    private fun ingestWeChatAttachment(app: AgentApplication, msg: ClawBotInboundMessage): IngestedWeChatAttachment? {
         if (msg.media == null) return null
         val result = runCatching { app.weChatBotClient.fetchAttachment(msg) }.getOrNull() ?: return null
         if (!result.success) return null
         val attachment = result.attachment ?: return null
         if (attachment.bytes.isEmpty()) return null
-        return runCatching {
+        val savedName = runCatching {
             val root = WorkspacePaths.root(app.filesDir, WorkspacePaths.DEFAULT)
             if (!root.exists() && !root.mkdirs()) return null
             val baseName = sanitizeAttachmentName(attachment.fileName)
@@ -275,7 +424,50 @@ object ProactiveRuntime {
             UserUploadedFilesRegistry(File(app.filesDir, "vela_user_uploads.json"))
                 .add(WorkspacePaths.DEFAULT, target.name)
             target.name
-        }.getOrNull()
+        }.getOrNull() ?: return null
+
+        val isImage = attachment.mimeType.startsWith("image/") ||
+            savedName.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("png", "jpg", "jpeg", "webp")
+        val imageDataUrl = if (isImage) {
+            runCatching { encodeImageBytesForVision(attachment.bytes) }.getOrNull()
+        } else null
+        val extractedText = if (!isImage) {
+            runCatching {
+                val extracted = AttachmentContentExtractor().extract(attachment.bytes, savedName)
+                if (extracted.status == ExtractionStatus.OK) extracted.text.take(3000) else ""
+            }.getOrDefault("")
+        } else ""
+        return IngestedWeChatAttachment(
+            fileName = savedName,
+            extractedText = extractedText,
+            imageDataUrl = imageDataUrl,
+        )
+    }
+
+    private fun encodeImageBytesForVision(rawBytes: ByteArray): String? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+        var sample = 1
+        while (maxSide / sample > 1280) sample *= 2
+        val bitmap = BitmapFactory.decodeByteArray(
+            rawBytes,
+            0,
+            rawBytes.size,
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            },
+        ) ?: return null
+        return try {
+            val out = java.io.ByteArrayOutputStream()
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)) return null
+            val jpeg = out.toByteArray()
+            if (jpeg.size > 1_800_000) null
+            else "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP)
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun sanitizeAttachmentName(raw: String): String {

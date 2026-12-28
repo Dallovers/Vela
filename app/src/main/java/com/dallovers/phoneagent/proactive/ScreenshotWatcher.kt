@@ -131,7 +131,8 @@ object ScreenshotWatcher {
                         break
                     }
                     newestId = maxOf(newestId, item.id)
-                    val text = runCatching { recognizeUri(app, item.uri) }.getOrDefault("")
+                    val visionText = runCatching { recognizeWithDeepSeekVision(app, item.uri) }.getOrNull().orEmpty()
+                    val text = visionText.ifBlank { runCatching { recognizeUri(app, item.uri) }.getOrDefault("") }
                     processed++
                     saveState(stateFile, ScanState(lastId = newestId, baselined = true))
                     if (text.isBlank()) continue
@@ -231,6 +232,45 @@ object ScreenshotWatcher {
             }
             context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
         }.getOrNull()
+    }
+
+    /**
+     * Prefers DeepSeek / configured multimodal vision directly over local ML Kit OCR so
+     * screenshots with posters, tables, schedules or mixed layouts are understood accurately.
+     * Falls back silently to local OCR when offline or unconfigured.
+     */
+    private fun recognizeWithDeepSeekVision(app: AgentApplication, uri: Uri): String? {
+        val settings = runCatching { app.controller.loadSettings() }.getOrNull() ?: return null
+        if (settings.endpoint.isBlank() || settings.model.isBlank()) return null
+        val jpegBytes = encodeScreenshotForVision(app, uri) ?: return null
+        val client = com.dallovers.phoneagent.ChatClient(
+            imageUrl = { "" },
+            dshTokenProvider = { app.deepSeekAccount.tokenOrNull() },
+        )
+        val prompt = "请直接看懂这张手机截图，用简洁准确的中文提取画面中的核心标题、正文重点、日期、截止时间、地点、金额或取件码；只写图里真实看到的内容，不要编造。"
+        return client.describeImageWithVision(settings, jpegBytes, prompt, timeoutMs = 18_000L)
+    }
+
+    private fun encodeScreenshotForVision(context: Context, uri: Uri): ByteArray? {
+        val bounds = decodeBounds(context, uri) ?: return null
+        val maxSide = maxOf(bounds.width, bounds.height).coerceAtLeast(1)
+        var sample = 1
+        while (maxSide / sample > 1280) sample *= 2
+        val bitmap = runCatching {
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        }.getOrNull() ?: return null
+        return try {
+            val out = java.io.ByteArrayOutputStream()
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)) return null
+            val bytes = out.toByteArray()
+            if (bytes.size <= 1_800_000) bytes else null
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     /** OCRs one screenshot: whole image when normal, overlapping tiles when it is a long screenshot. */

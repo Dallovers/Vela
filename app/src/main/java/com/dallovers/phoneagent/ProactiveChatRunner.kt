@@ -65,6 +65,8 @@ interface ProactiveChatDelegate {
         userMessage: String,
         onDelta: (String) -> Unit,
         onStep: (ProactiveToolStep) -> Unit,
+        focusedProposal: com.dallovers.phoneagent.proactive.ProactiveProposal? = null,
+        imageDataUrls: List<String> = emptyList(),
     ): ProactiveChatReply
 }
 
@@ -222,6 +224,7 @@ internal fun interface ProactiveChatTransport {
 /** OkHttp SSE transport for the proactive chat (thinking / max_tokens already set by the runner). */
 internal class ProactiveStreamingTransport(
     private val client: OkHttpClient = defaultClient(),
+    private val dshTokenProvider: () -> String? = { null },
 ) : ProactiveChatTransport {
     override suspend fun stream(
         settings: ModelSettings,
@@ -234,11 +237,13 @@ internal class ProactiveStreamingTransport(
         val base = settings.endpoint.trim().trimEnd('/')
         val url = (if (base.endsWith("/chat/completions")) base else "$base/chat/completions").toHttpUrlOrNull()
             ?: error("接口地址格式有误")
-        val request = Request.Builder()
+        val requestBuilder = Request.Builder()
             .url(url)
-            .header("Authorization", "Bearer $key")
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
+        ModelAuth.headers(url.host, key, dshTokenProvider()).forEach { (name, value) ->
+            requestBuilder.header(name, value)
+        }
+        val request = requestBuilder.build()
         return suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }

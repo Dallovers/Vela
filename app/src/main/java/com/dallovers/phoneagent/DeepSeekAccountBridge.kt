@@ -150,6 +150,7 @@ class DeepSeekAccountBridge(
         context.applicationContext.startActivity(intent)
     },
 ) {
+    private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -273,6 +274,7 @@ class DeepSeekAccountBridge(
                         tokenCache = token
                         activeAuthorizeId = null
                         activeVerifier = null
+                        ensureDefaultDeepSeekSettings()
                         _state.value = DeepSeekAccountState(
                             status = DeepSeekSignInStatus.SIGNED_IN,
                             signedIn = true,
@@ -358,6 +360,26 @@ class DeepSeekAccountBridge(
         _state.value = DeepSeekAccountState()
     }
 
+    /**
+     * When the owner signs in with a DeepSeek account without manually configuring an API key
+     * first, auto-fill the official DeepSeek endpoint and default chat model so they can chat
+     * immediately without filling any form.
+     */
+    fun ensureDefaultDeepSeekSettings() {
+        runCatching {
+            val store = SettingsStore(appContext)
+            val current = store.load()
+            if (current.endpoint.isBlank() || current.model.isBlank()) {
+                store.save(
+                    current.copy(
+                        endpoint = current.endpoint.ifBlank { DEFAULT_DEEPSEEK_ENDPOINT },
+                        model = current.model.ifBlank { DEFAULT_DEEPSEEK_MODEL },
+                    ),
+                )
+            }
+        }
+    }
+
     private fun signOutInternal() {
         tokenCache = null
         runCatching { tokenStore.clear() }
@@ -391,10 +413,12 @@ class DeepSeekAccountBridge(
         runCatching { server?.close() }
     }
 
-    private companion object {
-        const val CALLBACK_TIMEOUT_MS = 180_000L
+    companion object {
+        private const val CALLBACK_TIMEOUT_MS = 180_000L
+        const val DEFAULT_DEEPSEEK_ENDPOINT = "https://api.deepseek.com/v1"
+        const val DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
 
-        fun resolveDeviceId(context: Context): String {
+        private fun resolveDeviceId(context: Context): String {
             val raw = runCatching {
                 Settings.Secure.getString(context.applicationContext.contentResolver, Settings.Secure.ANDROID_ID)
             }.getOrNull().orEmpty().trim()

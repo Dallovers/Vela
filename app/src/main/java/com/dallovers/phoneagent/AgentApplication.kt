@@ -133,8 +133,12 @@ class AgentApplication : Application() {
 
         val settingsStore = SettingsStore(this)
         deepSeekAccount = DeepSeekAccountBridge(this)
+        if (deepSeekAccount.hasAccountSession()) {
+            deepSeekAccount.ensureDefaultDeepSeekSettings()
+        }
         val llmClient = ChatClientLlmTextAdapter(
             settingsProvider = { settingsStore.load() },
+            completeFn = ChatClient(imageUrl = { "" }, dshTokenProvider = { deepSeekAccount.tokenOrNull() })::completeText,
         )
         llmMemoryLearner = LlmMemoryLearner(client = llmClient)
         passiveMemoryObserver = PassiveMemoryObserver()

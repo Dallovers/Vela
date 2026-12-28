@@ -108,6 +108,9 @@ class AgentController(
     private var notificationUrgent: Boolean? = null
     private var questionWindowEvent: String? = null
     private var reminderJob: Job? = null
+    private class ChatPhoneHandoff(val goal: String) : Exception()
+    private val returnToChatAfterPhone = mutableSetOf<String>()
+    private var pendingPhoneHandoff: Pair<String, ModelSettings>? = null
     /** 界面是否在前台。只有前台且正看着这条会话时才不打扰。 */
     private var foreground = false
     /** 应用内通知开关，默认开。关掉后两类通知都不发，系统权限本身不动。 */
@@ -861,18 +864,52 @@ class AgentController(
                 val token = generation
                 mutableState.update { it.copy(streamingText = "", streamingSessionId = sessionId) }
                 val fileTools = withContext(Dispatchers.IO) { fileTools(session, task) }
-                val answer = ChatClient(media::dataUrl, dshTokenProvider).reply(
-                    settings = settings,
-                    session = session,
-                    task = task,
-                    files = fileTools,
-                    onToolCall = { tool, path, ok ->
-                        scope.launch {
-                            recordToolStep(sessionId, task.id, tool, path, ok)
-                        }
-                    },
-                ) { text ->
-                    scope.launch { if (generation == token) mutableState.update { it.copy(streamingText = text) } }
+                val messages = withContext(Dispatchers.IO) { ChatProtocol.messages(session, task, media::dataUrl) }
+                val runner = ProactiveChatRunner(
+                    transport = ProactiveStreamingTransport(dshTokenProvider = dshTokenProvider),
+                )
+                val phoneExecutor = ProactivePhoneToolExecutor { goal, _, _ ->
+                    if (!state.value.connected) {
+                        ProactivePhoneOutcome.Failed("本机操作服务还没连上，先到「手机操控」打开本机操作服务再试")
+                    } else {
+                        throw ChatPhoneHandoff(goal.ifBlank { task.title })
+                    }
+                }
+                val answer = try {
+                    withContext(Dispatchers.IO) {
+                        runner.run(
+                            messages = messages,
+                            settings = settings,
+                            tools = fileTools,
+                            onDelta = { text ->
+                                scope.launch { if (generation == token) mutableState.update { it.copy(streamingText = text) } }
+                            },
+                            onStep = { step ->
+                                scope.launch { recordToolStep(sessionId, task.id, step.name, step.path.ifBlank { step.label }, step.ok) }
+                            },
+                            phoneExecutor = phoneExecutor,
+                        )
+                    }
+                } catch (handoff: ChatPhoneHandoff) {
+                    // Model analyzed the request and determined phone operation is truly needed:
+                    // seamlessly hand this task over to PHONE execution, then restore CHAT mode when done.
+                    val cleanGoal = handoff.goal.trim().take(400)
+                    updateSession(sessionId) { s ->
+                        s.copy(
+                            mode = ConversationMode.PHONE,
+                            status = SessionStatus.READY,
+                            notice = "",
+                            tasks = s.tasks.map { t ->
+                                if (t.id == task.id) t.copy(
+                                    status = TaskStatus.TODO,
+                                    completion = cleanGoal.ifBlank { t.completion },
+                                ) else t
+                            },
+                        )
+                    }
+                    returnToChatAfterPhone += sessionId
+                    pendingPhoneHandoff = sessionId to settings
+                    return@launchOperation
                 }
                 ensureActive()
                 updateSession(sessionId) { it.completeTask(task.id, answer) }
@@ -1268,6 +1305,13 @@ class AgentController(
                         if (it.secondaryPracticeStatus.startsWith("副屏 #$initialDisplayId")) {
                             it.copy(secondaryPracticeStatus = "")
                         } else it
+                    }
+                }
+                if (sessionId in returnToChatAfterPhone) {
+                    val finished = state.value.sessions.firstOrNull { it.id == sessionId }
+                    if (finished != null && finished.status != SessionStatus.NEEDS_USER && finished.status != SessionStatus.PAUSED) {
+                        returnToChatAfterPhone.remove(sessionId)
+                        updateSession(sessionId) { it.copy(mode = ConversationMode.CHAT) }
                     }
                 }
             }
@@ -1757,6 +1801,10 @@ class AgentController(
                     mutableState.update { it.copy(running = false, streamingText = "", streamingSessionId = null) }
                     operation = null
                     activeSessionId = null
+                    pendingPhoneHandoff?.let { (handoffSessionId, handoffSettings) ->
+                        pendingPhoneHandoff = null
+                        scope.launch { runSession(handoffSessionId, handoffSettings) }
+                    }
                 }
             }
         }

@@ -217,6 +217,7 @@ fun ProactiveHubScreen(
     // v0.6 unified composer: attachments (images/files), attachment preview strip, DeepSeek account.
     val proactiveWorkspaceId = controller?.state?.value?.activeWorkspaceId ?: WorkspacePaths.DEFAULT
     var proactiveAttachments by remember { mutableStateOf(emptyList<TextAttachment>()) }
+    var focusedProposal by remember { mutableStateOf<ProactiveProposal?>(null) }
     var proactiveAddSheet by remember { mutableStateOf(false) }
     var proactiveImporting by remember { mutableStateOf(false) }
     var previewAttachment by remember { mutableStateOf<TextAttachment?>(null) }
@@ -624,7 +625,7 @@ fun ProactiveHubScreen(
     }
 
     // Runs one model chat turn (optionally retrying a degraded bubble) and records the reply.
-    val startChatReply: (String, String?) -> Unit = { rawText, retryOf ->
+    val startChatReply: (String, String?, ProactiveProposal?, List<String>) -> Unit = { rawText, retryOf, targetProposal, imageDataUrls ->
         val clean = rawText.trim()
         if (clean.isNotEmpty() && !replying && !executing) {
             val rawHistory = snapshot.chatMessages
@@ -660,6 +661,8 @@ fun ProactiveHubScreen(
                         onStep = { step ->
                             scope.launch { if (replyTurn == turn) replySteps = (replySteps + step).takeLast(6) }
                         },
+                        focusedProposal = targetProposal,
+                        imageDataUrls = imageDataUrls,
                     ) ?: ProactiveChatReply(ProactiveNarration.localChatReply(clean, records, snapshot.proposals))
                 }
                 val failure = result.exceptionOrNull()
@@ -685,6 +688,9 @@ fun ProactiveHubScreen(
                         ProactiveChatMessage(
                             role = "assistant",
                             text = text,
+                            proposalId = targetProposal?.id.orEmpty(),
+                            sourceLabel = targetProposal?.sourceLabel.orEmpty(),
+                            category = targetProposal?.category ?: ProactiveCategory.ALL,
                             fallbackReason = if (failed) failureReason.take(120) else "",
                             retryPrompt = if (failed) clean.take(800) else "",
                         ),
@@ -701,14 +707,25 @@ fun ProactiveHubScreen(
         }
     }
 
-    val sendUserReply: (String) -> Unit = { rawText ->
+    val sendUserReplyWithTarget: (String, ProactiveProposal?) -> Unit = { rawText, explicitTarget ->
         val clean = rawText.trim()
         if (clean.isNotEmpty() && !replying && !executing) {
+            val activeTarget = explicitTarget ?: focusedProposal
             val pickedFiles = proactiveAttachments
+            val imageUrls = pickedFiles.flatMap { it.pages }.mapNotNull { digest ->
+                runCatching { controller?.media?.dataUrl(digest) }.getOrNull()
+            }
             val fullPrompt = mergeAttachmentsIntoPrompt(clean, pickedFiles)
             val bubbleText = if (pickedFiles.isEmpty()) clean
                 else "$clean\n附件：${pickedFiles.joinToString("、") { it.name.substringAfterLast('/') }}"
-            store.appendChatMessage(ProactiveChatMessage(role = "user", text = bubbleText))
+            store.appendChatMessage(
+                ProactiveChatMessage(
+                    role = "user",
+                    text = bubbleText,
+                    proposalId = activeTarget?.id.orEmpty(),
+                    category = activeTarget?.category ?: ProactiveCategory.ALL,
+                ),
+            )
             draft = ""
             if (pickedFiles.isNotEmpty()) proactiveAttachments = emptyList()
             focus.clearFocus()
@@ -720,11 +737,12 @@ fun ProactiveHubScreen(
                 permissionTargets != null -> handlePermissionChat(permissionTargets)
                 // Explicit「操作手机」mode: whatever the owner types is handed straight to the
                 // phone agent (secondary display preferred) — no intent guessing, no missed triggers.
-                phoneMode -> runPhoneTask(null, fullPrompt)
+                phoneMode -> runPhoneTask(activeTarget, fullPrompt)
                 ProactiveChatIntents.wantsCalendarReminder(clean) -> {
-                    val candidate = snapshot.proposals.firstOrNull {
-                        it.status == ProposalStatus.PENDING && ProactiveActions.calendarDraftFor(it) != null
-                    } ?: snapshot.proposals.firstOrNull { ProactiveActions.calendarDraftFor(it) != null }
+                    val candidate = activeTarget?.takeIf { ProactiveActions.calendarDraftFor(it) != null }
+                        ?: snapshot.proposals.firstOrNull {
+                            it.status == ProposalStatus.PENDING && ProactiveActions.calendarDraftFor(it) != null
+                        } ?: snapshot.proposals.firstOrNull { ProactiveActions.calendarDraftFor(it) != null }
                     if (candidate != null) {
                         writeProposalToCalendar(candidate)
                     } else {
@@ -736,7 +754,7 @@ fun ProactiveHubScreen(
                 }
                 // "你帮我发" / "帮我发微信给张敬哲…" / "帮我打开学习通签到": run the phone agent
                 // in place, exactly like a phone task in the main chat, instead of refusing.
-                ProactiveChatIntents.wantsPhoneOperation(clean) -> runPhoneTask(null, fullPrompt)
+                ProactiveChatIntents.wantsPhoneOperation(clean) -> runPhoneTask(activeTarget, fullPrompt)
                 ProactiveChatIntents.wantsUpcomingCalendar(clean) -> {
                     val answer = if (!CalendarTool.hasPermission(context)) {
                         "我还没有读取日历的权限～ 点右上角「＋ → 规则与权限」里的「日历读写」授权后，我就能帮你看临近日程啦。"
@@ -746,10 +764,11 @@ fun ProactiveHubScreen(
                     }
                     appendVela(answer, "系统日历")
                 }
-                else -> startChatReply(fullPrompt, null)
+                else -> startChatReply(fullPrompt, null, activeTarget, imageUrls)
             }
         }
     }
+    val sendUserReply: (String) -> Unit = { rawText -> sendUserReplyWithTarget(rawText, null) }
 
     val stopReply: () -> Unit = {
         replyJob?.cancel()
@@ -757,6 +776,7 @@ fun ProactiveHubScreen(
 
     val handleQuickChip: (ProactiveChatMessage, ProactiveProposal, QuickChip) -> Unit = { message, linked, chip ->
         chipsDismissed = chipsDismissed + message.id
+        focusedProposal = linked
         when (chip.kind) {
             QuickChipKind.CALENDAR -> writeProposalToCalendar(linked)
             QuickChipKind.PHONE -> runPhoneTask(linked, chip.prompt)
@@ -765,7 +785,7 @@ fun ProactiveHubScreen(
                 if (store.hasProposal(linked.id)) {
                     store.markProposalStatus(linked.id, ProposalStatus.APPROVED, "主人选择继续聊")
                 }
-                sendUserReply(chip.prompt.ifBlank { "帮我理一下「${linked.title}」的要点和下一步安排" })
+                sendUserReplyWithTarget(chip.prompt.ifBlank { "帮我理一下「${linked.title}」的要点和下一步安排" }, linked)
             }
         }
     }
@@ -1200,10 +1220,10 @@ fun ProactiveHubScreen(
                                     } else null
                                 },
                                 onRetry = retryPrompt?.let { prompt ->
-                                    { startChatReply(prompt, message.id) }
+                                    { startChatReply(prompt, message.id, linked, emptyList()) }
                                 },
                                 onRegenerate = regeneratePrompt?.let { prompt ->
-                                    { startChatReply(prompt, message.id) }
+                                    { startChatReply(prompt, message.id, linked, emptyList()) }
                                 },
                                 onDelete = { deleteMessage(message) },
                                 onMute = if (hasSource) {
@@ -1212,6 +1232,7 @@ fun ProactiveHubScreen(
                                 onToggleRead = { store.setMessageRead(message.id, !message.read) },
                                 isRead = message.read,
                                 onTap = {
+                                    if (linked != null) focusedProposal = linked
                                     if (!message.read && message.proposalId.isNotBlank()) {
                                         store.setMessageRead(message.id, true)
                                     }
@@ -1420,6 +1441,39 @@ fun ProactiveHubScreen(
                             )
                         }
                     }
+                focusedProposal?.let { focused ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceElevated,
+                        border = BorderStroke(1.dp, colors.outlineSubtle),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { focusedProposal = null }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "正在针对「${focused.title.take(22)}」回复（不串台）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "取消引用",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.brandPrimary,
+                            )
+                        }
+                    }
+                }
                 controller?.let { ctrl ->
                     if (proactiveAttachments.isNotEmpty()) {
                         ComposerAttachmentStrip(

@@ -85,47 +85,89 @@ object ProactiveNarration {
         recentProposals: List<ProactiveProposal> = emptyList(),
         now: Long = System.currentTimeMillis(),
         zone: ZoneId = ZoneId.systemDefault(),
+        focusedProposal: ProactiveProposal? = null,
+        imageDataUrls: List<String> = emptyList(),
     ): JSONArray {
         val formatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
         val systemText = buildString {
             append(PROACTIVE_CHAT_SYSTEM_PROMPT)
+            append("\n防串台规则：不同来源、不同群或不同应用的消息彼此独立，绝不要把两个不同话题混在一起回答；如果主人只针对某一条消息追问，就严格只围绕那一条回答。")
             if (ownerSummary.isNotBlank()) {
                 append("\n\n【主人记忆】\n").append(ownerSummary.take(600))
             }
-            val recentProps = recentProposals.take(6)
-            if (recentProps.isNotEmpty()) {
-                append("\n\n【近期主动线索】")
-                recentProps.forEach { p ->
-                    append("\n- [").append(p.sourceLabel.ifBlank { p.source.label }).append("] ")
-                        .append(p.title.take(40)).append("：")
-                        .append(p.assistantPitch.ifBlank { p.summary }.take(120))
-                    if (p.relatedAttachmentHint.isNotBlank()) append("（").append(p.relatedAttachmentHint.take(60)).append("）")
+            if (focusedProposal != null) {
+                append("\n\n【当前唯一聚焦的消息 · 请严格只围绕这一条作答，不要串台到其他通知】")
+                append("\n来源：").append(focusedProposal.sourceLabel.ifBlank { focusedProposal.source.label })
+                append("\n标题：").append(focusedProposal.title.take(80))
+                val detail = focusedProposal.contextSummary
+                    .ifBlank { focusedProposal.situation }
+                    .ifBlank { focusedProposal.summary }
+                    .ifBlank { focusedProposal.assistantPitch }
+                if (detail.isNotBlank()) append("\n详情：").append(detail.take(1200))
+                if (focusedProposal.reconSummary.isNotBlank()) {
+                    append("\n补充摘要：").append(focusedProposal.reconSummary.take(400))
                 }
-            }
-            val recentNotifs = recentNotifications
-                .filter { it.postedAt <= now }
-                .sortedByDescending { it.postedAt }
-                .take(20)
-            if (recentNotifs.isNotEmpty()) {
-                append("\n\n【今日通知记录（最新在前）】")
-                append("\n（同一发件人或同一会话的多条消息请合并成一句总结，不要逐条罗列。）")
-                recentNotifs.forEach { rec ->
-                    val stamp = Instant.ofEpochMilli(rec.postedAt).atZone(zone).format(formatter)
-                    append("\n- [").append(stamp).append(' ').append(rec.appLabel).append("] ")
-                        .append(rec.threadLabel.take(24)).append("：")
-                        .append(rec.text.ifBlank { rec.title }.replace('\n', ' ').take(100))
+                if (focusedProposal.relatedAttachmentHint.isNotBlank()) {
+                    append("\n关联附件：").append(focusedProposal.relatedAttachmentHint.take(120))
+                }
+            } else {
+                val recentProps = recentProposals.take(5)
+                if (recentProps.isNotEmpty()) {
+                    append("\n\n【近期主动线索（彼此独立，请勿混淆）】")
+                    recentProps.forEachIndexed { idx, p ->
+                        append("\n- [线索${idx + 1} · ").append(p.sourceLabel.ifBlank { p.source.label }).append("] ")
+                            .append(p.title.take(40)).append("：")
+                            .append(p.assistantPitch.ifBlank { p.summary }.take(120))
+                        if (p.relatedAttachmentHint.isNotBlank()) append("（").append(p.relatedAttachmentHint.take(60)).append("）")
+                    }
+                }
+                val recentNotifs = recentNotifications
+                    .filter { it.postedAt <= now }
+                    .sortedByDescending { it.postedAt }
+                    .take(12)
+                if (recentNotifs.isNotEmpty()) {
+                    append("\n\n【今日通知记录（最新在前）】")
+                    append("\n（同一发件人或同一会话的多条消息请合并成一句总结，不要逐条罗列。）")
+                    recentNotifs.forEach { rec ->
+                        val stamp = Instant.ofEpochMilli(rec.postedAt).atZone(zone).format(formatter)
+                        append("\n- [").append(stamp).append(' ').append(rec.appLabel).append("] ")
+                            .append(rec.threadLabel.take(24)).append("：")
+                            .append(rec.text.ifBlank { rec.title }.replace('\n', ' ').take(100))
+                    }
                 }
             }
         }
         val rows = JSONArray().put(JSONObject().put("role", "system").put("content", systemText))
-        history.takeLast(14).forEach { msg ->
+        val scopedHistory = if (focusedProposal != null) {
+            // Isolate history to this proposal thread so unrelated cards never cross-talk.
+            history.filter { it.proposalId == focusedProposal.id }.takeLast(4)
+        } else {
+            // Keep only a tight recent window (last 6 turns) so stale threads don't bleed in.
+            history.takeLast(6)
+        }
+        scopedHistory.forEach { msg ->
             val role = if (msg.role == "user") "user" else "assistant"
             val text = msg.text.trim()
             if (text.isNotEmpty()) {
                 rows.put(JSONObject().put("role", role).put("content", text.take(600)))
             }
         }
-        rows.put(JSONObject().put("role", "user").put("content", userMessage.trim().take(800)))
+        val cleanUser = userMessage.trim().take(800)
+        if (imageDataUrls.isNotEmpty()) {
+            val parts = JSONArray().put(JSONObject().put("type", "text").put("text", cleanUser))
+            imageDataUrls.take(4).forEach { url ->
+                if (url.isNotBlank()) {
+                    parts.put(
+                        JSONObject()
+                            .put("type", "image_url")
+                            .put("image_url", JSONObject().put("url", url)),
+                    )
+                }
+            }
+            rows.put(JSONObject().put("role", "user").put("content", parts))
+        } else {
+            rows.put(JSONObject().put("role", "user").put("content", cleanUser))
+        }
         return rows
     }
 

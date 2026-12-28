@@ -29,6 +29,13 @@ class AppRuntimePolicyTest {
     private fun decide(pkg: String, action: AppAccessAction, mode: GlobalAutonomyMode, level: AppAccessLevel?) =
         AppAccessPolicyEngine.evaluate(pkg, action, mode, level)
 
+    @Test fun defaultModeAllowsScreenCaptureForNormalAppsWhileBlockingProtectedApps() {
+        assertTrue(GlobalAutonomyRuntime.allowsScreenRead(study))
+        assertTrue(GlobalAutonomyRuntime.allowsScreenRead("com.dallovers.phoneagent"))
+        assertFalse(GlobalAutonomyRuntime.allowsScreenRead(wechat))
+        assertFalse(GlobalAutonomyRuntime.allowsScreenRead(alipay))
+    }
+
     @Test fun wechatDefaultsToListenOnlyAndStaysShielded() {
         assertTrue(GlobalAutonomyRuntime.allowsNotificationRead(wechat))
         assertFalse(GlobalAutonomyRuntime.allowsScreenRead(wechat))
