@@ -5,31 +5,67 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.dallovers.phoneagent.ui.components.VelaCard
-import com.dallovers.phoneagent.ui.theme.VelaSpacing
+import com.dallovers.phoneagent.ui.components.VelaFloatingNavBarBottomClearance
+import com.dallovers.phoneagent.ui.components.VelaFloatingToast
+import com.dallovers.phoneagent.ui.components.VelaGlassPopover
+import com.dallovers.phoneagent.ui.components.VelaGlassPopoverItem
+import com.dallovers.phoneagent.ui.components.VelaSkeletonBlock
+import com.dallovers.phoneagent.ui.components.VelaActionSheet
+import com.dallovers.phoneagent.ui.components.VelaFormSheet
+import com.dallovers.phoneagent.ui.components.VelaGroupedField
+import com.dallovers.phoneagent.ui.components.VelaSheetAction
+import com.dallovers.phoneagent.ui.settings.VelaCapsuleButton
+import com.dallovers.phoneagent.ui.settings.VelaGroupLabel
+import com.dallovers.phoneagent.ui.settings.VelaHairline
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -84,6 +120,7 @@ internal fun WorkspaceFilesPage(
     workspaceId: String,
     workspaceName: String,
     onChooseWorkspace: () -> Unit,
+    onFileCountChanged: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
     val colors = VelaThemeTokens.colors
@@ -97,7 +134,6 @@ internal fun WorkspaceFilesPage(
 
     fun workspace() = controller.workspaceFiles(WorkspacePaths.DEFAULT)
 
-    var directory by remember { mutableStateOf("") }
     var refresh by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     var files by remember { mutableStateOf(emptyList<WorkspaceEntry>()) }
@@ -106,6 +142,7 @@ internal fun WorkspaceFilesPage(
     var saved by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf("") }
     var isError by remember { mutableStateOf(false) }
+    var toast by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var create by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
@@ -116,6 +153,17 @@ internal fun WorkspaceFilesPage(
 
     fun leave() {
         if (text != saved) leaving = true else selected = null
+    }
+
+    fun showError(message: String) {
+        statusMessage = message
+        isError = true
+    }
+
+    fun showDone(message: String) {
+        statusMessage = ""
+        isError = false
+        toast = message
     }
 
     LaunchedEffect(refresh) {
@@ -134,6 +182,11 @@ internal fun WorkspaceFilesPage(
         }
         loading = false
     }
+
+    LaunchedEffect(files.size, loading) {
+        if (!loading) onFileCountChanged(files.size)
+    }
+    DisposableEffect(Unit) { onDispose { onFileCountChanged(0) } }
 
     val currentBack by rememberUpdatedState<() -> Unit>({
         if (!busy) {
@@ -167,11 +220,9 @@ internal fun WorkspaceFilesPage(
                 }
             }.onSuccess { name ->
                 refresh++
-                statusMessage = "已上传「$name」"
-                isError = false
+                showDone("已上传「$name」")
             }.onFailure {
-                statusMessage = "上传失败：${it.message ?: "请确认文件小于 50 MB"}"
-                isError = true
+                showError("上传失败：${it.message ?: "请确认文件小于 50 MB"}")
             }
             busy = false
         }
@@ -186,294 +237,354 @@ internal fun WorkspaceFilesPage(
                         ?: kotlin.error("无法写入文件")
                 }
             }.onSuccess {
-                statusMessage = "文件已导出"
-                isError = false
+                showDone("文件已导出")
             }.onFailure {
-                statusMessage = "导出失败，请换个保存位置"
-                isError = true
+                showError("导出失败，请换个保存位置")
             }
             busy = false
             exportText = ""
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = VelaSpacing.lg, vertical = VelaSpacing.sm),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (selected == null) {
-            // Clean User Uploaded Files Library only
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Button(
-                    onClick = { uploader.launch(arrayOf("*/*")) },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (colors.isDark) colors.mintPulse else colors.brandPrimary,
-                        contentColor = if (colors.isDark) colors.onMintPulse else colors.onBrandPrimary,
-                    ),
-                    modifier = Modifier.weight(1f).height(46.dp),
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp),
+        ) {
+            if (selected == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("+ 上传文件", fontWeight = FontWeight.SemiBold)
+                    VelaCapsuleButton(
+                        text = "上传文件",
+                        glyph = "plus",
+                        onClick = { uploader.launch(arrayOf("*/*")) },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    )
+                    VelaCapsuleButton(
+                        text = "新建笔记",
+                        onClick = { newName = ""; create = true },
+                        enabled = !busy,
+                        primary = false,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                Surface(
-                    onClick = { newName = ""; create = true },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.surfaceCard,
-                    shadowElevation = if (colors.isDark) 0.dp else 1.dp,
-                    border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
-                    modifier = Modifier.height(46.dp),
-                ) {
-                    Box(Modifier.padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
-                        Text("新建笔记", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-                    }
+                if (loading || files.isNotEmpty() || directoryError.isNotEmpty()) {
+                    VelaGroupLabel(text = "已上传的文件", topPadding = 14.dp)
                 }
-            }
-            Text(
-                text = "已上传的文件（${files.size}）",
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.textPrimary,
-            )
 
-            if (busy || loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-
-            if (directoryError.isNotEmpty()) {
-                VelaCard {
-                    Text(directoryError, color = colors.danger, style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = { refresh++ }) { Text("重新读取") }
-                }
-            } else if (!loading && files.isEmpty()) {
-                VelaCard {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                when {
+                    loading -> FileListSkeleton()
+                    directoryError.isNotEmpty() -> Column(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = androidx.compose.ui.graphics.Color.White,
-                            modifier = Modifier.size(124.dp),
+                        Text(directoryError, color = colors.danger, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(12.dp))
+                        VelaCapsuleButton(text = "重新读取", onClick = { refresh++ }, primary = false)
+                    }
+                    files.isEmpty() -> Column(
+                        modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = VelaFloatingNavBarBottomClearance),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier.size(72.dp).clip(CircleShape).background(colors.surfaceElevated),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.vela_empty_files),
-                                contentDescription = "文件库为空",
-                                modifier = Modifier.fillMaxSize().padding(8.dp),
-                            )
+                            AgentGlyph("file", color = colors.textSecondary, modifier = Modifier.size(30.dp))
                         }
+                        Spacer(Modifier.height(14.dp))
                         Text(
                             text = "还没有上传文件",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.textPrimary,
                         )
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "点上方「+ 上传文件」从手机选择 PDF、Word、PPT、Excel、图片或文本（最大 50 MB），上传后随时点「问 Vela」解析讲解。",
+                            text = "PDF、Word、PPT、图片或文本都行，最大 50 MB",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSecondary,
                             textAlign = TextAlign.Center,
                         )
+                        Spacer(Modifier.height(18.dp))
+                        VelaCapsuleButton(text = "上传文件", glyph = "plus", onClick = { uploader.launch(arrayOf("*/*")) })
+                    }
+                    else -> LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(bottom = VelaFloatingNavBarBottomClearance + 12.dp),
+                    ) {
+                        itemsIndexed(files, key = { _, entry -> entry.name }) { index, entry ->
+                            val path = entry.name
+                            FileRow(
+                                entry = entry,
+                                busy = busy,
+                                canRemove = true,
+                                onOpen = {
+                                    statusMessage = ""
+                                    scope.launch {
+                                        busy = true
+                                        runCatching { withContext(Dispatchers.IO) { workspace().read(path) } }
+                                            .onSuccess {
+                                                selected = path
+                                                text = it
+                                                saved = it
+                                            }
+                                            .onFailure {
+                                                runCatching { WorkspaceViewerProvider.open(context, WorkspacePaths.DEFAULT, path) }
+                                                    .onFailure {
+                                                        statusMessage = "该格式无法直接编辑，可以点「问 Vela」让它解析讲解"
+                                                        isError = false
+                                                    }
+                                            }
+                                        busy = false
+                                    }
+                                },
+                                onAskVela = {
+                                    scope.launch {
+                                        busy = true
+                                        runCatching { controller.referenceFile(WorkspacePaths.DEFAULT, path) }
+                                            .onSuccess { onClose() }
+                                            .onFailure { showError(it.message ?: "无法引用文件") }
+                                        busy = false
+                                    }
+                                },
+                                onOpenExternal = {
+                                    runCatching { WorkspaceViewerProvider.open(context, WorkspacePaths.DEFAULT, path) }
+                                        .onFailure { showError("手机上暂时没有能打开它的应用") }
+                                },
+                                onRemove = {
+                                    scope.launch {
+                                        busy = true
+                                        runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                registry.remove(WorkspacePaths.DEFAULT, path)
+                                                workspace().deleteInternal(path)
+                                            }
+                                        }.onSuccess {
+                                            refresh++
+                                            showDone("已移除「${entry.name}」")
+                                        }.onFailure {
+                                            showError(it.message ?: "移除失败")
+                                        }
+                                        busy = false
+                                    }
+                                },
+                            )
+                            if (index < files.lastIndex) {
+                                VelaHairline(startIndent = 50.dp)
+                            }
+                        }
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                // Text / Markdown inline editor: clean canvas, capsule actions, no boxed frames.
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = VelaFloatingNavBarBottomClearance),
                 ) {
-                    items(files, key = { it.name }) { entry ->
-                        val path = entry.name
-                        FileEntryRow(
-                            entry = entry,
-                            busy = busy,
-                            canRemove = true,
-                            onOpen = {
-                                statusMessage = ""
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = !busy, role = Role.Button) { leave() }
+                                .semantics { contentDescription = "返回文件列表" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AgentGlyph("back", color = colors.textPrimary, modifier = Modifier.size(20.dp))
+                        }
+                        Text(
+                            text = selected.orEmpty().substringAfterLast('/'),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        VelaCapsuleButton(
+                            text = "保存",
+                            onClick = {
                                 scope.launch {
                                     busy = true
-                                    runCatching { withContext(Dispatchers.IO) { workspace().read(path) } }
-                                        .onSuccess {
-                                            selected = path
-                                            text = it
-                                            saved = it
-                                        }
-                                        .onFailure {
-                                            runCatching { WorkspaceViewerProvider.open(context, WorkspacePaths.DEFAULT, path) }
-                                                .onFailure {
-                                                    statusMessage = "该格式无法直接编辑，可点“问 Vela”让助手解析讲解"
-                                                    isError = false
-                                                }
-                                        }
+                                    runCatching { withContext(Dispatchers.IO) { workspace().save(selected!!, text, expected = saved) } }
+                                        .onSuccess { saved = text; refresh++; showDone("已保存") }
+                                        .onFailure { showError(it.message ?: "保存失败") }
                                     busy = false
                                 }
                             },
-                            onAskVela = {
+                            enabled = !busy && text != saved,
+                        )
+                    }
+                    Text(
+                        text = if (text == saved) "已同步" else "有未保存的修改",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(start = 48.dp, top = 2.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(colors.surfaceCard)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                    ) {
+                        BasicTextField(
+                            value = text,
+                            onValueChange = { text = it },
+                            enabled = !busy,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = colors.textPrimary,
+                                lineHeight = 23.sp,
+                            ),
+                            cursorBrush = SolidColor(colors.accentBlue),
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (text.isEmpty()) {
+                            Text(
+                                text = "开始写点什么…",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        VelaCapsuleButton(
+                            text = "让 Vela 读这份笔记",
+                            onClick = {
                                 scope.launch {
                                     busy = true
-                                    runCatching { controller.referenceFile(WorkspacePaths.DEFAULT, path) }
+                                    runCatching { controller.referenceFile(WorkspacePaths.DEFAULT, selected!!) }
                                         .onSuccess { onClose() }
-                                        .onFailure {
-                                            statusMessage = it.message ?: "无法引用文件"
-                                            isError = true
-                                        }
+                                        .onFailure { showError(it.message ?: "无法引用文件") }
                                     busy = false
                                 }
                             },
-                            onOpenExternal = {
-                                runCatching { WorkspaceViewerProvider.open(context, WorkspacePaths.DEFAULT, path) }
-                                    .onFailure {
-                                        statusMessage = "手机上暂时没有能打开它的应用"
-                                        isError = true
-                                    }
-                            },
-                            onRemove = {
-                                scope.launch {
-                                    busy = true
-                                    runCatching {
-                                        withContext(Dispatchers.IO) {
-                                            registry.remove(WorkspacePaths.DEFAULT, path)
-                                            workspace().deleteInternal(path)
-                                        }
-                                    }.onSuccess {
-                                        refresh++
-                                        statusMessage = "已移除「${entry.name}」"
-                                        isError = false
-                                    }
-                                    busy = false
-                                }
-                            },
+                            enabled = !busy && text == saved,
+                            primary = false,
+                            modifier = Modifier.weight(1f),
+                        )
+                        VelaCapsuleButton(
+                            text = "导出",
+                            onClick = { exportText = text; exporter.launch(selected!!.substringAfterLast('/')) },
+                            enabled = !busy,
+                            primary = false,
                         )
                     }
                 }
             }
-        } else {
-            // Text / Markdown inline editor view
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { leave() }, enabled = !busy) { Text("‹ 返回") }
+
+            if (statusMessage.isNotBlank()) {
                 Text(
-                    text = selected.orEmpty().substringAfterLast('/'),
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    text = statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isError) colors.danger else colors.textSecondary,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 8.dp),
                 )
-                Button(
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            runCatching { withContext(Dispatchers.IO) { workspace().save(selected!!, text, expected = saved) } }
-                                .onSuccess { saved = text; refresh++; statusMessage = "已保存"; isError = false }
-                                .onFailure { statusMessage = it.message ?: "保存失败"; isError = true }
-                            busy = false
-                        }
-                    },
-                    enabled = !busy && text != saved,
-                    shape = RoundedCornerShape(999.dp),
-                ) { Text("保存") }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            runCatching { controller.referenceFile(WorkspacePaths.DEFAULT, selected!!) }
-                                .onSuccess { onClose() }
-                                .onFailure { statusMessage = it.message ?: "无法引用文件"; isError = true }
-                            busy = false
-                        }
-                    },
-                    enabled = !busy && text == saved,
-                    shape = RoundedCornerShape(999.dp),
-                ) { Text("让 Vela 读这份笔记") }
-                OutlinedButton(
-                    onClick = { exportText = text; exporter.launch(selected!!.substringAfterLast('/')) },
-                    enabled = !busy,
-                    shape = RoundedCornerShape(999.dp),
-                ) { Text("导出") }
-            }
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                enabled = !busy,
-                label = { Text(if (text == saved) "正文内容" else "正文内容 · 未保存") },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-            )
         }
 
-        if (statusMessage.isNotBlank()) {
-            Text(
-                text = statusMessage,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isError) colors.danger else colors.mintPulse,
-            )
-        }
-    }
-
-    if (create) {
-        AlertDialog(
-            onDismissRequest = { create = false },
-            title = { Text("新建笔记") },
-            text = {
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it.take(100) },
-                    label = { Text("文件名") },
-                    placeholder = { Text("高数笔记.md") },
-                    singleLine = true,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        create = false
-                        scope.launch {
-                            busy = true
-                            runCatching {
-                                withContext(Dispatchers.IO) {
-                                    val clean = newName.trim().let { if ('.' in it) it else "$it.md" }
-                                    WorkspaceNames.validate(clean)
-                                    workspace().save(clean, "", create = true)
-                                    registry.add(WorkspacePaths.DEFAULT, clean)
-                                    clean
-                                }
-                            }.onSuccess {
-                                refresh++
-                                selected = it
-                                text = ""
-                                saved = ""
-                                statusMessage = ""
-                            }.onFailure {
-                                statusMessage = it.message ?: "创建失败"
-                                isError = true
-                            }
-                            busy = false
-                        }
-                    },
-                    enabled = newName.isNotBlank(),
-                ) { Text("创建") }
-            },
-            dismissButton = { TextButton(onClick = { create = false }) { Text("取消") } },
+        VelaFloatingToast(
+            message = toast,
+            onDismiss = { toast = null },
+            modifier = Modifier.align(Alignment.TopCenter),
         )
     }
 
+    if (create) {
+        VelaFormSheet(
+            title = "新建笔记",
+            confirmLabel = "创建笔记",
+            onDismiss = { create = false },
+            onConfirm = {
+                create = false
+                scope.launch {
+                    busy = true
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            val clean = newName.trim().let { if ('.' in it) it else "$it.md" }
+                            WorkspaceNames.validate(clean)
+                            workspace().save(clean, "", create = true)
+                            registry.add(WorkspacePaths.DEFAULT, clean)
+                            clean
+                        }
+                    }.onSuccess {
+                        refresh++
+                        selected = it
+                        text = ""
+                        saved = ""
+                        statusMessage = ""
+                    }.onFailure {
+                        showError(it.message ?: "创建失败")
+                    }
+                    busy = false
+                }
+            },
+            confirmEnabled = newName.isNotBlank(),
+        ) {
+            VelaGroupedField(
+                value = newName,
+                onValueChange = { newName = it.take(100) },
+                placeholder = "高数笔记.md",
+                label = "文件名",
+            )
+        }
+    }
+
     if (leaving) {
-        AlertDialog(
-            onDismissRequest = { leaving = false },
-            title = { Text("还有修改没保存") },
-            text = { Text("返回后，这次未保存的修改会丢失。") },
-            confirmButton = { TextButton(onClick = { selected = null; leaving = false }) { Text("放弃修改") } },
-            dismissButton = { TextButton(onClick = { leaving = false }) { Text("继续编辑") } },
+        VelaActionSheet(
+            title = "还有修改没保存",
+            message = "返回后，这次未保存的修改会丢失。",
+            actions = listOf(
+                VelaSheetAction(label = "放弃修改", destructive = true) {
+                    selected = null
+                    leaving = false
+                },
+            ),
+            onDismiss = { leaving = false },
+            cancelLabel = "继续编辑",
         )
     }
 }
 
 @Composable
-private fun FileEntryRow(
+private fun FileListSkeleton() {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        repeat(5) { index ->
+            if (index > 0) VelaHairline(startIndent = 50.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 62.dp).padding(horizontal = 4.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                VelaSkeletonBlock(modifier = Modifier.size(36.dp), shape = RoundedCornerShape(10.dp))
+                VelaSkeletonBlock(modifier = Modifier.fillMaxWidth(0.42f).height(15.dp), shape = RoundedCornerShape(6.dp))
+                Spacer(Modifier.weight(1f))
+                VelaSkeletonBlock(modifier = Modifier.size(width = 40.dp, height = 12.dp), shape = RoundedCornerShape(6.dp))
+                VelaSkeletonBlock(modifier = Modifier.size(20.dp), shape = CircleShape)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileRow(
     entry: WorkspaceEntry,
     busy: Boolean,
     canRemove: Boolean,
@@ -485,105 +596,73 @@ private fun FileEntryRow(
     val colors = VelaThemeTokens.colors
     var menu by remember(entry.name) { mutableStateOf(false) }
     val ext = entry.name.substringAfterLast('.', "").uppercase().take(4)
-    val badgeBg = when {
-        entry.directory -> colors.brandPrimary.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
-        ext == "PDF" -> colors.dangerContainer
-        ext in setOf("DOC", "DOCX", "PPT", "PPTX", "XLS", "XLSX") -> colors.skyContainer
-        ext in setOf("PNG", "JPG", "JPEG", "WEBP") -> colors.mintContainer
-        else -> colors.surfaceElevated
-    }
-    val badgeFg = when {
-        entry.directory -> colors.brandPrimary
-        ext == "PDF" -> colors.danger
-        ext in setOf("DOC", "DOCX", "PPT", "PPTX", "XLS", "XLSX") -> colors.skyInfo
-        ext in setOf("PNG", "JPG", "JPEG", "WEBP") -> colors.mintPulse
-        else -> colors.textSecondary
-    }
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = colors.surfaceCard,
-        shadowElevation = if (colors.isDark) 0.dp else 1.5.dp,
-        border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(enabled = !busy, onClick = onOpen),
-    ) {
+    Box(modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 62.dp)
+                .clickable(enabled = !busy, onClick = onOpen)
+                .padding(start = 4.dp, end = 0.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = badgeBg,
-                modifier = Modifier.size(40.dp),
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceElevated),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (entry.directory) {
-                        AgentGlyph("folder", color = badgeFg, modifier = Modifier.size(19.dp))
-                    } else {
-                        Text(
-                            text = ext.ifBlank { "FILE" },
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = badgeFg,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = if (entry.directory) friendlyFolderName(entry.name) else entry.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (entry.directory) "文件夹" else formatReadableSize(entry.size),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary,
-                )
-            }
-            if (entry.directory) {
-                Text("›", style = MaterialTheme.typography.titleLarge, color = colors.textSecondary)
-            } else {
-                Surface(
-                    onClick = onAskVela,
-                    enabled = !busy,
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.mintContainer,
-                ) {
+                if (entry.directory) {
+                    AgentGlyph("folder", color = colors.textSecondary, modifier = Modifier.size(17.dp))
+                } else {
                     Text(
-                        text = "问 Vela",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onMintContainer,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        text = ext.ifBlank { "FILE" },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textSecondary,
+                        maxLines = 1,
                     )
                 }
-                Box {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = !busy) { menu = true }
-                            .semantics { contentDescription = "文件操作" },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AgentGlyph("more", color = colors.textSecondary, modifier = Modifier.size(16.dp))
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("用其他应用打开") }, onClick = { menu = false; onOpenExternal() })
-                        if (canRemove) {
-                            DropdownMenuItem(text = { Text("移除文件", color = colors.danger) }, onClick = { menu = false; onRemove() })
-                        }
-                    }
-                }
+            }
+            Text(
+                text = entry.name,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (!entry.directory) {
+                Text(
+                    text = formatReadableSize(entry.size),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = !busy, role = Role.Button) { menu = true }
+                    .semantics { contentDescription = "文件操作" },
+                contentAlignment = Alignment.Center,
+            ) {
+                AgentGlyph("more", color = colors.textSecondary, modifier = Modifier.size(16.dp))
+            }
+        }
+        VelaGlassPopover(
+            expanded = menu,
+            onDismissRequest = { menu = false },
+            alignment = Alignment.TopEnd,
+            minWidth = 180.dp,
+        ) {
+            VelaGlassPopoverItem(label = "问 Vela", onClick = { menu = false; onAskVela() })
+            VelaGlassPopoverItem(label = "用其他应用打开", onClick = { menu = false; onOpenExternal() }, showDividerBelow = canRemove)
+            if (canRemove) {
+                VelaGlassPopoverItem(label = "移除文件", destructive = true, onClick = { menu = false; onRemove() })
             }
         }
     }

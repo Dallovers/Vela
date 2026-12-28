@@ -4,13 +4,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.BorderStroke
+import android.view.ViewTreeObserver
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,25 +22,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,17 +39,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import android.view.ViewTreeObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -67,7 +59,9 @@ import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.AgentState
 import com.dallovers.phoneagent.ModelProfile
 import com.dallovers.phoneagent.ModelSettings
-import com.dallovers.phoneagent.ui.components.VelaCard
+import com.dallovers.phoneagent.ui.components.VelaActionSheet
+import com.dallovers.phoneagent.ui.components.VelaGroupedField
+import com.dallovers.phoneagent.ui.components.VelaSheetAction
 import com.dallovers.phoneagent.ui.components.VelaSkeletonBlock
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import kotlinx.coroutines.launch
@@ -118,7 +112,7 @@ val VelaModelPresets: List<ModelProviderPreset> = listOf(
     ),
     ModelProviderPreset(
         id = "custom",
-        name = "自定义 OpenAI 兼容",
+        name = "自定义",
         subtitle = "自己填接口和模型",
         endpoint = "",
         model = "",
@@ -129,10 +123,10 @@ val VelaModelPresets: List<ModelProviderPreset> = listOf(
 private val ClipboardKeyPattern = Regex("^sk-[A-Za-z0-9_\\-]{12,}$")
 
 /**
- * v0.6 beginner-friendly「模型与账号」configuration page:
- * - top card: one-tap DeepSeek account browser sign-in + balance/recharge/sign-out;
- * - below: one-tap provider presets, manual API Key, key help link, clipboard key detection and
- *   a collapsed advanced block for Base URL / model / thinking.
+ * v0.7 Apple-minimal「模型与账号」page:
+ * - DeepSeek account sign-in / balances / recharge / sign-out confirmation;
+ * - horizontal provider pills, one borderless API Key slot, collapsed advanced settings;
+ * - saved profiles as a plain hairline list with action-sheet delete.
  */
 @Composable
 fun ModelConfigScreen(
@@ -166,28 +160,14 @@ fun ModelConfigScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = colors.brandPrimary,
-        unfocusedBorderColor = colors.outlineSubtle,
-        focusedContainerColor = colors.surfaceElevated,
-        unfocusedContainerColor = colors.surfaceElevated,
-        focusedTextColor = colors.textPrimary,
-        unfocusedTextColor = colors.textPrimary,
-        focusedLabelColor = colors.brandPrimary,
-        unfocusedLabelColor = colors.textSecondary,
-        cursorColor = colors.brandPrimary,
-    )
-    val switchColors = SwitchDefaults.colors(
-        checkedThumbColor = colors.surfaceCard,
-        checkedTrackColor = colors.brandPrimary,
-    )
 
     var showKey by rememberSaveable { mutableStateOf(false) }
     var advancedOpen by rememberSaveable { mutableStateOf(false) }
     var clipboardKey by remember { mutableStateOf<String?>(null) }
     var dismissedClipboardKey by rememberSaveable { mutableStateOf<String?>(null) }
     var hintMessage by remember { mutableStateOf<String?>(null) }
-    var confirmDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmSignOut by remember { mutableStateOf(false) }
+    var pendingDeleteProfile by remember { mutableStateOf<ModelProfile?>(null) }
 
     fun readClipboard(): String? {
         val clipboard = context.getSystemService(ClipboardManager::class.java).primaryClip ?: return null
@@ -259,239 +239,204 @@ fun ModelConfigScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .background(colors.bgCanvas)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 20.dp)
+            .padding(top = 8.dp, bottom = 36.dp),
     ) {
-        // 1. Primary card: DeepSeek account one-tap browser sign-in
-        VelaCard(contentPadding = PaddingValues(16.dp)) {
-            if (deepSeekState.signedIn) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "DeepSeek 账号",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.textPrimary,
-                        )
-                        Text(
-                            text = deepSeekState.accountLabel.ifBlank { "已登录" },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Surface(shape = RoundedCornerShape(999.dp), color = colors.surfaceElevated) {
-                        Text(
-                            text = "已登录",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textSecondary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    BalanceTile(
-                        label = "充值余额",
-                        value = deepSeekState.rechargedBalance,
-                        loading = deepSeekState.busy && deepSeekState.rechargedBalance.isBlank(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    BalanceTile(
-                        label = "赠送余额",
-                        value = deepSeekState.bonusBalance,
-                        loading = deepSeekState.busy && deepSeekState.bonusBalance.isBlank(),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { scope.launch { onDeepSeekRefresh() } },
-                        enabled = !deepSeekState.busy,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) {
-                        if (deepSeekState.busy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = colors.onBrandPrimary,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("刷新中…")
-                        } else {
-                            Text("刷新余额")
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = onDeepSeekOpenRecharge,
-                        border = BorderStroke(1.dp, colors.textSecondary.copy(alpha = 0.28f)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) { Text("去充值") }
-                }
-                TextButton(
-                    onClick = onDeepSeekSignOut,
-                    enabled = !deepSeekState.busy,
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("退出账号", color = colors.textSecondary) }
-            } else {
-                Text(
-                    text = "用 DeepSeek 账号一键登录",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                )
-                Text(
-                    text = "在浏览器中登录 DeepSeek，无需手动填写密钥，密码不经过 Vela",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary,
-                )
-                Button(
-                    onClick = onDeepSeekSignIn,
-                    enabled = !deepSeekState.busy && !deepSeekState.waitingBrowser,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) {
-                    if (deepSeekState.waitingBrowser) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.onBrandPrimary,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("请在浏览器里完成登录…")
-                    } else {
-                        Text("用 DeepSeek 账号登录")
-                    }
-                }
-                if (deepSeekState.waitingBrowser) {
-                    TextButton(
-                        onClick = onDeepSeekCancelSignIn,
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("取消登录", color = colors.textSecondary) }
-                }
-            }
-            deepSeekState.error?.let { error ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.dangerContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.danger,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
-                }
-            }
-        }
-
-        // 2. Manual API Key / provider presets
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+        // 1. DeepSeek account card (single hero card, no inner boxes)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            color = colors.surfaceCard,
         ) {
-            Text(
-                text = "手动填入 API Key / 其他模型",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                color = colors.textSecondary,
-                modifier = Modifier.padding(start = 4.dp),
-            )
-        }
-        VelaModelPresets.chunked(2).forEach { rowPresets ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                rowPresets.forEach { preset ->
-                    val selected = activePreset.id == preset.id
-                    Surface(
-                        onClick = {
-                            hintMessage = null
-                            if (preset.id == "custom") {
-                                onEndpoint("")
-                                onModel("")
-                                advancedOpen = true
-                            } else {
-                                onEndpoint(preset.endpoint)
-                                onModel(preset.model)
-                                advancedOpen = false
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) colors.mintContainer else colors.surfaceCard,
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) colors.brandPrimary.copy(alpha = 0.45f) else colors.outlineSubtle,
-                        ),
-                        modifier = Modifier.weight(1f).heightIn(min = 68.dp),
+                if (deepSeekState.signedIn) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = preset.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (selected) colors.onMintContainer else colors.textPrimary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (selected) {
-                                    AgentGlyph("check", color = colors.onMintContainer, modifier = Modifier.size(15.dp))
-                                }
-                            }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = preset.subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) colors.onMintContainer.copy(alpha = 0.82f) else colors.textSecondary,
+                                text = "DeepSeek 账号",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                            )
+                            Text(
+                                text = deepSeekState.accountLabel.ifBlank { "已登录" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    ) {
+                        BalanceTile(
+                            label = "充值余额",
+                            value = deepSeekState.rechargedBalance,
+                            loading = deepSeekState.busy && deepSeekState.rechargedBalance.isBlank(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        BalanceTile(
+                            label = "赠送余额",
+                            value = deepSeekState.bonusBalance,
+                            loading = deepSeekState.busy && deepSeekState.bonusBalance.isBlank(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        VelaCapsuleButton(
+                            text = if (deepSeekState.busy) "刷新中…" else "刷新余额",
+                            onClick = { scope.launch { onDeepSeekRefresh() } },
+                            enabled = !deepSeekState.busy,
+                            modifier = Modifier.weight(1f),
+                        )
+                        VelaCapsuleButton(
+                            text = "去充值",
+                            onClick = onDeepSeekOpenRecharge,
+                            primary = false,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Text(
+                        text = "退出账号",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(enabled = !deepSeekState.busy, role = Role.Button) { confirmSignOut = true }
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                    )
+                } else {
+                    Text(
+                        text = "用 DeepSeek 账号登录",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                    )
+                    Text(
+                        text = "在浏览器里登录，密码不经过 Vela",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                    )
+                    VelaCapsuleButton(
+                        text = if (deepSeekState.waitingBrowser) "请在浏览器里完成登录…" else "用 DeepSeek 账号登录",
+                        onClick = onDeepSeekSignIn,
+                        enabled = !deepSeekState.busy && !deepSeekState.waitingBrowser,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (deepSeekState.waitingBrowser) {
+                        Text(
+                            text = "取消登录",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textSecondary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(role = Role.Button, onClick = onDeepSeekCancelSignIn)
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                        )
+                    }
                 }
-                if (rowPresets.size == 1) Spacer(Modifier.weight(1f))
+                deepSeekState.error?.let { error ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.dangerContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.danger,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                }
             }
         }
 
-        VelaCard(contentPadding = PaddingValues(14.dp)) {
-            OutlinedTextField(
-                value = key,
-                onValueChange = {
-                    onKey(it)
-                    hintMessage = null
-                },
-                enabled = !state.running,
-                label = { Text("API Key") },
-                placeholder = { Text("粘贴你的密钥") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    TextButton(onClick = {
+        // 2. Provider pills (single horizontal row, no tiles)
+        VelaGroupLabel(text = "模型厂商", topPadding = 22.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            VelaModelPresets.forEach { preset ->
+                VelaPillChoice(
+                    label = preset.name,
+                    selected = activePreset.id == preset.id,
+                    onClick = {
+                        hintMessage = null
+                        if (preset.id == "custom") {
+                            onEndpoint("")
+                            onModel("")
+                            advancedOpen = true
+                        } else {
+                            onEndpoint(preset.endpoint)
+                            onModel(preset.model)
+                            advancedOpen = false
+                        }
+                    },
+                )
+            }
+        }
+
+        // 3. API Key slot: one gray rounded field with inline paste / show-hide
+        VelaGroupLabel(text = "API Key", topPadding = 20.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.surfaceElevated)
+                .padding(start = 14.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.weight(1f)) {
+                if (key.isEmpty()) {
+                    Text(
+                        text = "粘贴你的密钥",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                    )
+                }
+                BasicTextField(
+                    value = key,
+                    onValueChange = {
+                        onKey(it)
+                        hintMessage = null
+                    },
+                    enabled = !state.running,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                    cursorBrush = SolidColor(colors.accentBlue),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Text(
+                text = "粘贴",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = colors.accentBlue,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(enabled = !state.running, role = Role.Button) {
                         val text = readClipboard()
                         if (text.isNullOrBlank()) {
                             hintMessage = "剪贴板里没有文字，请先复制密钥"
@@ -500,315 +445,292 @@ fun ModelConfigScreen(
                             clipboardKey = null
                             hintMessage = "密钥已粘贴，点「测试连接」试试"
                         }
-                    }, enabled = !state.running) { Text("粘贴") }
-                },
-                shape = RoundedCornerShape(10.dp),
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            clipboardKey?.let { detected ->
-                Surface(
-                    onClick = { useClipboardKey() },
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.mintContainer,
-                    border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "检测到剪贴板密钥，一键填入并测试连接",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onMintContainer,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "填入",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onMintContainer,
-                        )
                     }
-                }
-                TextButton(
-                    onClick = {
-                        dismissedClipboardKey = detected
-                        clipboardKey = null
-                    },
-                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
-                ) { Text("不用这条", color = colors.textSecondary, style = MaterialTheme.typography.labelSmall) }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 10.dp, vertical = 12.dp),
+            )
+            Text(
+                text = if (showKey) "隐藏" else "显示",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textSecondary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(role = Role.Button) { showKey = !showKey }
+                    .padding(horizontal = 8.dp, vertical = 12.dp),
+            )
+        }
+        Text(
+            text = "密钥只加密保存在这台手机里",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
+            modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+        )
+
+        clipboardKey?.let { detected ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.accentBlueContainer,
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
             ) {
-                if (activePreset.keyUrl.isNotBlank()) {
-                    TextButton(
-                        onClick = { openUrl(activePreset.keyUrl) },
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("去官网获取密钥") }
-                } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = "去你选的服务商控制台复制密钥",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary,
+                        text = "检测到剪贴板里的密钥",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.onAccentBlueContainer,
                         modifier = Modifier.weight(1f),
                     )
-                }
-                if (activePreset.keyUrl.isNotBlank()) Spacer(Modifier.weight(1f))
-                TextButton(
-                    onClick = { showKey = !showKey },
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text(if (showKey) "隐藏密钥" else "显示密钥") }
-            }
-            hintMessage?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary,
-                )
-            }
-            Text(
-                text = "密钥只会加密保存在这台手机里。",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary,
-            )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
-
-            // Advanced section collapsed by default
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button) { advancedOpen = !advancedOpen }
-                    .padding(vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "高级设置",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = model.ifBlank { "未选择模型" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 150.dp),
-                )
-                AgentGlyph(
-                    if (advancedOpen) "chevron_up" else "chevron_down",
-                    color = colors.textSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            if (advancedOpen) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = endpoint,
-                        onValueChange = {
-                            onEndpoint(it)
-                            hintMessage = null
-                        },
-                        enabled = !state.running,
-                        label = { Text("接口地址（Base URL）") },
-                        placeholder = { Text("https://api.deepseek.com") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = model,
-                        onValueChange = { onModel(it) },
-                        enabled = !state.running,
-                        label = { Text("模型名称") },
-                        placeholder = { Text("deepseek-chat") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = fieldColors,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
+                    Text(
+                        text = "不用",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textSecondary,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .toggleable(
-                                value = thinking,
-                                enabled = !state.running,
-                                role = Role.Switch,
-                                onValueChange = onThinking,
-                            )
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("深度思考", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                            Text(
-                                text = "想得更细，但要多等一会儿",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
-                            )
-                        }
-                        Switch(checked = thinking, onCheckedChange = null, colors = switchColors)
-                    }
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                dismissedClipboardKey = detected
+                                clipboardKey = null
+                            }
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                    )
+                    Text(
+                        text = "填入并测试",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onAccentBlueContainer,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { useClipboardKey() }
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                    )
                 }
             }
-
-            Button(
-                onClick = { onSave(draft) },
-                enabled = !state.running && endpoint.isNotBlank() && model.isNotBlank(),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) { Text("保存配置") }
-            OutlinedButton(
-                onClick = {
-                    hintMessage = "正在测试连接…"
-                    onTest(draft)
-                },
-                enabled = !state.running && endpoint.isNotBlank() && model.isNotBlank() && key.isNotBlank(),
-                border = BorderStroke(1.dp, colors.textSecondary.copy(alpha = 0.28f)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) { Text("测试连接") }
-            modelStatus?.let { text ->
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (listOf("失败", "错误", "不能", "请").any { text.contains(it) }) colors.danger else colors.textSecondary,
-                )
-            }
         }
 
-        // 3. Saved profiles
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "常用配置",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                color = colors.textSecondary,
-                modifier = Modifier.padding(start = 4.dp),
-            )
-        }
-        VelaCard(contentPadding = PaddingValues(14.dp)) {
-            OutlinedTextField(
-                value = profileName,
-                onValueChange = { onProfileName(it.take(40)) },
-                enabled = !state.running,
-                label = { Text("配置名称") },
-                placeholder = { Text("比如：日常聊天、手机操控") },
-                singleLine = true,
-                shape = RoundedCornerShape(10.dp),
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedButton(
-                onClick = { onSaveProfile(profileName.trim(), draft) },
-                enabled = !state.running && profileName.isNotBlank() && endpoint.isNotBlank() && model.isNotBlank(),
-                border = BorderStroke(1.dp, colors.textSecondary.copy(alpha = 0.28f)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) { Text("保存为常用配置") }
-            if (profiles.isEmpty()) {
+            if (activePreset.keyUrl.isNotBlank()) {
                 Text(
-                    text = "还没有保存的常用配置。起个名字保存后，下次点一下就能切换。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary,
+                    text = "去官网获取密钥",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.accentBlue,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(role = Role.Button) { openUrl(activePreset.keyUrl) }
+                        .padding(start = 4.dp, top = 10.dp, bottom = 10.dp, end = 8.dp),
                 )
             } else {
-                HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
-                profiles.forEachIndexed { index, profile ->
-                    if (index > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = !state.running) {
-                                    onUseProfile(profile)
-                                    hintMessage = "已切换到「${profile.name}」"
-                                }
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = profile.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.textPrimary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = profile.settings.model.ifBlank { "未填写模型" },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            TextButton(
-                                onClick = {
-                                    confirmDeleteId = if (confirmDeleteId == profile.id) null else profile.id
-                                },
-                                enabled = !state.running,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("删除", color = colors.textSecondary, style = MaterialTheme.typography.labelMedium) }
-                        }
-                        if (confirmDeleteId == profile.id) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = colors.surfaceElevated,
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = "只删除「${profile.name}」，正在用的配置不受影响。",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textSecondary,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        onClick = { confirmDeleteId = null },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text("保留", color = colors.textSecondary) }
-                                    TextButton(
-                                        onClick = {
-                                            onDeleteProfile(profile)
-                                            confirmDeleteId = null
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text("删除配置", color = colors.danger) }
-                                }
-                            }
-                        }
-                    }
-                }
+                Text(
+                    text = "去你选的服务商控制台复制密钥",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 10.dp),
+                )
+            }
+        }
+        hintMessage?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
+            )
+        }
+
+        // 4. Advanced (collapsed)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button) { advancedOpen = !advancedOpen }
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "高级设置",
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = model.ifBlank { "未选择模型" },
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 150.dp),
+            )
+            AgentGlyph(
+                if (advancedOpen) "chevron_up" else "chevron_down",
+                color = colors.textSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        if (advancedOpen) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                VelaGroupedField(
+                    value = endpoint,
+                    onValueChange = {
+                        onEndpoint(it)
+                        hintMessage = null
+                    },
+                    placeholder = "https://api.deepseek.com",
+                    label = "接口地址",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                )
+                VelaGroupedField(
+                    value = model,
+                    onValueChange = { onModel(it) },
+                    placeholder = "deepseek-chat",
+                    label = "模型名称",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                )
+                VelaSwitchRow(
+                    title = "深度思考",
+                    checked = thinking,
+                    onCheckedChange = onThinking,
+                    enabled = !state.running,
+                )
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(10.dp))
+        VelaCapsuleButton(
+            text = "保存配置",
+            onClick = { onSave(draft) },
+            enabled = !state.running && endpoint.isNotBlank() && model.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        VelaCapsuleButton(
+            text = "测试连接",
+            onClick = {
+                hintMessage = "正在测试连接…"
+                onTest(draft)
+            },
+            enabled = !state.running && endpoint.isNotBlank() && model.isNotBlank() && key.isNotBlank(),
+            primary = false,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        modelStatus?.let { text ->
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (listOf("失败", "错误", "不能", "请").any { text.contains(it) }) colors.danger else colors.textSecondary,
+                modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+            )
+        }
+
+        // 5. Saved profiles
+        VelaGroupLabel(text = "常用配置", topPadding = 24.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.surfaceElevated)
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (profileName.isEmpty()) {
+                    Text(
+                        text = "配置名称，比如：日常聊天",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                    )
+                }
+                BasicTextField(
+                    value = profileName,
+                    onValueChange = { onProfileName(it.take(40)) },
+                    enabled = !state.running,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                    cursorBrush = SolidColor(colors.accentBlue),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            VelaCapsuleButton(
+                text = "保存",
+                onClick = { onSaveProfile(profileName.trim(), draft) },
+                enabled = !state.running && profileName.isNotBlank() && endpoint.isNotBlank() && model.isNotBlank(),
+            )
+        }
+        if (profiles.isEmpty()) {
+            Text(
+                text = "保存后，下次点一下就能切换",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(start = 4.dp, top = 10.dp),
+            )
+        } else {
+            Spacer(Modifier.height(6.dp))
+            profiles.forEachIndexed { index, profile ->
+                if (index > 0) VelaHairline()
+                VelaRow(
+                    title = profile.name,
+                    subtitle = profile.settings.model.ifBlank { "未填写模型" },
+                    onClick = {
+                        if (!state.running) {
+                            onUseProfile(profile)
+                            hintMessage = "已切换到「${profile.name}」"
+                        }
+                    },
+                    showChevron = true,
+                    trailing = {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(enabled = !state.running, role = Role.Button) { pendingDeleteProfile = profile }
+                                .semantics { contentDescription = "删除常用配置 ${profile.name}" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AgentGlyph("close", color = colors.textSecondary, modifier = Modifier.size(14.dp))
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    if (confirmSignOut) {
+        VelaActionSheet(
+            title = "退出 DeepSeek 账号？",
+            message = "退出后需要重新在浏览器里登录。",
+            actions = listOf(
+                VelaSheetAction(label = "退出账号", destructive = true) {
+                    onDeepSeekSignOut()
+                    confirmSignOut = false
+                },
+            ),
+            onDismiss = { confirmSignOut = false },
+        )
+    }
+
+    pendingDeleteProfile?.let { profile ->
+        VelaActionSheet(
+            title = "删除常用配置？",
+            message = "只删除「${profile.name}」，正在用的配置不受影响。",
+            actions = listOf(
+                VelaSheetAction(label = "删除配置", destructive = true) {
+                    onDeleteProfile(profile)
+                    pendingDeleteProfile = null
+                },
+            ),
+            onDismiss = { pendingDeleteProfile = null },
+        )
     }
 }
 
@@ -827,7 +749,7 @@ private fun BalanceTile(
             color = colors.textSecondary,
         )
         if (loading) {
-            VelaSkeletonBlock(modifier = Modifier.width(78.dp).height(24.dp), shape = RoundedCornerShape(6.dp))
+            VelaSkeletonBlock(modifier = Modifier.width(72.dp).height(24.dp), shape = RoundedCornerShape(6.dp))
         } else {
             Text(
                 text = value.ifBlank { "--" },
