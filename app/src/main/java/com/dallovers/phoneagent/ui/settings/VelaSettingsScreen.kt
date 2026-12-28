@@ -65,6 +65,7 @@ fun VelaSettingsScreen(
     onOpenMascot: () -> Unit = {},
     onOpenAdShield: () -> Unit = {},
     onOpenNotifyApps: () -> Unit = {},
+    onOpenOnboarding: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = VelaThemeTokens.colors
@@ -155,7 +156,10 @@ fun VelaSettingsScreen(
             caption = "$statusWord · $shortModelValue · 主动规则 $enabledRulesCount 条",
         )
 
-        VelaGroupLabel(text = "模型与资料", topPadding = 20.dp)
+        VelaGroupLabel(text = "入门", topPadding = 20.dp)
+        VelaRow(glyph = "play", title = "新手教程与功能介绍", value = "6 步互动", onClick = onOpenOnboarding)
+
+        VelaGroupLabel(text = "模型与资料")
         VelaRow(glyph = "spark", title = "模型与账号", value = shortModelValue, onClick = onOpenModels)
         VelaHairline(startIndent = 35.dp)
         VelaRow(

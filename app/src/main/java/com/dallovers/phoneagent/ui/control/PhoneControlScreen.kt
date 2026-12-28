@@ -1,13 +1,8 @@
 package com.dallovers.phoneagent.ui.control
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
-import android.os.Environment
-import android.provider.Settings
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -25,16 +20,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,14 +42,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dallovers.phoneagent.AgentController
 import com.dallovers.phoneagent.AgentGlyph
 import com.dallovers.phoneagent.AgentState
 import com.dallovers.phoneagent.ServiceAvailability
-import com.dallovers.phoneagent.ServiceAvailabilityRules
 import com.dallovers.phoneagent.autonomy.SensitiveAppShield
 import com.dallovers.phoneagent.enabledAccessibilityPackages
 import com.dallovers.phoneagent.memory.AppRulePolicy
@@ -64,17 +62,20 @@ import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
 import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
 import com.dallovers.phoneagent.secondary.SecondaryEngineControlSection
 import com.dallovers.phoneagent.secondary.SecondaryPeekBottomSheet
+import com.dallovers.phoneagent.ui.components.QuickPermission
 import com.dallovers.phoneagent.ui.components.VelaActionSheet
-import com.dallovers.phoneagent.ui.components.VelaDualScreenIllustration
 import com.dallovers.phoneagent.ui.components.VelaFormSheet
 import com.dallovers.phoneagent.ui.components.VelaGroupedField
 import com.dallovers.phoneagent.ui.components.VelaPermissionRow
-import com.dallovers.phoneagent.ui.components.VelaQuickUnlockBlock
 import com.dallovers.phoneagent.ui.components.VelaSegmentedControl
+import com.dallovers.phoneagent.ui.components.isQuickPermissionReady
+import com.dallovers.phoneagent.ui.components.openQuickPermissionPage
+import com.dallovers.phoneagent.ui.components.rememberQuickPermissionUnlocker
 import com.dallovers.phoneagent.ui.settings.VelaCapsuleButton
 import com.dallovers.phoneagent.ui.settings.VelaGroupLabel
 import com.dallovers.phoneagent.ui.settings.VelaHairline
 import com.dallovers.phoneagent.ui.settings.VelaRow
+import com.dallovers.phoneagent.ui.settings.VelaSwitchRow
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 
 @Composable
@@ -86,44 +87,93 @@ fun PhoneControlScreen(
     secondaryStatus: SecondaryDisplayStatus,
     onRefreshEnvironment: () -> Unit,
     modifier: Modifier = Modifier,
+    autoOpenChannelSettings: Boolean = false,
+    onAutoOpenChannelSettingsConsumed: () -> Unit = {},
 ) {
     val profile by memoryStore.profile.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var accessibilityHelp by rememberSaveable { mutableStateOf<String?>(null) }
     var showChannelSettings by rememberSaveable { mutableStateOf(false) }
     var showPeekSheet by remember { mutableStateOf(false) }
     var addingAppRule by remember { mutableStateOf(false) }
     var protectedRuleExplain by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var permTick by remember { mutableIntStateOf(0) }
+    var notificationsOn by remember { mutableStateOf(controller.notificationsEnabled()) }
+
+    LaunchedEffect(autoOpenChannelSettings) {
+        if (autoOpenChannelSettings) {
+            showChannelSettings = true
+            onAutoOpenChannelSettingsConsumed()
+        }
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) permTick++ }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val mediaPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
-    var mediaReady by remember { mutableStateOf(context.checkSelfPermission(mediaPermission) == PackageManager.PERMISSION_GRANTED) }
     val requestMedia = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        mediaReady = granted || context.checkSelfPermission(mediaPermission) == PackageManager.PERMISSION_GRANTED
-        if (mediaReady) ProactiveRuntime.start(context)
+        permTick++
+        if (granted || context.checkSelfPermission(mediaPermission) == PackageManager.PERMISSION_GRANTED) ProactiveRuntime.start(context)
         onRefreshEnvironment()
     }
-    val allFilesReady = Environment.isExternalStorageManager()
-    val serviceAvailability = remember(state.connected, secondaryStatus) {
+    val requestPostNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        permTick++
+        onRefreshEnvironment()
+    }
+    val serviceAvailability = remember(state.connected, secondaryStatus, permTick) {
         if (state.connected) ServiceAvailability.READY
-        else ServiceAvailabilityRules.of(false, context.enabledAccessibilityPackages(), context.packageName)
+        else com.dallovers.phoneagent.ServiceAvailabilityRules.of(false, context.enabledAccessibilityPackages(), context.packageName)
     }
-    var notificationsOn by remember { mutableStateOf(controller.notificationsEnabled()) }
-    val notificationListenerReady = remember(state.connected, secondaryStatus) {
-        val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
-        enabled.contains(context.packageName)
+    val accessibilityReady = remember(permTick, state.connected) {
+        state.connected || context.isQuickPermissionReady(QuickPermission.ACCESSIBILITY)
     }
-    val postNotificationReady = if (Build.VERSION.SDK_INT >= 33) {
-        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    } else true
-    val readyCount = listOf(
-        serviceAvailability == ServiceAvailability.READY,
-        allFilesReady,
+    val notificationListenerReady = remember(permTick) { context.isQuickPermissionReady(QuickPermission.NOTIFICATION_LISTENER) }
+    val allFilesReady = remember(permTick) { context.isQuickPermissionReady(QuickPermission.ALL_FILES) }
+    val batteryReady = remember(permTick) { context.isQuickPermissionReady(QuickPermission.BATTERY) }
+    val mediaPermissionReady = remember(permTick, mediaPermission) {
+        context.checkSelfPermission(mediaPermission) == PackageManager.PERMISSION_GRANTED
+    }
+    val postNotificationReady = remember(permTick) {
+        Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+    val groupReadyCount = listOf(
         notificationListenerReady,
-        mediaReady,
-        postNotificationReady && notificationsOn,
-        secondaryStatus.available,
+        postNotificationReady,
+        allFilesReady,
+        mediaPermissionReady,
+        batteryReady,
     ).count { it }
+    val pendingCount = listOf(
+        accessibilityReady,
+        notificationListenerReady,
+        postNotificationReady,
+        allFilesReady,
+        mediaPermissionReady,
+        batteryReady,
+    ).count { !it }
+    val unlockSelection = buildSet {
+        if (!accessibilityReady) add(QuickPermission.ACCESSIBILITY)
+        if (!notificationListenerReady) add(QuickPermission.NOTIFICATION_LISTENER)
+        if (!postNotificationReady || !mediaPermissionReady) add(QuickPermission.RUNTIME)
+        if (!allFilesReady) add(QuickPermission.ALL_FILES)
+        if (!batteryReady) add(QuickPermission.BATTERY)
+    }
+    val unlocker = rememberQuickPermissionUnlocker(onChanged = {
+        permTick++
+        onRefreshEnvironment()
+    })
+
+    fun openGate(gate: QuickPermission) {
+        val opened = context.openQuickPermissionPage(gate)
+        permTick++
+        if (gate == QuickPermission.ACCESSIBILITY && !opened) {
+            accessibilityHelp = "无法自动打开，请在系统设置里搜索「无障碍」，启用「Vela 操作服务」。"
+        }
+    }
 
     if (showPeekSheet) {
         SecondaryPeekBottomSheet(
@@ -141,73 +191,123 @@ fun PhoneControlScreen(
             .background(colors.bgCanvas)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
-            .padding(top = 10.dp, bottom = 36.dp),
+            .padding(top = 12.dp, bottom = 36.dp),
     ) {
-        // 1. Light status card: dual-screen state, one primary capsule, one secondary capsule
+        // Group 1 · core control channels: secondary display + accessibility first.
+        VelaGroupLabel(text = "核心操控通道", topPadding = 4.dp)
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(20.dp),
             color = colors.surfaceCard,
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Column(Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    VelaDualScreenIllustration(connected = secondaryStatus.available)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (secondaryStatus.available) colors.statusOnline else colors.warning)
-                            )
-                            Text(
-                                text = if (secondaryStatus.available) "后台副屏已就绪" else "后台副屏未连接",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.textPrimary,
-                            )
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (secondaryStatus.available) colors.statusOnline else colors.warning),
+                        )
                         Text(
-                            text = if (secondaryStatus.available) "不抢你的屏幕" else "配对一次，后台替你办事",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
+                            text = "后台副屏",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (secondaryStatus.available) "已就绪" else "未连接",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (secondaryStatus.available) colors.textSecondary else colors.warning,
+                        )
+                    }
+                    Text(
+                        text = "后台隐形分屏，不抢当前屏幕",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        VelaCapsuleButton(
+                            text = if (secondaryStatus.available) "偷看副屏" else "配对后台副屏",
+                            onClick = {
+                                if (secondaryStatus.available) {
+                                    showPeekSheet = true
+                                } else {
+                                    showChannelSettings = true
+                                    onRefreshEnvironment()
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        VelaCapsuleButton(
+                            text = if (showChannelSettings) "收起连接设置" else "连接设置",
+                            onClick = {
+                                showChannelSettings = !showChannelSettings
+                                if (showChannelSettings) onRefreshEnvironment()
+                            },
+                            primary = false,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    VelaCapsuleButton(
-                        text = if (secondaryStatus.available) "偷看副屏" else "连接副屏",
-                        onClick = {
-                            if (secondaryStatus.available) showPeekSheet = true
-                            else showChannelSettings = true
+                VelaHairline(startIndent = 16.dp)
+                Box(Modifier.padding(horizontal = 12.dp)) {
+                    VelaPermissionRow(
+                        title = "无障碍操作服务",
+                        subtitle = "",
+                        ready = accessibilityReady,
+                        statusLabel = when {
+                            serviceAvailability == ServiceAvailability.READY -> "已连接"
+                            serviceAvailability == ServiceAvailability.STARTING -> "连接中"
+                            accessibilityReady -> "已开启"
+                            else -> "去开启"
                         },
-                        modifier = Modifier.weight(1f),
+                        onClick = { openGate(QuickPermission.ACCESSIBILITY) },
                     )
-                    VelaCapsuleButton(
-                        text = if (showChannelSettings) "收起连接设置" else "连接设置",
-                        onClick = { showChannelSettings = !showChannelSettings },
-                        primary = false,
-                        modifier = Modifier.weight(1f),
+                }
+                accessibilityHelp?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.danger,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                    )
+                }
+                VelaHairline(startIndent = 16.dp)
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "执行方式",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary,
+                    )
+                    VelaSegmentedControl(
+                        options = listOf("主屏操控", "副屏不打扰"),
+                        selectedIndex = if (profile.preferredChannel == ExecutionChannel.SECONDARY_DISPLAY) 1 else 0,
+                        onSelect = { index ->
+                            memoryStore.setPreferredChannel(
+                                if (index == 1) ExecutionChannel.SECONDARY_DISPLAY else ExecutionChannel.MAIN_SCREEN,
+                            )
+                        },
                     )
                 }
             }
         }
-
         if (showChannelSettings) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             SecondaryEngineControlSection(
                 engine = secondaryEngine,
                 controller = controller,
@@ -216,73 +316,24 @@ fun PhoneControlScreen(
             )
         }
 
-        // 2. Execution channel: minimal capsule switch
-        VelaGroupLabel(text = "执行方式", topPadding = 22.dp)
-        VelaSegmentedControl(
-            options = listOf("主屏操控", "副屏不打扰"),
-            selectedIndex = if (profile.preferredChannel == ExecutionChannel.SECONDARY_DISPLAY) 1 else 0,
-            onSelect = { index ->
-                memoryStore.setPreferredChannel(
-                    if (index == 1) ExecutionChannel.SECONDARY_DISPLAY else ExecutionChannel.MAIN_SCREEN
-                )
-            },
-        )
-
-        // 3. Accessibility service warning (only when not READY)
-        if (serviceAvailability != ServiceAvailability.READY) {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = colors.warningContainer,
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = if (serviceAvailability == ServiceAvailability.DISABLED) "操作服务已被系统关闭" else "操作服务已开启，正在连接…",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.textPrimary,
-                    )
-                    Text(
-                        text = if (serviceAvailability == ServiceAvailability.DISABLED) {
-                            "到系统无障碍页面重新开启「Vela 操作服务」即可恢复。"
-                        } else {
-                            "通常几秒内会自动连上。"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                    )
-                    VelaCapsuleButton(
-                        text = if (serviceAvailability == ServiceAvailability.DISABLED) "去系统无障碍重新开启" else "打开系统无障碍核对",
-                        onClick = {
-                            accessibilityHelp = runCatching {
-                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                null
-                            }.getOrElse { "无法自动打开，请在系统设置里搜索「无障碍」，启用「Vela 操作服务」。" }
-                        },
-                    )
-                }
-            }
-        }
-
-        // 4. Permission check: plain canvas rows, no subtitles, right-aligned tabular count
+        // Group 2 · basic permissions merged into one list, one-tap completion only when needed.
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 2.dp, top = 24.dp, bottom = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 2.dp, top = 24.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "权限体检",
+                text = "基础权限",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Medium,
                 color = colors.textSecondary,
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "$readyCount/6",
+                text = "$groupReadyCount/5",
                 style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.SemiBold,
-                color = if (readyCount >= 6) colors.textSecondary else colors.warning,
+                color = if (groupReadyCount >= 5) colors.textSecondary else colors.warning,
             )
             Text(
                 text = "重新检查",
@@ -290,194 +341,242 @@ fun PhoneControlScreen(
                 color = colors.accentBlue,
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .clickable(role = Role.Button, onClick = onRefreshEnvironment)
+                    .clickable(role = Role.Button) {
+                        permTick++
+                        onRefreshEnvironment()
+                    }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             )
         }
-        // One-tap guided unlock: runtime dialogs, then the system pages one after another.
-        VelaQuickUnlockBlock(
-            onChanged = onRefreshEnvironment,
-            onEnableInAppNotifications = {
-                controller.setNotificationsEnabled(true)
-                notificationsOn = true
-            },
-        )
-        VelaHairline()
-        VelaPermissionRow(
-            title = "无障碍操作服务",
-            subtitle = "",
-            ready = serviceAvailability == ServiceAvailability.READY,
-            statusLabel = when (serviceAvailability) {
-                ServiceAvailability.READY -> "已连接"
-                ServiceAvailability.STARTING -> "连接中"
-                ServiceAvailability.DISABLED -> "去开启"
-            },
-            onClick = {
-                accessibilityHelp = runCatching {
-                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    null
-                }.getOrElse { "无法自动打开，请在系统设置里搜索「无障碍」，启用「Vela 操作服务」。" }
-            },
-        )
-        VelaHairline()
-        VelaPermissionRow(
-            title = "通知使用权",
-            subtitle = "",
-            ready = notificationListenerReady,
-            statusLabel = if (notificationListenerReady) "已开启" else "去授权",
-            onClick = {
-                runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-            },
-        )
-        VelaHairline()
-        VelaPermissionRow(
-            title = "所有文件访问权限",
-            subtitle = "",
-            ready = allFilesReady,
-            statusLabel = if (allFilesReady) "已授权" else "去开启",
-            onClick = {
-                runCatching {
-                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
-                    context.startActivity(intent)
-                }.onFailure {
-                    runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
-                }
-            },
-        )
-        VelaHairline()
-        VelaPermissionRow(
-            title = "相册截屏识别权限",
-            subtitle = "",
-            ready = mediaReady,
-            statusLabel = if (mediaReady) "已授权" else "去授权",
-            onClick = { requestMedia.launch(mediaPermission) },
-        )
-        VelaHairline()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .toggleable(
-                    value = notificationsOn,
-                    role = Role.Switch,
-                    onValueChange = {
-                        controller.setNotificationsEnabled(it)
-                        notificationsOn = it
-                    },
-                )
-                .padding(horizontal = 2.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = colors.surfaceCard,
         ) {
-            Text(
-                text = "结果与询问通知",
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = colors.textPrimary,
-                modifier = Modifier.weight(1f),
-            )
-            Switch(checked = notificationsOn, onCheckedChange = null)
-        }
-        if (notificationsOn) {
-            VelaHairline()
-            VelaPermissionRow(
-                title = "系统通知权限",
-                subtitle = "",
-                ready = postNotificationReady,
-                statusLabel = if (postNotificationReady) "已允许" else "去允许",
-                onClick = {
-                    if (Build.VERSION.SDK_INT >= 33) {
-                        (context as? ComponentActivity)?.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 41)
-                    }
-                },
-            )
-        }
-        VelaHairline()
-        VelaPermissionRow(
-            title = "后台副屏",
-            subtitle = "",
-            ready = secondaryStatus.available,
-            statusLabel = if (secondaryStatus.available) "已连接" else "待连接",
-            onClick = {
-                showChannelSettings = true
-                onRefreshEnvironment()
-            },
-        )
-        accessibilityHelp?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.danger,
-                modifier = Modifier.padding(start = 4.dp, top = 6.dp),
-            )
-        }
-
-        // 5. Safety rules: minimal radio rows (no subtitle), app list, action-sheet explanation
-        VelaGroupLabel(text = "安全规则", topPadding = 24.dp)
-        ApprovalPolicyMode.entries.forEachIndexed { index, mode ->
-            val selected = profile.approvalMode == mode
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 50.dp)
-                    .selectable(
-                        selected = selected,
-                        role = Role.RadioButton,
-                        onClick = { memoryStore.setApprovalMode(mode) },
+            Column(Modifier.fillMaxWidth()) {
+                Box(Modifier.padding(horizontal = 12.dp)) {
+                    VelaPermissionRow(
+                        title = "通知使用权",
+                        subtitle = "",
+                        ready = notificationListenerReady,
+                        statusLabel = if (notificationListenerReady) "已开启" else "去授权",
+                        onClick = { openGate(QuickPermission.NOTIFICATION_LISTENER) },
                     )
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = mode.title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-                if (selected) {
-                    AgentGlyph("check", color = colors.accentBlue, modifier = Modifier.size(17.dp))
+                }
+                VelaHairline(startIndent = 16.dp)
+                Box(Modifier.padding(horizontal = 12.dp)) {
+                    VelaPermissionRow(
+                        title = "系统通知权限",
+                        subtitle = "",
+                        ready = postNotificationReady,
+                        statusLabel = if (postNotificationReady) "已允许" else "去允许",
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= 33) {
+                                requestPostNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                permTick++
+                            }
+                        },
+                    )
+                }
+                VelaHairline(startIndent = 16.dp)
+                Box(Modifier.padding(horizontal = 12.dp)) {
+                    VelaPermissionRow(
+                        title = "所有文件访问",
+                        subtitle = "",
+                        ready = allFilesReady,
+                        statusLabel = if (allFilesReady) "已授权" else "去开启",
+                        onClick = { openGate(QuickPermission.ALL_FILES) },
+                    )
+                }
+                VelaHairline(startIndent = 16.dp)
+                Box(Modifier.padding(horizontal = 12.dp)) {
+                    VelaPermissionRow(
+                        title = "相册截屏识别",
+                        subtitle = "",
+                        ready = mediaPermissionReady,
+                        statusLabel = if (mediaPermissionReady) "已授权" else "去授权",
+                        onClick = { requestMedia.launch(mediaPermission) },
+                    )
+                }
+                VelaHairline(startIndent = 16.dp)
+                Box(Modifier.padding(horizontal = 12.dp)) {
+                    VelaPermissionRow(
+                        title = "后台运行",
+                        subtitle = "",
+                        ready = batteryReady,
+                        statusLabel = if (batteryReady) "已允许" else "去开启",
+                        onClick = { openGate(QuickPermission.BATTERY) },
+                    )
+                }
+                if (pendingCount > 0) {
+                    VelaHairline(startIndent = 16.dp)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (unlocker.running) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = colors.brandPrimary,
+                                )
+                                Text(
+                                    text = "正在开启 ${(unlocker.unlockedCount + 1).coerceAtMost(unlocker.totalCount)}/${unlocker.totalCount}"
+                                        + " · ${unlocker.current?.label.orEmpty()}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "停止",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable(role = Role.Button) { unlocker.stop() }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            }
+                        } else {
+                            VelaCapsuleButton(
+                                text = "一键补齐未开权限",
+                                onClick = {
+                                    unlocker.start(
+                                        selected = unlockSelection,
+                                        onEnableInApp = {
+                                            controller.setNotificationsEnabled(true)
+                                            notificationsOn = true
+                                        },
+                                    )
+                                },
+                                enabled = unlockSelection.isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (pendingCount > 1) {
+                                Text(
+                                    text = "还有 $pendingCount 项没开",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(start = 2.dp),
+                                )
+                            }
+                        }
+                        if (unlocker.message.isNotBlank()) {
+                            Text(
+                                text = unlocker.message,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
                 }
             }
-            if (index < ApprovalPolicyMode.entries.lastIndex) VelaHairline()
         }
-        profile.appRules.forEach { rule ->
-            val protectedApp = SensitiveAppShield.isProtectedRule(rule.appName, rule.packageHint)
-            val explain = if (protectedApp) SensitiveAppShield.ruleExplanationFor(rule.appName, rule.packageHint) else ""
-            val effectivePolicy = if (protectedApp) AppRulePolicy.BLOCK_AUTO else rule.policy
-            VelaHairline(startIndent = 35.dp)
-            VelaRow(
-                glyph = "shield",
-                title = rule.appName,
-                subtitle = if (protectedApp) "固定保护 · 不自动操控" else null,
-                onClick = {
-                    if (protectedApp) {
-                        protectedRuleExplain = rule.appName to explain
-                    } else {
-                        memoryStore.cycleAppRulePolicy(rule.id)
+
+        // Group 3 · notifications and safety rules live together.
+        VelaGroupLabel(text = "通知与安全规则", topPadding = 24.dp)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = colors.surfaceCard,
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Box(Modifier.padding(horizontal = 12.dp)) {
+                    VelaSwitchRow(
+                        title = "结果与询问通知",
+                        checked = notificationsOn,
+                        onCheckedChange = {
+                            controller.setNotificationsEnabled(it)
+                            notificationsOn = it
+                        },
+                    )
+                }
+                VelaHairline(startIndent = 16.dp)
+                Text(
+                    text = "安全规则",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
+                )
+                Column(Modifier.padding(horizontal = 14.dp)) {
+                    ApprovalPolicyMode.entries.forEachIndexed { index, mode ->
+                        val selected = profile.approvalMode == mode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = { memoryStore.setApprovalMode(mode) },
+                                )
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = mode.title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = colors.textPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (selected) {
+                                AgentGlyph("check", color = colors.accentBlue, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                        if (index < ApprovalPolicyMode.entries.lastIndex) VelaHairline(startIndent = 0.dp)
                     }
-                },
-                trailing = {
-                    Surface(shape = RoundedCornerShape(999.dp), color = colors.surfaceElevated) {
-                        Text(
-                            text = if (protectedApp) "已保护" else effectivePolicy.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (protectedApp) colors.danger else colors.textSecondary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                }
+                profile.appRules.forEach { rule ->
+                    val protectedApp = SensitiveAppShield.isProtectedRule(rule.appName, rule.packageHint)
+                    val explain = if (protectedApp) SensitiveAppShield.ruleExplanationFor(rule.appName, rule.packageHint) else ""
+                    val effectivePolicy = if (protectedApp) AppRulePolicy.BLOCK_AUTO else rule.policy
+                    VelaHairline(startIndent = 16.dp)
+                    Box(Modifier.padding(horizontal = 12.dp)) {
+                        VelaRow(
+                            glyph = "shield",
+                            title = rule.appName,
+                            subtitle = if (protectedApp) "固定保护 · 不自动操控" else null,
+                            onClick = {
+                                if (protectedApp) {
+                                    protectedRuleExplain = rule.appName to explain
+                                } else {
+                                    memoryStore.cycleAppRulePolicy(rule.id)
+                                }
+                            },
+                            trailing = {
+                                Surface(shape = RoundedCornerShape(999.dp), color = colors.surfaceElevated) {
+                                    Text(
+                                        text = if (protectedApp) "已保护" else effectivePolicy.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (protectedApp) colors.danger else colors.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            },
                         )
                     }
-                },
-            )
+                }
+                VelaHairline(startIndent = 16.dp)
+                Box(Modifier.padding(horizontal = 12.dp)) {
+                    VelaRow(
+                        glyph = "plus",
+                        title = "添加应用规则",
+                        titleColor = colors.accentBlue,
+                        onClick = { addingAppRule = true },
+                        showChevron = false,
+                    )
+                }
+            }
         }
-        VelaHairline(startIndent = 35.dp)
-        VelaRow(
-            glyph = "plus",
-            title = "添加应用规则",
-            titleColor = colors.accentBlue,
-            onClick = { addingAppRule = true },
-            showChevron = false,
-        )
     }
 
     if (addingAppRule) {
