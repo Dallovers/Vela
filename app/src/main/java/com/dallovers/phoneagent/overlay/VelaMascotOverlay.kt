@@ -6,6 +6,7 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -56,6 +57,7 @@ import com.dallovers.phoneagent.proactive.ProactiveSignalPolicy
 import com.dallovers.phoneagent.proactive.ReconConfig
 import com.dallovers.phoneagent.proactive.SignalSource
 import com.dallovers.phoneagent.proactive.WebSnippetPolicy
+import com.dallovers.phoneagent.ui.theme.overlayPalette
 import com.dallovers.phoneagent.v05.MascotSettings
 import java.time.ZonedDateTime
 import kotlin.math.roundToInt
@@ -498,66 +500,89 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
     }
 
     // ---------------------------------------------------------------------
-    // Panels (solid colours only — no blur)
+    // Panels — minimal paper-white / obsidian Liquid Glass styling (de-greened)
     // ---------------------------------------------------------------------
 
-    private fun panelColumn(): LinearLayout = LinearLayout(service).apply {
-        orientation = LinearLayout.VERTICAL
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(20).toFloat()
-            setColor(0xFFFFFFFF.toInt())
-            setStroke(dp(1).coerceAtLeast(1), 0xFFDDE5DF.toInt())
+    private fun overlayDark(): Boolean =
+        (service.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    private fun panelColumn(): LinearLayout {
+        val dark = overlayDark()
+        val palette = overlayPalette(dark)
+        return LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(24).toFloat()
+                colors = intArrayOf(
+                    if (dark) 0xF21E1E21.toInt() else 0xF7FFFFFF.toInt(),
+                    if (dark) 0xE6141416.toInt() else 0xEBF3F4F6.toInt(),
+                )
+                orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                setStroke(dp(1).coerceAtLeast(1), if (dark) 0x45FFFFFF else 0xFFFFFFFF.toInt())
+            }
+            elevation = dp(10).toFloat()
+            setPadding(dp(14), dp(12), dp(14), dp(14))
         }
-        elevation = dp(6).toFloat()
-        setPadding(dp(14), dp(12), dp(14), dp(14))
     }
 
-    private fun panelHeader(title: String): LinearLayout = LinearLayout(service).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        addView(TextView(service).apply {
-            text = title
-            textSize = 14f
-            setTextColor(0xFF1F2A24.toInt())
-            setTypeface(typeface, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        addView(TextView(service).apply {
-            text = "收起"
-            textSize = 12f
-            setTextColor(0xFF6B7A72.toInt())
-            setPadding(dp(10), dp(4), dp(2), dp(4))
-            setOnClickListener { removePanel() }
-        })
+    private fun panelHeader(title: String): LinearLayout {
+        val palette = overlayPalette(overlayDark())
+        return LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(service).apply {
+                text = title
+                textSize = 14f
+                setTextColor(palette.textPrimary)
+                setTypeface(typeface, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            addView(TextView(service).apply {
+                text = "收起"
+                textSize = 12f
+                setTextColor(palette.textSecondary)
+                setPadding(dp(10), dp(4), dp(2), dp(4))
+                setOnClickListener { removePanel() }
+            })
+        }
     }
 
     private fun panelBody(message: String): TextView = TextView(service).apply {
+        val palette = overlayPalette(overlayDark())
         text = message
         textSize = 13f
-        setTextColor(0xFF4A5A52.toInt())
+        setTextColor(palette.textSecondary)
         setLineSpacing(dp(2).toFloat(), 1f)
         setPadding(0, dp(8), 0, dp(2))
     }
 
-    private fun panelButton(label: String, emphasized: Boolean = false, onClick: () -> Unit): TextView = TextView(service).apply {
-        text = label
-        textSize = 15f
-        gravity = Gravity.CENTER
-        setTextColor(if (emphasized) 0xFFFFFFFF.toInt() else 0xFF1F2A24.toInt())
-        if (emphasized) setTypeface(typeface, Typeface.BOLD)
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(14).toFloat()
-            setColor(if (emphasized) 0xFF2E7D5B.toInt() else 0xFFE9F4EE.toInt())
+    private fun panelButton(label: String, emphasized: Boolean = false, onClick: () -> Unit): TextView {
+        val dark = overlayDark()
+        val palette = overlayPalette(dark)
+        val onPrimary = if (dark) 0xFF111111.toInt() else 0xFFFFFFFF.toInt()
+        return TextView(service).apply {
+            text = label
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(if (emphasized) onPrimary else palette.textPrimary)
+            if (emphasized) setTypeface(typeface, Typeface.BOLD)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(16).toFloat()
+                setColor(if (emphasized) palette.brandPrimary else palette.surfaceElevated)
+                if (!emphasized) setStroke(dp(1).coerceAtLeast(1), palette.outlineSubtle)
+            }
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) }
+            setOnClickListener { onClick() }
         }
-        setPadding(dp(12), dp(11), dp(12), dp(11))
-        isClickable = true
-        isFocusable = true
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(8)
-        }
-        setOnClickListener { onClick() }
     }
 
     private fun showPanel(column: LinearLayout, kind: String) {

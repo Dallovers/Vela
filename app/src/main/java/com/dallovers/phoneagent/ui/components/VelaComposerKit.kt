@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -19,20 +20,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,7 +37,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -111,15 +111,19 @@ internal fun GlobalAutonomyPill(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val mode by GlobalAutonomyRuntime.mode.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf(false) }
+    var anchorHeight by remember { mutableIntStateOf(0) }
+    val gap = with(LocalDensity.current) { 6.dp.roundToPx() }
     Box(modifier) {
         Surface(
             onClick = { open = true },
             shape = RoundedCornerShape(999.dp),
             color = colors.surfaceElevated,
             border = BorderStroke(1.dp, colors.outlineSubtle),
-            modifier = Modifier.semantics {
-                contentDescription = "全局权限：${mode.label}，点按切换"
-            },
+            modifier = Modifier
+                .onSizeChanged { anchorHeight = it.height }
+                .semantics {
+                    contentDescription = "全局权限：${mode.label}，点按切换"
+                },
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -137,33 +141,64 @@ internal fun GlobalAutonomyPill(modifier: Modifier = Modifier) {
                 )
             }
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        VelaGlassPopover(
+            expanded = open,
+            onDismissRequest = { open = false },
+            alignment = Alignment.BottomStart,
+            offset = IntOffset(0, -(anchorHeight + gap)),
+            minWidth = 252.dp,
+        ) {
+            Text(
+                text = "全局权限",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
             GlobalAutonomyMode.entries.forEach { option ->
-                DropdownMenuItem(
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val selected = option == mode
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            open = false
+                            if (!selected) {
+                                runCatching { GlobalAutonomyRuntime.setMode(context, option) }
+                                    .onFailure {
+                                        Toast.makeText(context, it.message ?: "保存失败，请重试", Toast.LENGTH_SHORT).show()
+                                    }
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) colors.accentBlue else colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (selected) {
                             Text(
-                                text = if (option == mode) "${option.label} · 当前" else option.label,
+                                text = "✓",
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (option == mode) FontWeight.SemiBold else FontWeight.Medium,
-                            )
-                            Text(
-                                text = modeSummary(option),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.accentBlue,
                             )
                         }
-                    },
-                    onClick = {
-                        open = false
-                        if (option != mode) {
-                            runCatching { GlobalAutonomyRuntime.setMode(context, option) }
-                                .onFailure { Toast.makeText(context, it.message ?: "保存失败，请重试", Toast.LENGTH_SHORT).show() }
-                        }
-                    },
-                )
+                    }
+                    Text(
+                        text = modeSummary(option),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -365,7 +400,7 @@ internal fun ThinkingStatusRow(
             CircularProgressIndicator(
                 modifier = Modifier.size(12.dp),
                 strokeWidth = 1.6.dp,
-                color = colors.mintPulse,
+                color = colors.accentBlue,
             )
             Text(
                 text = "思考中 · ${formatThinkingSeconds(elapsedMs)}",
@@ -392,7 +427,7 @@ internal fun ThinkingStatusRow(
                 Text(
                     text = if (expanded) "收起" else "看步骤",
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.brandPrimary,
+                    color = colors.accentBlue,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -430,79 +465,78 @@ internal fun ThinkingStatusRow(
     }
 }
 
-/** Shared DeepSeek account sign-in sheet (browser PKCE login + balance + sign out). */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Shared DeepSeek account form sheet (browser PKCE login + balance + sign out). */
 @Composable
 internal fun DeepSeekAccountSheet(onDismiss: () -> Unit) {
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
     val bridge = remember(context) { (context.applicationContext as? AgentApplication)?.deepSeekAccount }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     if (bridge == null) {
-        ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard, sheetState = sheetState) {
+        VelaFormSheet(
+            title = "DeepSeek 账号",
+            confirmLabel = "好",
+            onDismiss = onDismiss,
+            onConfirm = onDismiss,
+            cancelLabel = "关闭",
+        ) {
             Text(
-                text = "DeepSeek 账号暂时不可用，请重新打开 Vela 再试。",
+                text = "账号服务暂时不可用，请重新打开 Vela 再试。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textPrimary,
-                modifier = Modifier.padding(20.dp),
             )
         }
         return
     }
     val state by bridge.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard, sheetState = sheetState) {
-        Column(
-            modifier = Modifier
-                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("DeepSeek 账号", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-            Text(
-                text = "用 DeepSeek 账号登录后，不用再手动填访问密钥。密码只在 DeepSeek 官方页面输入，不会经过 Vela。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-            )
-            AccountStatusBlock(state = state)
-            HorizontalDivider(color = colors.outlineSubtle)
-            when {
-                state.busy || state.status == DeepSeekSignInStatus.WAITING_BROWSER ||
-                    state.status == DeepSeekSignInStatus.EXCHANGING -> {
-                    Text(
-                        text = if (state.status == DeepSeekSignInStatus.EXCHANGING) "正在完成登录…" else "已经打开浏览器，请在 DeepSeek 页面完成登录，完成后会自动回到这里。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textPrimary,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { bridge.cancelDeepSeekSignIn() }) { Text("取消登录") }
-                        TextButton(onClick = {
-                            bridge.cancelDeepSeekSignIn()
-                            bridge.startDeepSeekBrowserSignIn()
-                        }) { Text("重新打开浏览器") }
+    val busy = state.busy || state.status == DeepSeekSignInStatus.WAITING_BROWSER ||
+        state.status == DeepSeekSignInStatus.EXCHANGING
+    fun beginSignIn() {
+        runCatching { bridge.startDeepSeekBrowserSignIn() }
+            .onFailure {
+                Toast.makeText(context, "打不开系统浏览器，请先设置默认浏览器", Toast.LENGTH_LONG).show()
+            }
+    }
+    VelaFormSheet(
+        title = "DeepSeek 账号",
+        confirmLabel = if (state.signedIn || busy) "完成" else "去登录",
+        onDismiss = onDismiss,
+        onConfirm = { if (!state.signedIn && !busy) beginSignIn() else onDismiss() },
+        cancelLabel = "关闭",
+    ) {
+        Text(
+            text = "密码只在 DeepSeek 官方页面输入，不会经过 Vela。",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+        )
+        AccountStatusBlock(state = state)
+        when {
+            busy -> {
+                Text(
+                    text = if (state.status == DeepSeekSignInStatus.EXCHANGING) "正在完成登录…"
+                    else "请在浏览器里完成登录，完成后会自动回到这里。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textPrimary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { bridge.cancelDeepSeekSignIn() }) {
+                        Text("取消登录", color = colors.textSecondary)
+                    }
+                    TextButton(onClick = {
+                        bridge.cancelDeepSeekSignIn()
+                        beginSignIn()
+                    }) {
+                        Text("重新打开浏览器", color = colors.accentBlue)
                     }
                 }
-                state.signedIn -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { scope.launch { bridge.refreshDeepSeekAccountAndBalance() } }) { Text("刷新余额") }
-                        TextButton(onClick = { bridge.signOutDeepSeekAccount() }) { Text("退出登录") }
+            }
+            state.signedIn -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { scope.launch { bridge.refreshDeepSeekAccountAndBalance() } }) {
+                        Text("刷新余额", color = colors.accentBlue)
                     }
-                }
-                else -> {
-                    Surface(
-                        onClick = {
-                            runCatching { bridge.startDeepSeekBrowserSignIn() }
-                                .onFailure { Toast.makeText(context, "打不开系统浏览器，请先设置默认浏览器", Toast.LENGTH_LONG).show() }
-                        },
-                        shape = RoundedCornerShape(999.dp),
-                        color = colors.brandPrimary,
-                    ) {
-                        Text(
-                            text = "用浏览器登录 DeepSeek 账号",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onBrandPrimary,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                        )
+                    TextButton(onClick = { bridge.signOutDeepSeekAccount() }) {
+                        Text("退出登录", color = colors.danger)
                     }
                 }
             }
@@ -525,8 +559,11 @@ private fun AccountStatusBlock(state: DeepSeekAccountState) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
-                        .background(if (state.signedIn) colors.mintPulse else colors.textSecondary.copy(alpha = 0.5f), CircleShape),
+                        .size(7.dp)
+                        .background(
+                            if (state.signedIn) colors.statusOnline else colors.textSecondary.copy(alpha = 0.5f),
+                            CircleShape,
+                        ),
                 )
                 Text(
                     text = when {
@@ -560,11 +597,9 @@ private fun AccountStatusBlock(state: DeepSeekAccountState) {
 }
 
 /**
- * Explains and edits the 0-Token background policy in plain language: ordinary notifications
- * stay purely local; only urgent rules or the apps switched on here may ask the model to
- * write a smoother card. All rows are whole-line tappable and use one skeleton.
+ * Edits the 0-Token background policy in plain language: ordinary notifications stay purely
+ * local; only urgent rules or the apps switched on here may ask the model to write a card.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TokenFocusSheet(onDismiss: () -> Unit) {
     val colors = VelaThemeTokens.colors
@@ -583,33 +618,26 @@ internal fun TokenFocusSheet(onDismiss: () -> Unit) {
         runCatching { TokenPolicyRuntime.setFocusApps(context, next) }
             .onFailure { Toast.makeText(context, "没能保存，请再试一次", Toast.LENGTH_SHORT).show() }
     }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard, sheetState = sheetState) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-        ) {
-            Text(
-                text = "后台省 Token",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.textPrimary,
-            )
-            Text(
-                text = "普通消息只在手机本地整理和提醒，不调用大模型，不消耗 Token。只有收到紧急消息，或者下面打开的应用来了新消息，才会请 Vela 润色卡片文案；你主动点开消息追问时照常回答。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary,
-                modifier = Modifier.padding(top = 6.dp, bottom = 14.dp),
-            )
+    VelaFormSheet(
+        title = "后台省 Token",
+        confirmLabel = "完成",
+        onDismiss = onDismiss,
+        onConfirm = onDismiss,
+        cancelLabel = "关闭",
+    ) {
+        Text(
+            text = "普通消息只在手机本地整理，不消耗 Token。只有紧急消息，或下面打开的应用来了新消息，才请 Vela 润色卡片。",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+        )
+        Column(Modifier.fillMaxWidth()) {
             rows.forEachIndexed { index, (label, packages) ->
                 val checked = packages.any { it in current }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(role = Role.Switch) { toggle(packages, checked) }
-                        .padding(vertical = 4.dp),
+                        .heightIn(min = 52.dp)
+                        .clickable(role = Role.Switch) { toggle(packages, checked) },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -625,12 +653,11 @@ internal fun TokenFocusSheet(onDismiss: () -> Unit) {
                 }
                 if (index != rows.lastIndex) HorizontalDivider(color = colors.outlineSubtle)
             }
-            Text(
-                text = "微信只用来接收通知；无论这里是否打开，Vela 都不会读微信的屏幕或替你操作微信。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-                modifier = Modifier.padding(top = 12.dp),
-            )
         }
+        Text(
+            text = "微信只用来接收通知；无论这里是否打开，Vela 都不会读微信的屏幕或替你操作微信。",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+        )
     }
 }
