@@ -119,6 +119,9 @@ class AgentApplication : Application() {
     /** v0.5 local UI state shared by the proactive page, settings and background listeners. */
     lateinit var v05State: VelaV05Controller
         private set
+    /** v0.6 DeepSeek account browser sign-in bridge (Keystore-encrypted token + balance). */
+    lateinit var deepSeekAccount: DeepSeekAccountBridge
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -129,6 +132,7 @@ class AgentApplication : Application() {
         MemoryPromptBridge.installShortTerm { shortTermMemoryStore.promptLines() }
 
         val settingsStore = SettingsStore(this)
+        deepSeekAccount = DeepSeekAccountBridge(this)
         val llmClient = ChatClientLlmTextAdapter(
             settingsProvider = { settingsStore.load() },
         )
@@ -161,6 +165,7 @@ class AgentApplication : Application() {
             llmMemoryLearner = llmMemoryLearner,
             shortTermMemoryStore = shortTermMemoryStore,
             safetyDecisionTracker = safetyDecisionTracker,
+            dshTokenProvider = { deepSeekAccount.tokenOrNull() },
         )
         secondaryEngine.bindControllerHooks(
             onDisplayLost = { reason -> controller.interruptPhoneOperation(reason) },
@@ -192,11 +197,14 @@ class AgentApplication : Application() {
             sharedAdBlockShieldStore = adBlockShield,
         )
         feedbackLedger = ProactiveFeedbackLedger(File(filesDir, "vela_proactive_feedback.json"))
-        proactiveNarrator = ProactiveNarrator()
+        proactiveNarrator = ProactiveNarrator(dshTokenProvider = { deepSeekAccount.tokenOrNull() })
         proactiveNotifications = ProactiveNotifications(this)
 
         autonomyEngine = SignalToProposalEngine(
-            interpreter = LlmSignalInterpreter(client = llmClient),
+            interpreter = LlmSignalInterpreter(
+                client = llmClient,
+                focusPackages = { TokenPolicyRuntime.focusApps() },
+            ),
             attachmentMatcher = AttachmentMatcher(WorkspaceAttachmentIndex(this)),
             store = proactiveStore,
         )

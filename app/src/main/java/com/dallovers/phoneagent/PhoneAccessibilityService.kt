@@ -142,6 +142,13 @@ class PhoneAccessibilityService : AccessibilityService() {
                     runCatching { mascotOverlay.setWorking(it.runningTask || it.queuedTasks > 0) }
                 }
             }
+            overlayScope.launch {
+                val app = application as AgentApplication
+                mascotOverlay.applyMascotSettings(app.v05State.mascot.value)
+                app.v05State.mascot.collect { settings ->
+                    runCatching { mascotOverlay.applyMascotSettings(settings) }
+                }
+            }
         }
         questionOverlay.screenAvailable()
     }
@@ -251,6 +258,17 @@ class PhoneAccessibilityService : AccessibilityService() {
         val activePkgBeforeCapture = foregroundPackage(targetDisplayId).orEmpty()
         if (SensitiveAppShield.isProtectedFromAutomation(activePkgBeforeCapture)) {
             error(SensitiveAppShield.blockReasonFor(activePkgBeforeCapture))
+        }
+        // v0.6 four-tier app access: 「只监听消息」/「禁止」 never allows screen reading.
+        if (activePkgBeforeCapture.isNotBlank() && !GlobalAutonomyRuntime.allowsScreenRead(activePkgBeforeCapture)) {
+            error(
+                RuntimeAccessPolicy.screenReadBlockMessage(
+                    GlobalAutonomyRuntime.decide(
+                        activePkgBeforeCapture,
+                        com.dallovers.phoneagent.autonomy.AppAccessAction.READ_SCREEN,
+                    ),
+                ),
+            )
         }
         try {
             delay(if (isSecondary) 90 else 120)
@@ -470,10 +488,30 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (action.kind == "open_app" && SensitiveAppShield.isProtectedFromAutomation(action.text)) {
             error(SensitiveAppShield.blockReasonFor(action.text))
         }
+        if (action.kind == "open_app" && action.text.isNotBlank() && !GlobalAutonomyRuntime.allowsAutomation(action.text)) {
+            error(
+                RuntimeAccessPolicy.automationBlockMessage(
+                    GlobalAutonomyRuntime.decide(
+                        action.text,
+                        com.dallovers.phoneagent.autonomy.AppAccessAction.OPEN_AND_ACT,
+                    ),
+                ),
+            )
+        }
         if (action.kind !in setOf("home", "back")) {
             val activePkg = foregroundPackage(targetDisplayId).orEmpty()
             if (SensitiveAppShield.isProtectedFromAutomation(activePkg)) {
                 error(SensitiveAppShield.blockReasonFor(activePkg))
+            }
+            if (activePkg.isNotBlank() && !GlobalAutonomyRuntime.allowsAutomation(activePkg)) {
+                error(
+                    RuntimeAccessPolicy.automationBlockMessage(
+                        GlobalAutonomyRuntime.decide(
+                            activePkg,
+                            com.dallovers.phoneagent.autonomy.AppAccessAction.OPEN_AND_ACT,
+                        ),
+                    ),
+                )
             }
         }
 

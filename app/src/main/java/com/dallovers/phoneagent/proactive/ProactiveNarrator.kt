@@ -315,6 +315,8 @@ object ProactiveNarration {
  */
 class ProactiveNarrator(
     private val client: OkHttpClient = defaultClient(),
+    /** v0.6: DeepSeek account sign-in token for x-dsh-auth-token requests. */
+    private val dshTokenProvider: () -> String? = { null },
 ) {
     suspend fun narrate(settings: ModelSettings, proposal: ProactiveProposal): NarratedProposal? {
         if (!configured(settings)) return null
@@ -388,11 +390,16 @@ class ProactiveNarrator(
                     false,
                     null,
                 )
-                val request = Request.Builder()
+                val requestBuilder = Request.Builder()
                     .url(url)
-                    .header("Authorization", "Bearer $key")
                     .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
-                    .build()
+                if (!com.dallovers.phoneagent.ModelAuth.hasCredential(url.host, key, dshTokenProvider())) {
+                    return@withContext null
+                }
+                com.dallovers.phoneagent.ModelAuth.headers(url.host, key, dshTokenProvider()).forEach { (name, value) ->
+                    requestBuilder.header(name, value)
+                }
+                val request = requestBuilder.build()
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@withContext null
                     val text = response.body?.string() ?: return@withContext null

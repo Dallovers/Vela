@@ -25,7 +25,10 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
 
-class ModelClient(private val imageUrl: (String) -> String = { error("缺少图片读取器") }) {
+class ModelClient(
+    private val imageUrl: (String) -> String = { error("缺少图片读取器") },
+    private val dshTokenProvider: () -> String? = { null },
+) {
     private val conversation = ToolConversation()
     fun beginTask() = conversation.reset()
     fun recordOutcome(result: String) = conversation.outcome(result)
@@ -148,7 +151,10 @@ class ModelClient(private val imageUrl: (String) -> String = { error("缺少图�
         val builder = Request.Builder().url(url).post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
         val apiKey = settings.apiKey.trim()
         require(apiKey.all { it in ' '..'~' }) { "访问密钥里有无法识别的字符，请检查后再填" }
-        if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer $apiKey")
+        // Manual API key → Authorization: Bearer; DeepSeek account sign-in → x-dsh-auth-token.
+        ModelAuth.headers(url.host, apiKey, dshTokenProvider()).forEach { (name, value) ->
+            builder.header(name, value)
+        }
         val payload = client.newCall(builder.build()).awaitBody()
         return withContext(Dispatchers.Default) {
             val reply = ModelReply.parse(payload, expectTool = toolMode && !settings.thinking)

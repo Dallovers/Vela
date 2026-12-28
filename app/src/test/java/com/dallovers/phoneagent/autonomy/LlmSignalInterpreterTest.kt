@@ -10,7 +10,8 @@ import org.junit.Test
 class LlmSignalInterpreterTest {
     private val signal = ProactiveSignal(
         source = SignalSource.NOTIFICATION,
-        sourceApp = "学习通",
+        // v0.6 0-Token 策略：普通通知只走本地，重点关注应用（学习通包名）的未冷却通知才允许调用模型
+        sourceApp = "com.chaoxing.mobile",
         title = "高等数学作业提醒",
         content = "请于10月24日18:00前提交第3章习题",
         dedupKey = "llm-1",

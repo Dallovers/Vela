@@ -109,7 +109,8 @@ class MainLineWiringTest {
         )
         val signal = ProactiveSignal(
             source = SignalSource.NOTIFICATION,
-            sourceApp = "学习通",
+            // v0.6 0-Token 策略：学习通是默认重点关注应用（包名），未冷却通知才允许调用模型
+            sourceApp = "com.chaoxing.mobile",
             title = "学习通课程公告",
             content = "高等数学中值定理作业通知，周五 23:00 截止",
             dedupKey = "wiring-1",
@@ -157,7 +158,7 @@ class MainLineWiringTest {
     }
 
     @Test
-    fun safetyGateHardBlocksAlipayAndAllowsSafeChaoxingNavigationOnSecondary() {
+    fun safetyGateHardBlocksAlipayAndAsksBeforeTouchingDefaultLevelApps() {
         val profile = OwnerMemoryProfile(approvalMode = ApprovalPolicyMode.AUTO_SAFE_ASK_HIGH_RISK)
 
         val openAlipay = AgentAction(kind = "open_app", reason = "打开支付宝查看账单", text = "com.eg.android.AlipayGphone")
@@ -170,8 +171,12 @@ class MainLineWiringTest {
         val chaoxingObs = sampleObservation("com.chaoxing.mobile", target("e3", "查看题目"))
         val safeTap = AgentAction(kind = "tap_element", reason = "打开题目详情", targetId = "e3", screenId = "scr-1")
         val safeGate = ActionSafetyGate.evaluate(safeTap, chaoxingObs, profile, onSecondary = true, secondaryReady = true)
-        assertFalse(safeGate.isBlockedOrNeedsConfirm)
-        assertEquals(Verdict.ALLOW, safeGate.verdict.verdict)
+        // v10 engine: an app without an explicit override defaults to 「需要询问」; routine taps ask
+        // before acting (the owner can widen it to 无限制 or switch the global mode to 完全).
+        assertTrue(safeGate.isBlockedOrNeedsConfirm)
+        assertEquals(Verdict.REQUIRE_CONFIRM, safeGate.verdict.verdict)
+        assertTrue(safeGate.verdict.reason.isNotBlank())
+        assertFalse(safeGate.verdict.reason.contains("com.chaoxing.mobile"))
     }
 
     @Test

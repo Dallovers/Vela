@@ -760,6 +760,7 @@ private fun AgentScreen(
                             onOpenMascot = { navigateTo(VelaRoute.MASCOT) },
                             onOpenAdShield = { navigateTo(VelaRoute.AD_SHIELD) },
                             onOpenNotifyApps = { navigateTo(VelaRoute.NOTIFY_APPS); envTick++ },
+                            controller = controller,
                         )
 
                         VelaRoute.CONTROL -> PhoneControlScreen(

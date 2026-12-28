@@ -6,6 +6,7 @@ import com.dallovers.phoneagent.AgentApplication
 import com.dallovers.phoneagent.UserUploadedFilesRegistry
 import com.dallovers.phoneagent.WorkspacePaths
 import com.dallovers.phoneagent.autonomy.CalendarSlot
+import com.dallovers.phoneagent.autonomy.ClawBotInboundMessage
 import com.dallovers.phoneagent.autonomy.CrossSourceContext
 import com.dallovers.phoneagent.autonomy.DailyDigestContext
 import com.dallovers.phoneagent.autonomy.DigestKind
@@ -177,18 +178,29 @@ object ProactiveRuntime {
                 val quiet = ProactiveCategoryClassifier.inQuietHours(now, app.ownerMemoryStore.profile.value.quietHours)
                 updates.messages.forEach { msg ->
                     app.weChatBotAccountStore.updateLastConversation(msg.fromUserId, msg.contextToken)
-                    val signal = msg.toProactiveSignal(nowMillis = now)
+                    // v10: decrypt WeChat CDN attachments into the workspace before building the card.
+                    val attachedName = ingestWeChatAttachment(app, msg)
+                    val rawSignal = msg.toProactiveSignal(nowMillis = now)
+                    val signal = if (attachedName != null) {
+                        rawSignal.copy(content = (rawSignal.content + "\n【微信附件：$attachedName】").take(4000))
+                    } else rawSignal
                     val id = signal.dedupKey
                     if (!app.proactiveStore.hasProposal(id)) {
                         val digest = signal.content.replace('\n', ' ').trim().take(160)
+                        val attachmentHint = if (attachedName != null) "微信官方通道 · 附件：$attachedName" else "微信官方通道 · 零风控直收"
+                        val prompt = buildString {
+                            append("根据我从微信转发过来的内容「${signal.title}」（${digest.take(140)}）")
+                            if (attachedName != null) append("以及附件「$attachedName」")
+                            append("，帮我提炼重点、标出截止时间并列成待办。")
+                        }
                         val base = ProactiveProposal(
                             id = id,
                             source = SignalSource.NOTIFICATION,
                             sourceLabel = "微信助手",
                             title = signal.title.take(60),
                             summary = digest.ifBlank { signal.title },
-                            recommendedPrompt = "根据我从微信转发过来的内容「${signal.title}」（${digest.take(140)}），帮我提炼重点、标出截止时间并列成待办。",
-                            relatedAttachmentHint = "微信官方通道 · 零风控直收",
+                            recommendedPrompt = prompt,
+                            relatedAttachmentHint = attachmentHint,
                             level = AutonomyLevel.L2_PROPOSE,
                             preferSecondaryDisplay = true,
                             createdAt = now,
@@ -201,7 +213,7 @@ object ProactiveRuntime {
                                     kind = ProposalActionOption.KIND_CHAT,
                                 ),
                             ),
-                            conversationSeed = "微信转发内容：${signal.title}。$digest",
+                            conversationSeed = "微信转发内容：${signal.title}。$digest" + if (attachedName != null) "（附件：$attachedName）" else "",
                             contextSummary = signal.content.take(2000),
                             sourceApp = "微信助手",
                             conversationKey = "wxbot|${msg.fromUserId}|$id",
@@ -233,6 +245,42 @@ object ProactiveRuntime {
                 delay(600L)
             }
         }
+    }
+
+    /**
+     * v10 WeChat CDN attachment decryption: downloads + decrypts the inbound media through
+     * C's [com.dallovers.phoneagent.autonomy.WeChatClawBotClient.fetchAttachment], saves it in
+     * the default workspace and registers it so attachment matching and files page see it.
+     * Returns the saved file name, or null when the message has no downloadable attachment.
+     */
+    private fun ingestWeChatAttachment(app: AgentApplication, msg: ClawBotInboundMessage): String? {
+        if (msg.media == null) return null
+        val result = runCatching { app.weChatBotClient.fetchAttachment(msg) }.getOrNull() ?: return null
+        if (!result.success) return null
+        val attachment = result.attachment ?: return null
+        if (attachment.bytes.isEmpty()) return null
+        return runCatching {
+            val root = WorkspacePaths.root(app.filesDir, WorkspacePaths.DEFAULT)
+            if (!root.exists() && !root.mkdirs()) return null
+            val baseName = sanitizeAttachmentName(attachment.fileName)
+            var target = File(root, baseName)
+            if (target.exists()) {
+                val dot = baseName.lastIndexOf('.')
+                val stem = if (dot > 0) baseName.substring(0, dot) else baseName
+                val ext = if (dot > 0) baseName.substring(dot) else ""
+                target = File(root, "${stem.take(60)}-${msg.msgId.takeLast(6).ifBlank { "wx" }}$ext")
+            }
+            if (target.canonicalFile.parentFile != root.canonicalFile) return null
+            target.writeBytes(attachment.bytes)
+            UserUploadedFilesRegistry(File(app.filesDir, "vela_user_uploads.json"))
+                .add(WorkspacePaths.DEFAULT, target.name)
+            target.name
+        }.getOrNull()
+    }
+
+    private fun sanitizeAttachmentName(raw: String): String {
+        val cleaned = raw.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().trim('.').take(80)
+        return cleaned.ifBlank { "微信附件" }
     }
 
     /** Pushes a daily digest or important update back to the bound official WeChat ClawBot chat. */
@@ -294,10 +342,23 @@ object ProactiveRuntime {
             } else proposal
             app.proactiveStore.upsertProposal(classified)
             if (narrationAttempted.add(classified.id)) {
-                scope.launch {
-                    val narrated = runCatching { narrateProposal(app, classified) }.getOrNull()
-                    // Quiet hours: still record the reminder (archived), just never ring the phone.
-                    if (!quietNow) runCatching { app.proactiveNotifications.notifyProposal(narrated ?: classified) }
+                // v0.6 0-Token local-first: ordinary thread cards keep the local template and
+                // never call ProactiveNarrator. Only urgent rules or focus apps (not in
+                // cooldown) may spend model tokens to polish the card.
+                val allowModel = BackgroundTokenPolicy.shouldNarrateThread(
+                    proposal = classified,
+                    urgent = BackgroundTokenPolicy.proposalLooksUrgent(classified),
+                    inCooldown = false,
+                    focusPackages = com.dallovers.phoneagent.TokenPolicyRuntime.focusApps(),
+                )
+                if (!allowModel) {
+                    if (!quietNow) runCatching { app.proactiveNotifications.notifyProposal(classified) }
+                } else {
+                    scope.launch {
+                        val narrated = runCatching { narrateProposal(app, classified) }.getOrNull()
+                        // Quiet hours: still record the reminder (archived), just never ring the phone.
+                        if (!quietNow) runCatching { app.proactiveNotifications.notifyProposal(narrated ?: classified) }
+                    }
                 }
             }
         }

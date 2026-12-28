@@ -77,7 +77,7 @@ object ActionSafetyGate {
             toolName = action.kind,
             summary = if (reconSummary.isNotBlank()) "${classified.summary} $reconSummary" else classified.summary,
         )
-        val verdict = SafetyPolicyEvaluator.evaluate(
+        val baseVerdict = SafetyPolicyEvaluator.evaluate(
             profile = profile,
             action = request,
             runtime = RuntimeContext(
@@ -86,6 +86,13 @@ object ActionSafetyGate {
                 readOnlyRecon = readOnlyRecon,
                 reconAllowedPackages = reconAllowedPackages,
             ),
+        )
+        // v10: C's AppAccessPolicyEngine (4-tier app level × 3-tier global mode) folds into the
+        // base verdict through the runtime adapter; it may tighten but never relax a red line.
+        val verdict = if (readOnlyRecon) baseVerdict else RuntimeAccessPolicy.adjustVerdict(
+            base = baseVerdict,
+            request = request,
+            actionKind = action.kind,
         )
         return ActionGateResult(
             request = request,
