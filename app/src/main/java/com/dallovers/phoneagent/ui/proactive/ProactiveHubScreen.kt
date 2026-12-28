@@ -85,6 +85,7 @@ import com.dallovers.phoneagent.ProactiveChatReply
 import com.dallovers.phoneagent.ProactivePhoneOutcome
 import com.dallovers.phoneagent.ProactivePhoneRunner
 import com.dallovers.phoneagent.ProactiveToolStep
+import com.dallovers.phoneagent.GlobalAutonomyRuntime
 import com.dallovers.phoneagent.autonomy.WatchdogCreationResult
 import com.dallovers.phoneagent.autonomy.WatchdogStatus
 import com.dallovers.phoneagent.autonomy.WatchdogTask
@@ -93,14 +94,11 @@ import com.dallovers.phoneagent.secondary.SecondaryDisplayStatus
 import com.dallovers.phoneagent.ui.v05.ExpressPickupCard
 import com.dallovers.phoneagent.ui.v05.MyWatchdogSheet
 import com.dallovers.phoneagent.ui.v05.V05Tag
-import com.dallovers.phoneagent.ui.v05.WatchdogBanner
 import com.dallovers.phoneagent.ui.v05.WatchdogCreateSheet
-import com.dallovers.phoneagent.ui.v05.WatchdogQuickPill
 import com.dallovers.phoneagent.v05.VelaV05Controller
 import com.dallovers.phoneagent.ui.components.ComposerAttachmentStrip
-import com.dallovers.phoneagent.ui.components.ComposerAttachPill
 import com.dallovers.phoneagent.ui.components.DeepSeekAccountSheet
-import com.dallovers.phoneagent.ui.components.GlobalAutonomyPill
+import com.dallovers.phoneagent.ui.components.GlobalAutonomySheet
 import com.dallovers.phoneagent.ui.components.TokenFocusSheet
 import com.dallovers.phoneagent.ui.components.VelaActionSheet
 import com.dallovers.phoneagent.ui.components.VelaFloatingToast
@@ -114,7 +112,6 @@ import com.dallovers.phoneagent.ui.components.ThinkingStatusRow
 import com.dallovers.phoneagent.ui.components.VelaCard
 import com.dallovers.phoneagent.ui.components.formatThinkingSeconds
 import com.dallovers.phoneagent.ui.components.mergeAttachmentsIntoPrompt
-import com.dallovers.phoneagent.ui.components.VelaPermissionPill
 import com.dallovers.phoneagent.ui.components.VelaPermissionRow
 import com.dallovers.phoneagent.ui.components.VelaQuickUnlockBlock
 import com.dallovers.phoneagent.ui.components.VelaStatusPill
@@ -245,6 +242,11 @@ fun ProactiveHubScreen(
     var showTokenPolicy by remember { mutableStateOf(false) }
     /** Explicit「操作手机」mode: every outgoing instruction skips intent guessing and runs as a phone task. */
     var phoneMode by rememberSaveable { mutableStateOf(false) }
+    /** v0.8:`+` popover → global autonomy sheet (same runtime as the chat composer pill). */
+    var showGlobalAutonomy by remember { mutableStateOf(false) }
+    /** v0.8:`+` popover → explicit phone-task channel override ("main" / "secondary" / null = owner default). */
+    var phoneChannelOverride by rememberSaveable { mutableStateOf<String?>(null) }
+    val globalAutonomyMode by GlobalAutonomyRuntime.mode.collectAsStateWithLifecycle()
     var expandedMerges by remember { mutableStateOf(setOf<String>()) }
     var chipsDismissed by remember { mutableStateOf(setOf<String>()) }
     var replying by remember { mutableStateOf(false) }
@@ -287,6 +289,13 @@ fun ProactiveHubScreen(
     val quietNow = remember(now, quietHours) {
         ProactiveCategoryClassifier.inQuietHours(now, quietHours)
     }
+    val useSecondaryChannel = when (phoneChannelOverride) {
+        "secondary" -> true
+        "main" -> false
+        else -> preferredSecondary
+    }
+    val preferSecondaryForTask = phoneChannelOverride?.let { it == "secondary" }
+        ?: (phoneMode || preferredSecondary)
     val activeCategory = ProactiveCategory.fromWire(selectedCategoryWire) ?: ProactiveCategory.ALL
     val enabledRules = snapshot.rules.count { it.enabled }
     val proposalsById = remember(snapshot.proposals) { snapshot.proposals.associateBy { it.id } }
@@ -362,6 +371,7 @@ fun ProactiveHubScreen(
     }
     if (showDeepSeek) DeepSeekAccountSheet { showDeepSeek = false }
     if (showTokenPolicy) TokenFocusSheet { showTokenPolicy = false }
+    if (showGlobalAutonomy) GlobalAutonomySheet { showGlobalAutonomy = false }
 
     val appendVela: (String, String) -> Unit = { text, source ->
         store.appendChatMessage(ProactiveChatMessage(role = "assistant", text = text, sourceLabel = source))
@@ -600,9 +610,9 @@ fun ProactiveHubScreen(
                                     executionSteps = (executionSteps + line).takeLast(4)
                                 }
                             },
-                            // 「操作手机」pill lit → force the secondary display so it runs without
-                            // disturbing the main screen; otherwise honor the owner's channel choice.
-                            phoneMode || preferredSecondary,
+                            // Channel chosen in the `+` popover (主屏/副屏) wins; otherwise honor the
+                            // owner's default and let「直接操作手机」force the secondary display.
+                            preferSecondaryForTask,
                         )
                     } catch (cancelled: CancellationException) {
                         if (!executionStopping) throw cancelled
@@ -1096,21 +1106,6 @@ fun ProactiveHubScreen(
             )
         }
 
-        if (searchHit == null && activeCategory != ProactiveCategory.ARCHIVED) {
-            WatchdogBanner(
-                activeCount = activeWatchCount,
-                onClick = {
-                    if (activeWatchCount > 0) {
-                        showMyWatch = true
-                    } else {
-                        createWatchSeed = ""
-                        createReturnsToManage = false
-                        showCreateWatch = true
-                    }
-                },
-            )
-        }
-
         // Chat stream (oldest -> newest), with a "back to bottom" pill when reading older history
         Box(
             modifier = Modifier
@@ -1268,6 +1263,22 @@ fun ProactiveHubScreen(
                                         }
                                     }
                                 } else null,
+                                // v0.8 + v13 folded-notice shortcut: only C's shield verdict (never
+                                // WeChat / finance, never the wxbot pseudo-source) allows a peek.
+                                onSecondaryPeek = linked?.takeIf { proposal ->
+                                    val dry = NotificationDryGoods.fromProposal(proposal)
+                                    dry != null && dry.folded && dry.canOfferSecondaryPeek &&
+                                        proposal.reconSteps == 0 &&
+                                        !proposal.mayHaveClearedOriginUnread
+                                }?.let { proposal ->
+                                    {
+                                        if (ProactiveRuntime.requestSecondaryPeek(context, proposal)) {
+                                            floatingToast = "正在副屏帮你看一眼，看完把要点放回卡片"
+                                        } else {
+                                            floatingToast = "副屏还没连上，连上后再点一次就能看"
+                                        }
+                                    }
+                                },
                             )
                         }
                     }
@@ -1379,196 +1390,185 @@ fun ProactiveHubScreen(
                     onApprove = { onResolveFileWrite(pendingFileWrite.id, true) },
                 )
             }
+            // v0.8 slim single-row glass capsule (same feel as the chat composer): the `+`
+            // popover holds attachments / global autonomy / main-or-secondary channel + management.
             VelaLiquidGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(26.dp),
                 shadowElevation = 14.dp,
             ) {
-                Column(Modifier.fillMaxWidth()) {
-                    // Explicit「操作手机」toggle: a slim solid pill above the input. Lit → every
-                    // outgoing instruction skips intent guessing and runs as a real phone task
-                    // (secondary display preferred, so it does not disturb the main screen).
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 8.dp, end = 8.dp, top = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            ComposerAttachPill(
-                                enabled = !proactiveImporting,
-                                onClick = { if (!proactiveImporting) proactiveAddSheet = true },
-                            )
-                            GlobalAutonomyPill()
-                            PhoneModePill(active = phoneMode, onClick = { phoneMode = !phoneMode })
-                            VelaPermissionPill(
-                                readyCount = chatReadyPermissionCount,
-                                totalCount = QuickPermission.entries.size,
-                                active = showChatPermissions,
-                                onClick = { showChatPermissions = !showChatPermissions },
-                            )
-                            WatchdogQuickPill(
-                                activeCount = activeWatchCount,
-                                onClick = {
-                                    createWatchSeed = "帮我盯着"
-                                    createReturnsToManage = false
-                                    showCreateWatch = true
-                                },
-                            )
-                        }
-                    }
-                focusedProposal?.let { focused ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.surfaceElevated,
-                        border = BorderStroke(1.dp, colors.outlineSubtle),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                    ) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)) {
+                    focusedProposal?.let { focused ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(start = 6.dp, end = 6.dp, bottom = 6.dp)
                                 .clickable { focusedProposal = null }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "正在针对「${focused.title.take(22)}」回复（不串台）",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.textPrimary,
+                                text = "正在针对「${focused.title.take(20)}」回复",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
                                 text = "取消引用",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = colors.accentBlue,
                             )
                         }
                     }
-                }
-                controller?.let { ctrl ->
-                    if (proactiveAttachments.isNotEmpty()) {
-                        ComposerAttachmentStrip(
-                            attachments = proactiveAttachments,
-                            controller = ctrl,
-                            onRemove = { file -> proactiveAttachments = proactiveAttachments - file },
-                            onPreview = { file -> previewAttachment = file },
-                            labelPrefix = "随消息发送",
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                        )
+                    controller?.let { ctrl ->
+                        if (proactiveAttachments.isNotEmpty()) {
+                            ComposerAttachmentStrip(
+                                attachments = proactiveAttachments,
+                                controller = ctrl,
+                                onRemove = { file -> proactiveAttachments = proactiveAttachments - file },
+                                onPreview = { file -> previewAttachment = file },
+                                labelPrefix = "随消息发送",
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
                     }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier.onSizeChanged { toolAnchorHeight = it.height },
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Box(
+                            modifier = Modifier.onSizeChanged { toolAnchorHeight = it.height },
+                        ) {
+                            Surface(
+                                onClick = { toolMenu = true },
+                                shape = CircleShape,
+                                color = colors.surfaceElevated,
+                                border = BorderStroke(1.dp, colors.outlineSubtle),
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .semantics { contentDescription = "更多：附件、全局权限、主副屏与规则" },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    AgentGlyph("plus", color = colors.textPrimary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            VelaGlassPopover(
+                                expanded = toolMenu,
+                                onDismissRequest = { toolMenu = false },
+                                alignment = Alignment.BottomStart,
+                                offset = IntOffset(0, -(toolAnchorHeight + popGap)),
+                                minWidth = 252.dp,
+                            ) {
+                                VelaGlassPopoverItem(
+                                    label = if (proactiveImporting) "正在导入附件…" else "附件",
+                                    onClick = {
+                                        toolMenu = false
+                                        if (!proactiveImporting) proactiveAddSheet = true
+                                    },
+                                )
+                                VelaGlassPopoverItem(
+                                    label = "全局权限 · ${globalAutonomyMode.label}",
+                                    onClick = { toolMenu = false; showGlobalAutonomy = true },
+                                )
+                                VelaGlassPopoverItem(
+                                    label = "主屏 · 执行手机任务",
+                                    selected = !useSecondaryChannel,
+                                    onClick = { toolMenu = false; phoneChannelOverride = "main" },
+                                )
+                                VelaGlassPopoverItem(
+                                    label = "副屏 · 执行手机任务（不打扰）",
+                                    selected = useSecondaryChannel,
+                                    onClick = { toolMenu = false; phoneChannelOverride = "secondary" },
+                                    showDividerBelow = true,
+                                )
+                                VelaGlassPopoverItem(
+                                    label = if (phoneMode) "直接操作手机 · 已开" else "直接操作手机 · 关",
+                                    selected = phoneMode,
+                                    onClick = { toolMenu = false; phoneMode = !phoneMode },
+                                    showDividerBelow = true,
+                                )
+                                VelaGlassPopoverItem(
+                                    label = "规则与权限" + if (enabledRules > 0) "（$enabledRules 条启用）" else "",
+                                    onClick = { toolMenu = false; showRules = true },
+                                )
+                                VelaGlassPopoverItem(
+                                    label = if (records.isNotEmpty()) "通知历史（${records.size} 条）" else "通知历史",
+                                    onClick = { toolMenu = false; showHistory = true },
+                                )
+                                if (adBlockShield != null) {
+                                    VelaGlassPopoverItem(label = "广告通知清理", onClick = { toolMenu = false; showAdShield = true })
+                                }
+                                VelaGlassPopoverItem(label = "桌面奶龙", onClick = { toolMenu = false; showMascotSheet = true })
+                                VelaGlassPopoverItem(label = "微信官方助手", onClick = { toolMenu = false; showWeChatBot = true })
+                                VelaGlassPopoverItem(label = "整理已处理消息", onClick = { toolMenu = false; confirmArchive = true })
+                                VelaGlassPopoverItem(label = "行动账本", onClick = { toolMenu = false; showLedger = true }, showDividerBelow = true)
+                                VelaGlassPopoverItem(label = "后台省 Token", onClick = { toolMenu = false; showTokenPolicy = true })
+                                VelaGlassPopoverItem(label = "DeepSeek 账号", onClick = { toolMenu = false; showDeepSeek = true })
+                                VelaGlassPopoverItem(label = "发一条测试通知", onClick = {
+                                    toolMenu = false
+                                    val outcome = onTestNotification?.invoke() ?: "no_handler"
+                                    floatingToast = when (outcome) {
+                                        "posted" -> "已发送系统通知，下拉状态栏可以看到"
+                                        "permission_denied" -> "请先在「规则与权限」里开启主动消息推送"
+                                        else -> "系统通知未启用，请检查应用通知权限"
+                                    }
+                                })
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    text = if (phoneMode) "告诉 Vela 要操作什么…" else "和 Vela 说点什么…",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = colors.textSecondary.copy(alpha = 0.7f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = draft,
+                                onValueChange = { draft = it.take(600) },
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.textPrimary),
+                                cursorBrush = SolidColor(colors.brandPrimary),
+                                singleLine = true,
+                                maxLines = 1,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        val canSend = draft.isNotBlank() && !replying
                         Surface(
-                            onClick = { toolMenu = true },
+                            onClick = {
+                                if (replying) stopReply()
+                                else if (canSend) sendUserReply(draft)
+                            },
                             shape = CircleShape,
-                            color = colors.surfaceElevated,
-                            modifier = Modifier.size(36.dp),
+                            color = when {
+                                replying -> colors.surfaceElevated
+                                canSend -> colors.brandPrimary
+                                else -> colors.surfaceElevated
+                            },
+                            modifier = Modifier.size(40.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                AgentGlyph("plus", color = colors.textPrimary, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                        VelaGlassPopover(
-                            expanded = toolMenu,
-                            onDismissRequest = { toolMenu = false },
-                            alignment = Alignment.BottomStart,
-                            offset = IntOffset(0, -(toolAnchorHeight + popGap)),
-                            minWidth = 228.dp,
-                        ) {
-                            VelaGlassPopoverItem(
-                                label = "规则与权限" + if (enabledRules > 0) "（$enabledRules 条启用）" else "",
-                                onClick = { toolMenu = false; showRules = true },
-                            )
-                            VelaGlassPopoverItem(
-                                label = if (records.isNotEmpty()) "通知历史（${records.size} 条）" else "通知历史",
-                                onClick = { toolMenu = false; showHistory = true },
-                            )
-                            if (adBlockShield != null) {
-                                VelaGlassPopoverItem(label = "广告通知清理", onClick = { toolMenu = false; showAdShield = true })
-                            }
-                            VelaGlassPopoverItem(label = "桌面奶龙", onClick = { toolMenu = false; showMascotSheet = true })
-                            VelaGlassPopoverItem(label = "微信官方助手", onClick = { toolMenu = false; showWeChatBot = true })
-                            VelaGlassPopoverItem(label = "整理已处理消息", onClick = { toolMenu = false; confirmArchive = true })
-                            VelaGlassPopoverItem(label = "行动账本", onClick = { toolMenu = false; showLedger = true }, showDividerBelow = true)
-                            VelaGlassPopoverItem(label = "后台省 Token", onClick = { toolMenu = false; showTokenPolicy = true })
-                            VelaGlassPopoverItem(label = "DeepSeek 账号", onClick = { toolMenu = false; showDeepSeek = true })
-                            VelaGlassPopoverItem(label = "发一条测试通知", onClick = {
-                                toolMenu = false
-                                val outcome = onTestNotification?.invoke() ?: "no_handler"
-                                floatingToast = when (outcome) {
-                                    "posted" -> "已发送系统通知，下拉状态栏可以看到"
-                                    "permission_denied" -> "请先在「规则与权限」里开启主动消息推送"
-                                    else -> "系统通知未启用，请检查应用通知权限"
+                                if (replying) {
+                                    AgentGlyph("stop", color = colors.danger)
+                                } else {
+                                    AgentGlyph("send", color = if (canSend) colors.onBrandPrimary else colors.textSecondary)
                                 }
-                            })
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (draft.isEmpty()) {
-                            Text(
-                                text = if (phoneMode) "告诉 Vela 要操作什么…"
-                                else "和 Vela 说点什么…",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = colors.textSecondary.copy(alpha = 0.7f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = draft,
-                            onValueChange = { draft = it.take(600) },
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.textPrimary),
-                            cursorBrush = SolidColor(colors.brandPrimary),
-                            maxLines = 4,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    val canSend = draft.isNotBlank() && !replying
-                    Surface(
-                        onClick = {
-                            if (replying) stopReply()
-                            else if (canSend) sendUserReply(draft)
-                        },
-                        shape = CircleShape,
-                        color = when {
-                            replying -> colors.surfaceElevated
-                            canSend -> colors.brandPrimary
-                            else -> colors.surfaceElevated
-                        },
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (replying) {
-                                AgentGlyph("stop", color = colors.danger)
-                            } else {
-                                AgentGlyph("send", color = if (canSend) colors.onBrandPrimary else colors.textSecondary)
                             }
                         }
                     }
-                }
                 }
             }
         }
@@ -2352,6 +2352,7 @@ private fun VelaProactiveBubble(
     onTap: () -> Unit = {},
     highlighted: Boolean = false,
     onWatchFollowUp: (() -> Unit)? = null,
+    onSecondaryPeek: (() -> Unit)? = null,
 ) {
     val colors = VelaThemeTokens.colors
     val clipboard = LocalClipboardManager.current
@@ -2382,6 +2383,10 @@ private fun VelaProactiveBubble(
     )
     val sourceText = message.sourceLabel.ifBlank { linked?.sourceLabel.orEmpty() }
     val isPending = linked != null && linked.status == ProposalStatus.PENDING
+    // v0.8 dry goods: raw captured notification excerpt (sender + original wording + highlights).
+    val dryGoods = remember(linked?.id, linked?.contextSummary, linked?.title, linked?.sourceApp) {
+        NotificationDryGoods.fromProposal(linked)
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -2460,7 +2465,17 @@ private fun VelaProactiveBubble(
                                 if (attachment.isNotBlank()) AttachmentCapsule(attachment)
                             }
                         }
-                        // L4 rich text body
+                        // v0.8 dry goods first: show what was actually captured (sender / original
+                        // wording / highlighted deadline-pickup-location), folded notices flagged.
+                        if (dryGoods != null) {
+                            DryGoodsBlock(
+                                excerpt = dryGoods,
+                                reconSummary = linked?.reconSummary.orEmpty(),
+                                reconSteps = reconSteps,
+                                onSecondaryPeek = onSecondaryPeek,
+                            )
+                        }
+                        // L4 suggestion / reply body
                         ProactiveRichText(message.text)
 
                         // Anti-flood merged updates fold bar
@@ -3592,6 +3607,8 @@ internal fun ProactiveRulesContent(
     onDismiss: () -> Unit = {},
     modifier: Modifier = Modifier,
     showHeading: Boolean = true,
+    /** v0.8: sheet popup from the proactive page is slimmed to quiet hours + SMS switch + rules. */
+    compact: Boolean = false,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
@@ -3619,6 +3636,133 @@ internal fun ProactiveRulesContent(
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (compact) {
+            // v0.8 slimmed sheet (60%+ shorter): quiet-hours row, SMS switch, custom rules + 「+ 新增」.
+            // Everything else (permissions, mascot/ad shield, web subscriptions, notify apps) lives
+            // on the independent 设置 → 主动提醒与通知 page, so it is not repeated here.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "主动提醒规则",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { adding = !adding }) { Text(if (adding) "收起" else "+ 新增") }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        Toast.makeText(context, "免打扰时段在「我的资料与偏好」里修改", Toast.LENGTH_SHORT).show()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("免打扰时段", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                    Text(
+                        text = if (quietHours.isBlank()) "未设置，这段时间不打扰"
+                        else "${quietHours.trim()} · 这段时间的提醒先收进「已归档」",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                    )
+                }
+                Text("去修改", style = MaterialTheme.typography.labelMedium, color = colors.accentBlue)
+            }
+            HorizontalDivider(color = colors.outlineSubtle)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("后台看短信", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                    Text(
+                        text = "只看最近 7 天，不标已读、不消红点；验证码和营销短信会跳过",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                    )
+                }
+                Switch(
+                    checked = snapshot.recon.smsEnabled,
+                    onCheckedChange = { checked -> store.updateReconConfig { it.copy(smsEnabled = checked) } },
+                )
+            }
+            HorizontalDivider(color = colors.outlineSubtle)
+            if (adding) {
+                VelaCard(containerColor = colors.bgCanvas) {
+                    OutlinedTextField(
+                        value = newTitle,
+                        onValueChange = { newTitle = it.take(48) },
+                        label = { Text("规则名称") },
+                        placeholder = { Text("例如：学习通新作业提醒") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SignalSource.entries.filter { it != SignalSource.MANUAL }.forEach { src ->
+                            FilterChip(
+                                selected = newSource == src,
+                                onClick = { newSource = src },
+                                label = { Text(src.label) },
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newDetail,
+                        onValueChange = { newDetail = it.take(160) },
+                        label = { Text("触发后希望 Vela 做什么") },
+                        placeholder = { Text("例如：提取课程与截止时间，提示我匹配课件") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            store.addRule(newTitle, newSource, newDetail)
+                            newTitle = ""
+                            newDetail = ""
+                            adding = false
+                        },
+                        enabled = newTitle.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(999.dp),
+                    ) { Text("保存并启用规则") }
+                }
+            }
+            if (snapshot.rules.isEmpty() && !adding) {
+                Text(
+                    text = "还没有自定义规则，点右上角「+ 新增」加一条。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+            }
+            snapshot.rules.forEach { rule ->
+                VelaCard(containerColor = colors.bgCanvas) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(rule.title, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "${rule.source.label} · ${rule.level.badge}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                            )
+                            Text(rule.detail, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        }
+                        Switch(checked = rule.enabled, onCheckedChange = { store.toggleRule(rule.id, it) })
+                    }
+                }
+            }
+        } else {
             if (showHeading) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -4063,6 +4207,7 @@ internal fun ProactiveRulesContent(
                     ) { Text("管理全部应用权限") }
                 }
             }
+        }
     }
 }
 
@@ -4091,6 +4236,7 @@ private fun ProactiveRulesSheet(
             onOpenAdShield = onOpenAdShield,
             onOpenNotifyApps = onOpenNotifyApps,
             onDismiss = onDismiss,
+            compact = true,
         )
     }
 }
@@ -4212,3 +4358,119 @@ private fun clockLabel(timestamp: Long): String =
 
 private fun formatShortTime(timestamp: Long): String =
     SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))
+
+
+/** Highlights deadline / pickup code / location spans inside the raw notification excerpt. */
+private fun highlightDryGoods(excerpt: DryGoodsExcerpt, highlightColor: Color): AnnotatedString {
+    val spans = excerpt.highlights.filter { it.start in 0 until it.end && it.end <= excerpt.rawText.length }
+    if (spans.isEmpty()) return AnnotatedString(excerpt.rawText)
+    return buildAnnotatedString {
+        var cursor = 0
+        spans.forEach { span ->
+            if (span.start > cursor) append(excerpt.rawText.substring(cursor, span.start))
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = highlightColor)) {
+                append(excerpt.rawText.substring(span.start, span.end))
+            }
+            cursor = span.end
+        }
+        if (cursor < excerpt.rawText.length) append(excerpt.rawText.substring(cursor))
+    }
+}
+
+/**
+ * v0.8: compact dry-goods block inside a proactive card — sender + raw wording with highlighted
+ * key items, an honest「原通知未展开正文」badge for folded notices, optional recon result, and
+ * the「副屏看一眼」shortcut (never offered for WeChat / finance apps).
+ */
+@Composable
+private fun DryGoodsBlock(
+    excerpt: DryGoodsExcerpt,
+    reconSummary: String,
+    reconSteps: Int,
+    onSecondaryPeek: (() -> Unit)?,
+) {
+    val colors = VelaThemeTokens.colors
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceElevated,
+        border = BorderStroke(1.dp, colors.outlineSubtle),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "原始通知" + if (excerpt.sender.isNotBlank()) " · ${excerpt.sender}" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (excerpt.folded) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.warning.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.45f)),
+                    ) {
+                        Text(
+                            text = "原通知未展开正文",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = highlightDryGoods(excerpt, colors.accentBlue),
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+                color = colors.textPrimary,
+                maxLines = 5,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (reconSteps > 0 && reconSummary.isNotBlank()) {
+                Text(
+                    text = "副屏看到：${reconSummary.replace('\n', ' ').trim().take(140)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (excerpt.folded && onSecondaryPeek != null) {
+                Surface(
+                    onClick = onSecondaryPeek,
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.accentBlueContainer,
+                    border = BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.35f)),
+                    modifier = Modifier.semantics {
+                        contentDescription = "用副屏帮我看一眼这条通知的正文，不抢当前屏幕"
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AgentGlyph("display", color = colors.accentBlue, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = "副屏看一眼",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.accentBlue,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

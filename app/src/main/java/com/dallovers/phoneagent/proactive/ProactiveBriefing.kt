@@ -1,5 +1,7 @@
 package com.dallovers.phoneagent.proactive
 
+import com.dallovers.phoneagent.autonomy.NotificationExcerptFormatter
+import com.dallovers.phoneagent.autonomy.NotificationExcerptInput
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
@@ -21,6 +23,146 @@ data class DigestGroup(
     companion object {
         const val KIND_NOTIFICATION = "notification"
         const val KIND_SILENT = "silent"
+    }
+}
+
+/** A highlighted span inside a formatted notification excerpt (deadline / pickup code / location). */
+data class DryGoodsHighlight(
+    val label: String,
+    val start: Int,
+    val end: Int,
+)
+
+/**
+ * Dry-goods view of one captured notification, built on Member C's v13
+ * [NotificationExcerptFormatter]: sender, cleaned headline, original core sentence, structured
+ * key facts, honest folded-notice flag, and shield-gated secondary-peek eligibility
+ * (WeChat / finance apps are always false).
+ */
+data class DryGoodsExcerpt(
+    val sender: String,
+    val headline: String,
+    val rawText: String,
+    val keyFacts: List<String> = emptyList(),
+    val highlights: List<DryGoodsHighlight> = emptyList(),
+    val folded: Boolean = false,
+    val canOfferSecondaryPeek: Boolean = false,
+)
+
+/**
+ * v0.8 thin glue over C's v13 [NotificationExcerptFormatter]: turns a captured notification into
+ * the dry-goods block shown on the proactive card. No local parsing rules are duplicated here.
+ */
+object NotificationDryGoods {
+    private val formatter = NotificationExcerptFormatter()
+
+    fun format(
+        appName: String,
+        packageName: String,
+        title: String,
+        content: String,
+        sender: String = "",
+    ): DryGoodsExcerpt? {
+        if (title.isBlank() && content.isBlank()) return null
+        val formatted = formatter.format(
+            NotificationExcerptInput(
+                appName = appName.trim(),
+                packageName = packageName.trim(),
+                title = title.trim(),
+                content = content.trim(),
+                sender = sender.trim(),
+            ),
+        )
+        val shown = formatted.excerpt.trim().takeIf { it.isNotBlank() }
+            ?: formatted.headline.trim().takeIf { it.isNotBlank() }
+            ?: return null
+        return DryGoodsExcerpt(
+            sender = sender.trim().ifBlank { appName.trim() },
+            headline = formatted.headline.trim(),
+            rawText = shown,
+            keyFacts = formatted.keyFacts,
+            highlights = keyFactSpans(shown, formatted.keyFacts),
+            folded = formatted.isCollapsedNotice,
+            canOfferSecondaryPeek = formatted.canOfferSecondaryPeek,
+        )
+    }
+
+    fun fromText(
+        raw: String,
+        sender: String = "",
+        appName: String = "",
+        packageName: String = "",
+    ): DryGoodsExcerpt? = format(
+        appName = appName,
+        packageName = packageName,
+        title = "",
+        content = raw,
+        sender = sender,
+    )
+
+    /** Dry-goods excerpt for a notification-derived proposal, or null for other sources. */
+    fun fromProposal(proposal: ProactiveProposal?): DryGoodsExcerpt? {
+        if (proposal == null || proposal.source != SignalSource.NOTIFICATION) return null
+        val raw = proposal.contextSummary.trim().takeIf { it.isNotBlank() } ?: return null
+        val app = proposal.sourceLabel.ifBlank { proposal.source.label }.trim()
+        val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val content = if (lines.size > 1 && lines.first() == app) lines.drop(1).joinToString("\n") else lines.joinToString("\n")
+        val sender = senderOf(proposal)
+        val threadName = proposal.conversationKey.substringAfter('|', "").trim()
+            .takeIf { it.isNotBlank() && !it.contains('|') && it.length <= 24 }
+            .orEmpty()
+        val title = threadName.ifBlank { proposal.title.trim().take(40) }
+        val base = format(
+            appName = app,
+            packageName = proposal.sourceApp,
+            title = title,
+            content = content,
+            sender = sender,
+        ) ?: return null
+        // C's shield verdict is authoritative; additionally never offer a peek for the WeChat
+        // assistant channel or non-package pseudo sources (e.g. web / 微信助手).
+        val pkg = proposal.sourceApp.trim()
+        val packageLike = pkg.length >= 3 && pkg.contains('.') && pkg != "com.tencent.mm" &&
+            proposal.directSource != "wxbot"
+        return base.copy(canOfferSecondaryPeek = base.canOfferSecondaryPeek && packageLike)
+    }
+
+    /** Owner-facing sender / group line, e.g.「学习通 · 作业提醒」. */
+    fun senderOf(proposal: ProactiveProposal): String {
+        val app = proposal.sourceLabel.trim().ifBlank { proposal.source.label }
+        val thread = proposal.conversationKey.substringAfter('|', "").trim()
+        val friendly = thread.isNotBlank() && thread != app && !thread.contains('|') && thread.length <= 24
+        return if (friendly) "$app · $thread" else app
+    }
+
+    /** Locates C's structured key facts inside [text] so the card can emphasise them inline. */
+    fun keyFactSpans(text: String, keyFacts: List<String>): List<DryGoodsHighlight> {
+        if (text.isBlank() || keyFacts.isEmpty()) return emptyList()
+        val found = mutableListOf<DryGoodsHighlight>()
+        keyFacts.forEach { fact ->
+            val label = fact.substringBefore(' ', "").trim()
+            val value = fact.substringAfter(' ', "").trim()
+            if (value.length < 2) return@forEach
+            var from = 0
+            while (true) {
+                val idx = text.indexOf(value, from)
+                if (idx < 0) break
+                found += DryGoodsHighlight(label.ifBlank { "要点" }, idx, idx + value.length)
+                from = idx + value.length
+            }
+        }
+        if (found.isEmpty()) return emptyList()
+        val sorted = found.sortedWith(
+            compareBy<DryGoodsHighlight> { it.start }.thenByDescending { it.end - it.start },
+        )
+        val spans = mutableListOf<DryGoodsHighlight>()
+        var lastEnd = -1
+        for (span in sorted) {
+            if (span.start < lastEnd) continue
+            spans += span
+            lastEnd = span.end
+        }
+        return spans
     }
 }
 
@@ -184,23 +326,37 @@ class LocalBriefingSynthesizer(
         kinds: List<ClueKind>,
     ): ProactiveProposal {
         val clean = aggregate.replace(Regex("\\s+"), " ").trim()
-        val excerpt = clean.take(64)
+        val sender = thread.threadLabel.trim().ifBlank { thread.latest?.title?.trim().orEmpty() }.ifBlank { thread.appLabel }
+        // v0.8/v13: C's NotificationExcerptFormatter produces the headline / core excerpt / key
+        // facts / collapsed flag / shield-gated peek eligibility — no local boilerplate rules.
+        val dry = NotificationDryGoods.format(
+            appName = thread.appLabel,
+            packageName = thread.packageName,
+            title = thread.latest?.title?.trim().orEmpty(),
+            content = clean,
+            sender = sender,
+        )
+        val folded = dry?.folded == true
+        val excerptText = dry?.rawText?.takeIf { it.isNotBlank() } ?: clean.take(60)
+        val canPeek = dry?.canOfferSecondaryPeek == true
         val labels = kinds.joinToString("、") { it.label }
-        val situation = if (deadline != null) {
-            "${thread.appLabel}「${thread.threadLabel}」里提到${if (labels.isNotBlank()) "（$labels）" else ""}：$excerpt，截止 ${deadline.dateLabel}。"
-        } else {
-            "${thread.appLabel}「${thread.threadLabel}」最近有 ${thread.records.size} 条消息，提到$labels：$excerpt。"
-        }
-        val pitch = if (deadline != null) {
-            "我可以帮你把 ${deadline.dateLabel} 这个时间记进日历，也可以先把要准备的内容理成一份清单；如果要回复，我先拟个草稿给你过目。"
-        } else {
-            "我可以帮你把这些消息理成要点，或者先拟一条回复草稿；动手之前都会先给你看。"
+        val situation = buildString {
+            append(thread.appLabel).append("「").append(sender).append("」")
+            append(if (folded) "的通知被折叠，原通知未展开正文：" else "原文：")
+            append(excerptText.take(120))
+            if (deadline != null) append("（截止 ").append(deadline.dateLabel).append("）")
+        }.take(240)
+        val pitch = when {
+            folded && canPeek -> "原通知没展开正文，要我整理成待办，还是在副屏帮你看一眼？"
+            folded -> "原通知没展开正文，要我整理成待办吗？"
+            deadline != null -> "${deadline.dateLabel} 前要处理；要我加进日历，还是先列一份要准备、要交的清单？"
+            else -> "原文提到${labels.ifBlank { dry?.keyFacts?.joinToString("、").orEmpty().ifBlank { "要紧事" } }}，要我整理成要点还是直接代办？"
         }
         val actions = buildList {
             add(
                 ProposalActionOption(
                     label = "帮我理一理",
-                    prompt = "帮我把${thread.appLabel}「${thread.threadLabel}」最近的这些消息整理成要点和待办，并问我先做哪一项。",
+                    prompt = "帮我把${thread.appLabel}「${sender}」里的原文整理成要点和待办：${clean.take(300)}",
                     kind = ProposalActionOption.KIND_CHAT,
                 ),
             )
@@ -208,7 +364,7 @@ class LocalBriefingSynthesizer(
                 add(
                     ProposalActionOption(
                         label = "加个提醒",
-                        prompt = "把「${excerpt.take(30)}」（${deadline.dateLabel} 截止）记进日历提醒。",
+                        prompt = "把「${excerptText.take(30)}」（${deadline.dateLabel} 截止）记进日历提醒。",
                         kind = ProposalActionOption.KIND_CALENDAR,
                     ),
                 )
@@ -216,31 +372,32 @@ class LocalBriefingSynthesizer(
             add(
                 ProposalActionOption(
                     label = "拟个回复",
-                    prompt = "帮我针对${thread.appLabel}「${thread.threadLabel}」的这条消息拟一条礼貌简洁的回复草稿，先给我看，不要直接发送。",
+                    prompt = "帮我针对${thread.appLabel}「${sender}」的这条消息拟一条礼貌简洁的回复草稿，先给我看，不要直接发送。",
                     kind = ProposalActionOption.KIND_CHAT,
                 ),
             )
         }.take(3)
-        val title = if (deadline != null) {
-            "${thread.threadLabel} · ${deadline.dateLabel} 前有事项"
-        } else {
-            "${thread.threadLabel} 有新消息值得看一眼"
-        }
+        val head = dry?.headline?.trim()?.takeIf { it.isNotBlank() } ?: sender
+        // Headline leads with C's cleaned sender+title and the real excerpt (never「前有事项」套话).
+        val title = when {
+            folded -> "${head}：原通知未展开正文"
+            else -> "${head}：${excerptText.take(28)}"
+        }.take(60)
         val id = PROACTIVE_BRIEF_PREFIX + sha1("${thread.threadKey}|${ProactiveSignalPolicy.normalize(clean)}").take(16)
         return ProactiveProposal(
             id = id,
             source = SignalSource.NOTIFICATION,
             sourceLabel = thread.appLabel,
-            title = title.take(60),
+            title = title,
             summary = situation.take(220),
             recommendedPrompt = "帮我结合这些${thread.appLabel}消息整理要点并给出下一步建议：${clean.take(600)}",
             relatedAttachmentHint = if (deadline != null) "可一键写入系统日历" else "",
             level = AutonomyLevel.L2_PROPOSE,
             createdAt = thread.latestAt,
-            situation = situation.take(240),
+            situation = situation,
             assistantPitch = pitch,
             suggestedActions = actions,
-            conversationSeed = "我看到${thread.appLabel}「${thread.threadLabel}」里提到：${clean.take(200)}",
+            conversationSeed = "我看到${thread.appLabel}「${sender}」里提到：${clean.take(200)}",
             contextSummary = clean.take(2000),
             sourceApp = thread.packageName,
             conversationKey = thread.threadKey,

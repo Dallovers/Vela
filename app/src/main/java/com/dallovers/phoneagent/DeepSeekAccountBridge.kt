@@ -27,6 +27,7 @@ import java.net.Socket
 import java.net.URI
 import java.net.URLDecoder
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class DeepSeekSignInStatus { SIGNED_OUT, WAITING_BROWSER, EXCHANGING, SIGNED_IN, FAILED }
 
@@ -36,6 +37,8 @@ data class DeepSeekAccountState(
     val busy: Boolean = false,
     val balanceLabel: String = "",
     val error: String? = null,
+    /** True while [DeepSeekAccountBridge.refreshDeepSeekAccountAndBalance] is fetching the wallet. */
+    val balanceRefreshing: Boolean = false,
 )
 
 internal const val DEEPSEEK_CALLBACK_PATH = "/oauth/callback"
@@ -168,6 +171,8 @@ class DeepSeekAccountBridge(
     @Volatile
     private var signInJob: Job? = null
 
+    private val refreshInFlight = AtomicBoolean(false)
+
     private val _state = MutableStateFlow(
         if (!tokenCache.isNullOrBlank()) {
             DeepSeekAccountState(status = DeepSeekSignInStatus.SIGNED_IN, signedIn = true)
@@ -279,7 +284,9 @@ class DeepSeekAccountBridge(
                             status = DeepSeekSignInStatus.SIGNED_IN,
                             signedIn = true,
                             busy = false,
+                            balanceRefreshing = true,
                         )
+                        // Login success → immediately pull the real wallet so the sheet shows the balance.
                         refreshDeepSeekAccountAndBalance()
                     }
                 }
@@ -305,42 +312,53 @@ class DeepSeekAccountBridge(
             )
             return
         }
-        val result = withContext(Dispatchers.IO) {
-            runCatching { authClient.fetchBalance(token) }.getOrElse { failure ->
-                if (failure is CancellationException) throw failure
-                DeepSeekAuthResult.Failure(failure.message?.take(60) ?: "网络不可用")
+        if (!refreshInFlight.compareAndSet(false, true)) return
+        _state.value = _state.value.copy(balanceRefreshing = true)
+        try {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { authClient.fetchBalance(token) }.getOrElse { failure ->
+                    if (failure is CancellationException) throw failure
+                    DeepSeekAuthResult.Failure(failure.message?.take(60) ?: "网络不可用")
+                }
             }
-        }
-        when (result) {
-            is DeepSeekAuthResult.Failure -> {
-                if (result.unauthorized) {
-                    signOutInternal()
+            // Signed out (or re-logged in) while the request was in flight: never resurrect the old state.
+            if (tokenOrNull() != token) return
+            when (result) {
+                is DeepSeekAuthResult.Failure -> {
+                    if (result.unauthorized) {
+                        signOutInternal()
+                        _state.value = DeepSeekAccountState(
+                            status = DeepSeekSignInStatus.FAILED,
+                            error = "DeepSeek 登录已过期，请重新登录。",
+                        )
+                    } else {
+                        val reason = result.reason.trim().take(80).ifBlank { "请稍后重试" }
+                        _state.value = DeepSeekAccountState(
+                            status = DeepSeekSignInStatus.SIGNED_IN,
+                            signedIn = true,
+                            busy = false,
+                            balanceLabel = _state.value.balanceLabel,
+                            error = "余额查询失败：$reason",
+                        )
+                    }
+                }
+                is DeepSeekAuthResult.Success -> {
+                    val balance = result.data
+                    val label = formatDeepSeekBalance(balance.normalWallets, balance.bonusWallets)
                     _state.value = DeepSeekAccountState(
-                        status = DeepSeekSignInStatus.FAILED,
-                        error = "DeepSeek 登录已过期，请重新登录。",
-                    )
-                } else {
-                    _state.value = _state.value.copy(
-                        signedIn = true,
                         status = DeepSeekSignInStatus.SIGNED_IN,
+                        signedIn = true,
                         busy = false,
-                        error = "余额暂时没查到：${result.reason}",
+                        balanceLabel = label.ifBlank { "余额暂未返回" },
+                        error = if (deepSeekBalanceEmpty(balance.normalWallets, balance.bonusWallets)) {
+                            "账户余额不足，模型可能暂时不可用。"
+                        } else null,
                     )
                 }
             }
-            is DeepSeekAuthResult.Success -> {
-                val balance = result.data
-                val label = formatDeepSeekBalance(balance.normalWallets, balance.bonusWallets)
-                _state.value = DeepSeekAccountState(
-                    status = DeepSeekSignInStatus.SIGNED_IN,
-                    signedIn = true,
-                    busy = false,
-                    balanceLabel = label.ifBlank { "余额暂未返回" },
-                    error = if (deepSeekBalanceEmpty(balance.normalWallets, balance.bonusWallets)) {
-                        "账户余额不足，模型可能暂时不可用。"
-                    } else null,
-                )
-            }
+        } finally {
+            refreshInFlight.set(false)
+            _state.value = _state.value.copy(balanceRefreshing = false)
         }
     }
 
