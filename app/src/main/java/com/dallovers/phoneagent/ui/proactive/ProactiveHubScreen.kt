@@ -41,9 +41,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -967,21 +972,9 @@ fun ProactiveHubScreen(
                     enabledRules > 0 -> "留意中"
                     else -> "未开启"
                 },
-                dotColor = when {
-                    quietNow -> colors.skyInfo
-                    enabledRules > 0 -> colors.mintPulse
-                    else -> colors.warning
-                },
-                containerColor = when {
-                    quietNow -> colors.skyContainer
-                    enabledRules > 0 -> colors.mintContainer
-                    else -> colors.warningContainer
-                },
-                contentColor = when {
-                    quietNow -> colors.skyInfo
-                    enabledRules > 0 -> colors.onMintContainer
-                    else -> colors.warning
-                },
+                dotColor = colors.textSecondary,
+                containerColor = colors.surfaceElevated,
+                contentColor = colors.textSecondary,
                 onClick = { showRules = true },
             )
             Spacer(Modifier.weight(1f))
@@ -1886,8 +1879,8 @@ private fun HeaderGlyphButton(
 @Composable
 private fun CategoryPill(label: String, selected: Boolean, badge: Int, onClick: () -> Unit) {
     val colors = VelaThemeTokens.colors
-    val selectedBg = if (colors.isDark) colors.mintPulse else colors.brandPrimary
-    val selectedFg = if (colors.isDark) colors.onMintPulse else colors.onBrandPrimary
+    val selectedBg = colors.userBubble
+    val selectedFg = colors.onUserBubble
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
@@ -2213,16 +2206,11 @@ private fun VelaChatGreeting(
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = Color.White,
-                shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-                border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
+                color = colors.surfaceElevated,
+                border = BorderStroke(1.dp, colors.outlineSubtle),
                 modifier = Modifier.size(116.dp),
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.vela_proactive_empty),
-                    contentDescription = "主动守护空状态插画",
-                    modifier = Modifier.fillMaxSize().padding(6.dp),
-                )
+                ProactiveEmptyArt(modifier = Modifier.fillMaxSize().padding(10.dp))
             }
         }
         Row(
@@ -2259,6 +2247,44 @@ private fun VelaChatGreeting(
             QuickPromptChip("模拟一条主动消息", onSimulateMessage)
             QuickPromptChip("去配置规则", onOpenRules)
         }
+    }
+}
+
+/** Theme-aware empty-state art: crescent + card drawn in Compose so dark mode has no white photo box. */
+@Composable
+private fun ProactiveEmptyArt(modifier: Modifier = Modifier) {
+    val colors = VelaThemeTokens.colors
+    val moon = if (colors.isDark) colors.brandPrimary else colors.heroStart
+    androidx.compose.foundation.Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val s = minOf(w, h)
+        // crescent: outer disc + mask disc in the same surface color
+        drawCircle(color = moon, radius = s * 0.36f, center = Offset(w * 0.44f, h * 0.52f))
+        drawCircle(color = colors.surfaceElevated, radius = s * 0.32f, center = Offset(w * 0.58f, h * 0.44f))
+        // small plant dot
+        drawCircle(color = colors.mintPulse, radius = s * 0.045f, center = Offset(w * 0.31f, h * 0.46f))
+        // message card
+        val left = w * 0.38f
+        val top = h * 0.25f
+        val cardW = w * 0.40f
+        val cardH = h * 0.50f
+        drawRoundRect(
+            color = colors.surfaceCard,
+            topLeft = Offset(left, top),
+            size = Size(cardW, cardH),
+            cornerRadius = CornerRadius(s * 0.08f),
+        )
+        drawRoundRect(
+            color = colors.outlineSubtle,
+            topLeft = Offset(left, top),
+            size = Size(cardW, cardH),
+            cornerRadius = CornerRadius(s * 0.08f),
+            style = Stroke(width = s * 0.018f),
+        )
+        val line = colors.textSecondary.copy(alpha = 0.55f)
+        drawLine(line, Offset(left + cardW * 0.25f, top + cardH * 0.38f), Offset(left + cardW * 0.75f, top + cardH * 0.38f), strokeWidth = s * 0.03f, cap = StrokeCap.Round)
+        drawLine(line, Offset(left + cardW * 0.25f, top + cardH * 0.56f), Offset(left + cardW * 0.62f, top + cardH * 0.56f), strokeWidth = s * 0.03f, cap = StrokeCap.Round)
     }
 }
 
@@ -2420,32 +2446,18 @@ private fun VelaProactiveBubble(
             )
         }
 
-        // Bubble with vertical timeline accent bar + soft-shadow pure solid card (UI 2.0)
-        Row(
-            modifier = Modifier.height(IntrinsicSize.Min).padding(start = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            val accentColor = when {
-                urgency == ProactiveUrgency.URGENT -> colors.danger
-                isPending -> colors.mintPulse
-                else -> colors.outlineSubtle
-            }
-            Box(
-                modifier = Modifier
-                    .width(if (urgency == ProactiveUrgency.URGENT || isPending) 3.dp else 1.5.dp)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(accentColor),
-            )
+        // Solid bubble card: urgency / pending shown with a calm border, no decorative side bar.
+        Row(modifier = Modifier.padding(start = 12.dp)) {
             Box(modifier = Modifier.weight(1f, fill = false)) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = if (highlighted) colors.mintContainer else colors.surfaceCard,
-                    shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-                    border = if (highlighted) {
-                        BorderStroke(1.5.dp, colors.brandPrimary)
-                    } else {
-                        BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle)
+                    shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+                    border = when {
+                        highlighted -> BorderStroke(1.5.dp, colors.brandPrimary)
+                        urgency == ProactiveUrgency.URGENT -> BorderStroke(1.dp, colors.danger.copy(alpha = 0.55f))
+                        isPending -> BorderStroke(1.dp, colors.warning.copy(alpha = 0.5f))
+                        else -> BorderStroke(1.dp, colors.outlineSubtle)
                     },
                     modifier = Modifier
                         .widthIn(max = 332.dp)
@@ -2625,8 +2637,8 @@ private fun VelaProactiveBubble(
 @Composable
 private fun DeadlineCapsule(chip: ProactiveDeadlineChip) {
     val colors = VelaThemeTokens.colors
-    val container = if (chip.urgent) colors.dangerContainer else colors.warningContainer
-    val content = if (chip.urgent) colors.danger else colors.warning
+    val container = if (chip.urgent) colors.dangerContainer else colors.surfaceElevated
+    val content = if (chip.urgent) colors.danger else colors.textSecondary
     Surface(shape = RoundedCornerShape(10.dp), color = container) {
         Text(
             text = chip.label,
@@ -2645,11 +2657,11 @@ private fun DeadlineCapsule(chip: ProactiveDeadlineChip) {
 @Composable
 private fun AttachmentCapsule(name: String) {
     val colors = VelaThemeTokens.colors
-    Surface(shape = RoundedCornerShape(10.dp), color = colors.mintContainer) {
+    Surface(shape = RoundedCornerShape(10.dp), color = colors.surfaceElevated) {
         Text(
-            text = "📎 $name",
+            text = "附件 · $name",
             style = MaterialTheme.typography.labelMedium,
-            color = colors.onMintContainer,
+            color = colors.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -2661,12 +2673,12 @@ private fun AttachmentCapsule(name: String) {
 @Composable
 private fun DirectLookupCapsule() {
     val colors = VelaThemeTokens.colors
-    Surface(shape = RoundedCornerShape(10.dp), color = colors.mintContainer) {
+    Surface(shape = RoundedCornerShape(10.dp), color = colors.surfaceElevated) {
         Text(
             text = "已帮你查过",
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.onMintContainer,
+            fontWeight = FontWeight.Medium,
+            color = colors.textSecondary,
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
         )
@@ -2677,12 +2689,12 @@ private fun DirectLookupCapsule() {
 @Composable
 private fun ReconLookupCapsule(steps: Int) {
     val colors = VelaThemeTokens.colors
-    Surface(shape = RoundedCornerShape(10.dp), color = colors.skyContainer) {
+    Surface(shape = RoundedCornerShape(10.dp), color = colors.surfaceElevated) {
         Text(
             text = "已先帮你看过 · ${steps} 步",
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.skyInfo,
+            fontWeight = FontWeight.Medium,
+            color = colors.textSecondary,
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
         )
@@ -2716,7 +2728,7 @@ private fun ProactiveRichText(text: String, modifier: Modifier = Modifier) {
     val lines = remember(text) { ProactiveMarkup.parse(text) }
     val bodyColor = if (colors.isDark) Color(0xFFB8C4D0) else Color(0xFF3E4C59)
     val emphasisColor = if (colors.isDark) Color(0xFFFFFFFF) else Color(0xFF0F172A)
-    val sectionColor = if (colors.isDark) colors.mintPulse else colors.brandPrimary
+    val sectionColor = colors.textPrimary
     val bodyStyle = MaterialTheme.typography.bodyMedium.copy(
         fontSize = 14.5.sp,
         lineHeight = 24.sp,
@@ -2745,24 +2757,12 @@ private fun ProactiveRichText(text: String, modifier: Modifier = Modifier) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(14.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(sectionColor),
-                            )
-                            Text(
-                                text = plain.trimEnd('：', ':'),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = sectionColor,
-                            )
-                        }
+                        Text(
+                            text = plain.trimEnd('：', ':'),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = sectionColor,
+                        )
                     }
                 }
 
@@ -2791,7 +2791,7 @@ private fun ProactiveRichText(text: String, modifier: Modifier = Modifier) {
                                 .padding(top = 9.dp)
                                 .size(5.dp)
                                 .clip(CircleShape)
-                                .background(colors.mintPulse),
+                                .background(colors.textSecondary.copy(alpha = 0.55f)),
                         )
                         val annotated = buildAnnotatedString {
                             if (split != null) {
@@ -3011,14 +3011,14 @@ private fun QuickReplyChip(label: String, emphasized: Boolean, onClick: () -> Un
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
-        color = if (emphasized) colors.mintPulse else colors.surfaceCard,
-        border = if (emphasized) null else BorderStroke(1.dp, colors.outlineSubtle),
+        color = if (emphasized) colors.surfaceElevated else colors.surfaceCard,
+        border = BorderStroke(1.dp, if (emphasized) colors.brandPrimary.copy(alpha = 0.45f) else colors.outlineSubtle),
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (emphasized) colors.onMintPulse else colors.textPrimary,
+            color = colors.textPrimary,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
         )
     }
@@ -3314,6 +3314,7 @@ private fun NotificationHistorySheet(
     onDismiss: () -> Unit,
 ) {
     val colors = VelaThemeTokens.colors
+    val context = LocalContext.current
     val records by history.records.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var summary by remember { mutableStateOf<String?>(null) }
@@ -3344,10 +3345,40 @@ private fun NotificationHistorySheet(
                 }
             }
             Text(
-                text = "仅保存在本机 · 保留最近 48 小时 / 500 条 · 验证码、银行与支付类通知不会入库。",
+                text = "仅保存在本机，保留最近 48 小时；验证码和支付类通知不会入库。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
+            if (confirmClear) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.outlineSubtle),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "清空本机记录的全部通知历史？主动简报会暂时变空，清空后不能恢复。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            TextButton(onClick = { confirmClear = false }) { Text("保留历史") }
+                            TextButton(onClick = {
+                                history.clear()
+                                summary = null
+                                confirmClear = false
+                            }) { Text("清空通知历史", color = colors.danger) }
+                        }
+                    }
+                }
+            }
             Button(
                 onClick = {
                     if (!summarizing) {
@@ -3381,11 +3412,29 @@ private fun NotificationHistorySheet(
                 }
             }
             if (visible.isEmpty()) {
-                Text(
-                    text = "还没有记录到通知。请在系统设置里为 Vela 开启「通知使用权」，之后白名单应用的通知会被静默记下。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary,
-                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceElevated,
+                    border = BorderStroke(1.dp, colors.outlineSubtle),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "还没有记录到通知。开启通知使用权后，允许的应用通知会安静记在这里。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                        TextButton(
+                            onClick = {
+                                runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                        ) { Text("打开通知使用权设置") }
+                    }
+                }
             }
             summary?.let { text ->
                 VelaCard(
@@ -3413,24 +3462,6 @@ private fun NotificationHistorySheet(
             }
             Spacer(Modifier.height(24.dp))
         }
-    }
-
-    if (confirmClear) {
-        AlertDialog(
-            onDismissRequest = { confirmClear = false },
-            title = { Text("清空通知历史？") },
-            text = { Text("会删除本机记录的全部通知历史，主动简报将暂时变空。此操作不可撤销。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    history.clear()
-                    summary = null
-                    confirmClear = false
-                }) { Text("清空", color = colors.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("取消") }
-            },
-        )
     }
 }
 
@@ -3589,19 +3620,23 @@ private fun PermissionGuideCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Shared body for the proactive-rule settings: used by the in-page sheet on the Proactive tab and
+ * by the independent「主动提醒与通知」settings subpage (no bottom-tab jump, no nested dialogs).
+ */
 @Composable
-private fun ProactiveRulesSheet(
+internal fun ProactiveRulesContent(
     store: ProactiveStore,
     onTestNotification: (() -> String)? = null,
-    onDismiss: () -> Unit,
     quietHours: String = "",
     feedback: ProactiveFeedbackLedger? = null,
-    /** "现在帮我看一次": runs one direct-lookup pass (SMS / announcement pages); returns false when disabled. */
     onRunRecon: (() -> Boolean)? = null,
     onOpenMascot: (() -> Unit)? = null,
     onOpenAdShield: (() -> Unit)? = null,
     onOpenNotifyApps: (() -> Unit)? = null,
+    onDismiss: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    showHeading: Boolean = true,
 ) {
     val snapshot by store.state.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
@@ -3622,30 +3657,31 @@ private fun ProactiveRulesSheet(
     val mediaReady = permissions.mediaReady
     val calendarReady = permissions.calendarReady
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "主动帮忙的规则",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { adding = !adding }) { Text(if (adding) "收起" else "+ 新增") }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+            if (showHeading) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "主动提醒规则",
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { adding = !adding }) { Text(if (adding) "收起" else "+ 新增") }
+                }
             }
             Text(
-                text = "开启后，Vela 会在手机本地留意通知、截屏、日程和定时变化；有事会先跟你商量，不会擅自动手。",
+                text = "Vela 会在本机留意通知、截屏和日程变化；有事会先跟你商量。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
             if (quietHours.isNotBlank()) {
                 Text(
-                    text = "免打扰时段：${quietHours.trim()}（这段时间里的提醒会悄悄收进「已归档」，不响铃打扰；可在「记忆与边界」修改）",
+                    text = "免打扰时段：${quietHours.trim()}（这段时间的提醒会收进「已归档」；可在「我的资料与偏好」修改）",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -3662,7 +3698,7 @@ private fun ProactiveRulesSheet(
                     if (onOpenMascot != null) {
                         VelaPermissionRow(
                             title = "桌面悬浮萌宠",
-                            subtitle = "开关、大小、贴边半隐，还能换成本地动图或皮肤包",
+                            subtitle = "开关、大小与换肤",
                             ready = true,
                             statusLabel = "去设置",
                             onClick = {
@@ -3677,7 +3713,7 @@ private fun ProactiveRulesSheet(
                     if (onOpenAdShield != null) {
                         VelaPermissionRow(
                             title = "广告拦截盾",
-                            subtitle = "自动清理推销广告通知，24 小时清单里可以放行误拦的",
+                            subtitle = "自动清理推销通知，误拦可放行",
                             ready = true,
                             statusLabel = "打开",
                             onClick = {
@@ -3696,7 +3732,7 @@ private fun ProactiveRulesSheet(
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = "只帮你看短信和公开网页里的最新消息，必要时在后台副屏先看一眼（不动任何内容）；不抢当前屏幕，结果只留在 Vela 的主动建议里。",
+                    text = "只看短信和公开网页，必要时用后台副屏看一眼；不抢当前屏幕。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -3705,10 +3741,12 @@ private fun ProactiveRulesSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("开启后台帮看", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                        Text("总开关（默认关闭）", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-                    }
+                    Text(
+                        text = "开启后台帮看",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
                     Switch(
                         checked = snapshot.recon.enabled,
                         onCheckedChange = { checked -> store.updateReconConfig { it.copy(enabled = checked) } },
@@ -3723,7 +3761,7 @@ private fun ProactiveRulesSheet(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("帮你看短信", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                         Text(
-                            "只看最近 7 天的短信，不会标成已读、不消红点；验证码和营销短信自动跳过，需要先允许读取短信",
+                            "只看最近 7 天，不标已读、不消红点；验证码和营销短信会跳过",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary,
                         )
@@ -3869,7 +3907,7 @@ private fun ProactiveRulesSheet(
                 )
                 VelaPermissionRow(
                     title = "通知使用权",
-                    subtitle = "安静记下你允许的应用通知，遇到重要提醒第一时间告诉你",
+                    subtitle = "记下你允许的应用通知，遇到重要提醒告诉你",
                     ready = listenerReady,
                     statusLabel = if (listenerReady) "已开启" else "去开启",
                     onClick = {
@@ -3882,7 +3920,7 @@ private fun ProactiveRulesSheet(
                 HorizontalDivider(color = colors.outlineSubtle)
                 VelaPermissionRow(
                     title = "主动消息推送通知",
-                    subtitle = "Vela 主动给你发消息时，同步弹出手机系统通知提醒",
+                    subtitle = "",
                     ready = postNotifyReady,
                     statusLabel = if (postNotifyReady) "发测试通知" else "去开启",
                     onClick = {
@@ -3898,7 +3936,7 @@ private fun ProactiveRulesSheet(
                 HorizontalDivider(color = colors.outlineSubtle)
                 VelaPermissionRow(
                     title = "截屏识别（读取新截图）",
-                    subtitle = "在本机识别截图里的截止时间、报名和链接，图片不会上传；Android 14 以上选「部分照片」也能用",
+                    subtitle = "在本机识别截图里的截止时间、报名和链接",
                     ready = mediaReady,
                     statusLabel = if (mediaReady) "已授权" else "去授权",
                     onClick = { requestRuntimePermissions(context, screenshotPermissions(), REQUEST_MEDIA_PERMISSION) },
@@ -3906,7 +3944,7 @@ private fun ProactiveRulesSheet(
                 HorizontalDivider(color = colors.outlineSubtle)
                 VelaPermissionRow(
                     title = "日历读写",
-                    subtitle = "把建议里的截止时间写进系统日历、读取临近日程，并在临近时提醒",
+                    subtitle = "把截止时间写进日历，并在临近时提醒",
                     ready = calendarReady,
                     statusLabel = if (calendarReady) "已授权" else "去授权",
                     onClick = {
@@ -3920,7 +3958,7 @@ private fun ProactiveRulesSheet(
                 HorizontalDivider(color = colors.outlineSubtle)
                 VelaPermissionRow(
                     title = "后台运行（电池优化 / 自启动）",
-                    subtitle = "允许 Vela 一直在后台待命，提醒和定时帮看才不会断",
+                    subtitle = "防止锁屏后断掉提醒和定时帮看",
                     ready = permissions.batteryUnrestricted,
                     statusLabel = if (permissions.batteryUnrestricted) "已允许" else "去设置",
                     onClick = {
@@ -3939,7 +3977,7 @@ private fun ProactiveRulesSheet(
                     color = colors.textPrimary,
                 )
                 Text(
-                    text = "长按主动消息选「以后少提醒这类」后会记在这里：对应的对话或应用不再打扰你，也不再弹系统通知。随时可以恢复。",
+                    text = "长按主动消息选「以后少提醒这类」后会记在这里，随时可以恢复。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -4039,7 +4077,7 @@ private fun ProactiveRulesSheet(
                             Text(
                                 "${rule.source.label} · ${rule.level.badge}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = colors.mintPulse,
+                                color = colors.textSecondary,
                             )
                             Text(rule.detail, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
@@ -4048,46 +4086,18 @@ private fun ProactiveRulesSheet(
                 }
             }
 
-            Text(
-                text = "允许留意的应用",
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.textPrimary,
-            )
-            Text(
-                text = "只留意这些应用的通知，安静记下并在遇到要紧事时提醒你。默认包含学习通、短信、微信、QQ，可以自己加减。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-            )
-            VelaCard(containerColor = colors.bgCanvas) {
-                if (snapshot.whitelist.isEmpty()) {
+            if (onOpenNotifyApps != null) {
+                Text(
+                    text = "应用权限",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
+                )
+                VelaCard(containerColor = colors.bgCanvas) {
                     Text(
-                        text = "列表是空的：目前不会记录任何通知。",
+                        text = "在应用权限中心按应用选择「无限制 / 需要询问 / 只监听消息 / 禁止」；微信与支付类已默认保护。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
-                }
-                snapshot.whitelist.forEachIndexed { index, app ->
-                    if (index > 0) HorizontalDivider(color = colors.outlineSubtle)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = app.displayName,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = { store.removeWhitelistApp(app.packageName) }) {
-                            Text("移除", color = colors.textSecondary)
-                        }
-                    }
-                }
-                if (onOpenNotifyApps != null) {
-                    if (snapshot.whitelist.isNotEmpty()) HorizontalDivider(color = colors.outlineSubtle)
                     Button(
                         onClick = {
                             onDismiss()
@@ -4095,16 +4105,38 @@ private fun ProactiveRulesSheet(
                         },
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("管理全部应用通知") }
-                    Text(
-                        text = "直接列出手机里装的应用，用中文名开关就行，不用自己记包名。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary,
-                    )
+                    ) { Text("管理全部应用权限") }
                 }
             }
-            Spacer(Modifier.height(24.dp))
-        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProactiveRulesSheet(
+    store: ProactiveStore,
+    onTestNotification: (() -> String)? = null,
+    onDismiss: () -> Unit,
+    quietHours: String = "",
+    feedback: ProactiveFeedbackLedger? = null,
+    onRunRecon: (() -> Boolean)? = null,
+    onOpenMascot: (() -> Unit)? = null,
+    onOpenAdShield: (() -> Unit)? = null,
+    onOpenNotifyApps: (() -> Unit)? = null,
+) {
+    val colors = VelaThemeTokens.colors
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
+        ProactiveRulesContent(
+            store = store,
+            onTestNotification = onTestNotification,
+            quietHours = quietHours,
+            feedback = feedback,
+            onRunRecon = onRunRecon,
+            onOpenMascot = onOpenMascot,
+            onOpenAdShield = onOpenAdShield,
+            onOpenNotifyApps = onOpenNotifyApps,
+            onDismiss = onDismiss,
+        )
     }
 }
 

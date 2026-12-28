@@ -95,29 +95,22 @@ fun ExpressPickupCard(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = colors.warningContainer,
+                        color = colors.surfaceElevated,
                         modifier = Modifier.size(32.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            AgentGlyph("file", color = colors.warning, modifier = Modifier.size(17.dp))
+                            AgentGlyph("file", color = colors.textSecondary, modifier = Modifier.size(17.dp))
                         }
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = V05UiLogic.pickupCardSummary(count),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (expanded) "点一下收起" else "点开看待取码和驿站",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textSecondary,
-                            maxLines = 1,
-                        )
-                    }
+                    Text(
+                        text = V05UiLogic.pickupCardSummary(count),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                     AgentGlyph(
                         if (expanded) "chevron_up" else "chevron_down",
                         color = colors.textSecondary,
@@ -173,7 +166,7 @@ fun ExpressPickupCard(
                                     text = "已取件 ✓",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = colors.mintPulse,
+                                    color = colors.textSecondary,
                                     maxLines = 1,
                                 )
                             } else {
@@ -186,7 +179,7 @@ fun ExpressPickupCard(
                                         },
                                         shape = RoundedCornerShape(999.dp),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                        modifier = Modifier.heightIn(min = 32.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
                                     ) {
                                         Text(
                                             text = if (pickup.pickupCode.isNotBlank()) "复制取件码" else "复制单号",
@@ -206,9 +199,9 @@ fun ExpressPickupCard(
                                         },
                                         shape = RoundedCornerShape(999.dp),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                        modifier = Modifier.heightIn(min = 32.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
                                     ) {
-                                        Text("已取件", style = MaterialTheme.typography.labelMedium, color = colors.mintPulse)
+                                        Text("已取件", style = MaterialTheme.typography.labelMedium, color = colors.textPrimary)
                                     }
                                 }
                             }

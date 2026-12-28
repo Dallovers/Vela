@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -69,6 +70,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -126,7 +128,7 @@ fun MascotSettingsScreen(
                     val kind = when {
                         mime.contains("gif") || lower.endsWith(".gif") -> "GIF"
                         mime.contains("webp") || lower.endsWith(".webp") -> "WEBP"
-                        else -> throw IllegalArgumentException("只支持 GIF 或 WebP 动图，换一个文件试试")
+                        else -> throw IllegalArgumentException("这个文件不是能用的动图，换一个试试")
                     }
                     // Validate that the image can actually be decoded before remembering it.
                     runCatching {
@@ -183,14 +185,14 @@ fun MascotSettingsScreen(
                                     }
                                     found
                                 }
-                            } ?: throw IllegalArgumentException("压缩包里没找到 pet.json 或 manifest.json")
+                            } ?: throw IllegalArgumentException("这个皮肤包里没找到需要的配置文件，换一个试试")
                         }
                         lower.endsWith(".json") || mime.contains("json") || mime.startsWith("text/") -> {
                             context.contentResolver.openInputStream(uri)?.use { input ->
                                 readLimited(input).toString(Charsets.UTF_8)
                             } ?: throw IllegalArgumentException("这个配置文件打不开，换一个试试")
                         }
-                        else -> throw IllegalArgumentException("请选择皮肤包的 .zip 或 pet.json 文件")
+                        else -> throw IllegalArgumentException("这个文件不是桌宠皮肤包，换一个试试")
                     }
                     val manifest = when (val parsed = parser.parse(jsonText)) {
                         is SkinParseResult.Success -> parsed.manifest
@@ -227,13 +229,7 @@ fun MascotSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
-            text = "桌面悬浮萌宠",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = colors.textPrimary,
-        )
-        Text(
-            text = "让奶龙待在屏幕边上陪你：不挡字、进微信和支付应用会自动隐身避让，点一下就能帮你看页面、盯更新或记日历。",
+            text = "让奶龙待在屏幕边上：不挡字，进微信和支付应用会自动隐身。",
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary,
         )
@@ -253,7 +249,6 @@ fun MascotSettingsScreen(
                     color = colors.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
-                V05Tag(text = "内置默认", container = colors.mintContainer, content = colors.onMintContainer)
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -294,11 +289,6 @@ fun MascotSettingsScreen(
                     }
                 }
             }
-            Text(
-                text = "桌面奶龙内置 9 套状态动作（待机、思考、穿西装干活、开心大笑等），切进微信或支付应用时会自动隐身。",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary,
-            )
         }
 
         // Custom skin card
@@ -310,7 +300,7 @@ fun MascotSettingsScreen(
                 color = colors.textPrimary,
             )
             Text(
-                text = "可以换上你喜欢的本地动图或桌宠皮肤，只保存在自己手机里，不会上传。",
+                text = "换成本地动图或桌宠皮肤包，只保存在这台手机里。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
@@ -331,12 +321,12 @@ fun MascotSettingsScreen(
                                 uri = settings.customSkinUri,
                                 modifier = Modifier
                                     .size(58.dp)
-                                    .background(colors.mintContainer, RoundedCornerShape(12.dp)),
+                                    .background(colors.surfaceElevated, RoundedCornerShape(12.dp)),
                             )
                         } else {
-                            Surface(shape = RoundedCornerShape(12.dp), color = colors.mintContainer, modifier = Modifier.size(58.dp)) {
+                            Surface(shape = RoundedCornerShape(12.dp), color = colors.surfaceElevated, modifier = Modifier.size(58.dp)) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    V05Tag(text = "皮肤包", container = Color.Transparent, content = colors.onMintContainer)
+                                    V05Tag(text = "皮肤包", container = Color.Transparent, content = colors.textSecondary)
                                 }
                             }
                         }
@@ -351,9 +341,8 @@ fun MascotSettingsScreen(
                             )
                             Text(
                                 text = when (settings.customSkinKind) {
-                                    "GIF" -> "本地 GIF 动图 · 仅保存在本机"
-                                    "WEBP" -> "本地 WebP 动图 · 仅保存在本机"
-                                    else -> "本地精灵皮肤包 · 仅保存在本机"
+                                    "GIF", "WEBP" -> "本地动图 · 仅保存在本机"
+                                    else -> "本地皮肤包 · 仅保存在本机"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.textSecondary,
@@ -367,13 +356,13 @@ fun MascotSettingsScreen(
                 enabled = !busy,
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-            ) { Text("选择本地动图（GIF / WebP）") }
+            ) { Text("选择本地动图") }
             OutlinedButton(
                 onClick = { if (!busy) packPicker.launch(arrayOf("*/*")) },
                 enabled = !busy,
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-            ) { Text("选择精灵皮肤包（ZIP / pet.json）") }
+            ) { Text("选择桌宠皮肤包") }
             if (busy) {
                 Text(
                     text = "正在检查这个文件…",
@@ -398,13 +387,13 @@ fun MascotSettingsScreen(
             notice?.let { message ->
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = colors.mintContainer,
+                    color = colors.surfaceElevated,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         text = message,
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.onMintContainer,
+                        color = colors.textPrimary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     )
                 }
@@ -425,16 +414,13 @@ fun MascotSettingsScreen(
         VelaCard(contentPadding = PaddingValues(14.dp)) {
             SettingSwitchRow(
                 title = "打开桌面悬浮萌宠",
-                subtitle = "开关打开后，桌宠会待在屏幕边上；首次使用需要按提示开启 Vela 的辅助服务。",
+                subtitle = "首次使用需要按提示开启辅助服务。",
                 checked = settings.enabled,
                 onCheckedChange = { controller.setMascotEnabled(it) },
             )
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("桌宠大小", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                    Text("小一点不挡内容，大一点更容易点中。", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-                }
+                Text("桌宠大小", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                 VelaSegmentedControl(
                     options = MascotSize.entries.map { it.label },
                     selectedIndex = MascotSize.entries.indexOf(settings.size),
@@ -444,18 +430,12 @@ fun MascotSettingsScreen(
             HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
             SettingSwitchRow(
                 title = "贴边半隐",
-                subtitle = "松手后自动靠边藏起一半，不挡字；轻轻拖一下就能拉出来。",
+                subtitle = "松手后靠边藏起一半，拖一下就能拉出来。",
                 checked = settings.edgeHide,
                 onCheckedChange = { controller.setMascotEdgeHide(it) },
             )
         }
 
-        Text(
-            text = "换肤只是换个样子，桌宠能帮你做的事和权限都不会变。",
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.textSecondary,
-            modifier = Modifier.padding(horizontal = 2.dp),
-        )
         Spacer(Modifier.height(16.dp))
     }
 }
@@ -469,7 +449,10 @@ private fun SettingSwitchRow(
 ) {
     val colors = VelaThemeTokens.colors
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -479,7 +462,7 @@ private fun SettingSwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             modifier = Modifier.semantics { contentDescription = title },
         )
     }
@@ -505,7 +488,7 @@ private fun PreviewTile(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
-        color = colors.mintContainer,
+        color = colors.surfaceElevated,
         border = BorderStroke(1.dp, colors.outlineSubtle),
     ) {
         Column(
@@ -525,7 +508,7 @@ private fun PreviewTile(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Medium,
-                color = colors.onMintContainer,
+                color = colors.textSecondary,
                 textAlign = TextAlign.Center,
             )
         }
@@ -655,7 +638,7 @@ private fun CustomAnimatedSkinPreview(
     }
     if (drawable == null) {
         Box(modifier, contentAlignment = Alignment.Center) {
-            V05Tag(text = "动图", container = Color.Transparent, content = VelaThemeTokens.colors.onMintContainer)
+            V05Tag(text = "动图", container = Color.Transparent, content = VelaThemeTokens.colors.textSecondary)
         }
         return
     }

@@ -826,7 +826,7 @@ private fun OwnerMemoryPanel(
                 TextButton(onClick = {
                     memoryStore.updateBasicProfile(note, profile.courses.joinToString("、"), folder)
                     editingProfile = false
-                }) { Text("保存") }
+                }) { Text("保存资料") }
             },
             dismissButton = { TextButton(onClick = { editingProfile = false }) { Text("取消") } },
         )
@@ -850,7 +850,7 @@ private fun OwnerMemoryPanel(
                 TextButton(onClick = {
                     saveCourses(parseCourses(draft))
                     editingCourses = false
-                }) { Text("保存") }
+                }) { Text("保存课程") }
             },
             dismissButton = { TextButton(onClick = { editingCourses = false }) { Text("取消") } },
         )
@@ -875,7 +875,7 @@ private fun OwnerMemoryPanel(
                         addingHabit = false
                     },
                     enabled = trigger.isNotBlank() && action.isNotBlank(),
-                ) { Text("保存") }
+                ) { Text("保存习惯") }
             },
             dismissButton = { TextButton(onClick = { addingHabit = false }) { Text("取消") } },
         )
@@ -979,7 +979,7 @@ private fun OwnerMemoryPanel(
                         }
                     },
                     enabled = draftText.isNotBlank(),
-                ) { Text("保存") }
+                ) { Text("保存近况") }
             },
             dismissButton = {
                 TextButton(onClick = { editingShortTerm = null }) { Text("取消") }
@@ -1025,7 +1025,7 @@ private fun OwnerMemoryPanel(
             title = { Text("为什么不自动操控$appName？") },
             text = { Text(reason) },
             confirmButton = {
-                TextButton(onClick = { protectedRuleExplain = null }) { Text("知道了") }
+                TextButton(onClick = { protectedRuleExplain = null }) { Text("关闭说明") }
             },
         )
     }
@@ -1101,8 +1101,7 @@ private fun OwnerMemoryPanel(
                     )
                 }
             },
-            confirmButton = { TextButton(onClick = { showExportBackup = false }) { Text("完成") } },
-            dismissButton = { TextButton(onClick = { showExportBackup = false }) { Text("关闭") } },
+            confirmButton = { TextButton(onClick = { showExportBackup = false }) { Text("关闭备份") } },
         )
     }
 
@@ -1288,7 +1287,7 @@ private fun OwnerMemoryPanel(
                         showMailConfig = false
                     },
                     enabled = mailEmailDraft.isNotBlank() && hostForConfig.isNotBlank(),
-                ) { Text("保存") }
+                ) { Text("保存邮箱设置") }
             },
             dismissButton = { TextButton(onClick = { showMailConfig = false }) { Text("取消") } },
         )

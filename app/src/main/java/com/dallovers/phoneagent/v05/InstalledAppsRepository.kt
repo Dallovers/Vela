@@ -14,7 +14,8 @@ import java.util.Locale
  * system (some preinstalled system apps are still useful to manage).
  */
 object InstalledAppsRepository {
-    fun load(context: Context): List<InstalledApp> {
+    /** All launchable apps except Vela itself, including useful preinstalled system apps. */
+    fun loadAll(context: Context): List<InstalledApp> {
         val pm = context.applicationContext.packageManager
         val selfPackage = context.applicationContext.packageName
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -42,6 +43,11 @@ object InstalledAppsRepository {
         }.distinctBy { it.packageName }
             .sortedWith(compareBy(Collator.getInstance(Locale.CHINA)) { it.label })
 
+        return all
+    }
+
+    fun load(context: Context): List<InstalledApp> {
+        val all = loadAll(context)
         val thirdParty = all.filterNot { it.isSystem }
         return if (thirdParty.isNotEmpty()) thirdParty else all
     }

@@ -209,16 +209,64 @@ internal fun ColumnScope.SessionWorkspace(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
-                        color = androidx.compose.ui.graphics.Color.White,
-                        shadowElevation = if (colors.isDark) 0.dp else 2.5.dp,
-                        border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
-                        modifier = Modifier.size(112.dp),
+                        color = colors.surfaceCard,
+                        shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                        border = BorderStroke(1.dp, colors.outlineSubtle),
+                        modifier = Modifier.size(88.dp),
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.vela_chat_welcome),
-                            contentDescription = "Vela 欢迎插画",
-                            modifier = Modifier.fillMaxSize().padding(6.dp),
-                        )
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            androidx.compose.foundation.Canvas(modifier = Modifier.size(56.dp)) {
+                                val w = size.width
+                                val h = size.height
+                                drawRoundRect(
+                                    color = colors.surfaceElevated,
+                                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.24f, h * 0.10f),
+                                    size = androidx.compose.ui.geometry.Size(w * 0.52f, h * 0.80f),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f, 12f),
+                                )
+                                drawRoundRect(
+                                    color = colors.brandPrimary,
+                                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.24f, h * 0.10f),
+                                    size = androidx.compose.ui.geometry.Size(w * 0.52f, h * 0.80f),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f, 12f),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.5f),
+                                )
+                                drawRoundRect(
+                                    color = colors.mintContainer,
+                                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.44f, h * 0.26f),
+                                    size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.22f),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
+                                )
+                                drawRoundRect(
+                                    color = colors.mintPulse,
+                                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.44f, h * 0.26f),
+                                    size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.22f),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5f),
+                                )
+                                drawRoundRect(
+                                    color = colors.surfaceCard,
+                                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.08f, h * 0.56f),
+                                    size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.22f),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
+                                )
+                                drawRoundRect(
+                                    color = colors.brandPrimary,
+                                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.08f, h * 0.56f),
+                                    size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.22f),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5f),
+                                )
+                                drawCircle(
+                                    color = colors.mintPulse,
+                                    radius = w * 0.06f,
+                                    center = androidx.compose.ui.geometry.Offset(w * 0.80f, h * 0.14f),
+                                )
+                            }
+                        }
                     }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -841,7 +889,7 @@ internal fun ColumnScope.SessionWorkspace(
                             }
                             if (!state.running && task.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    TextButton(onClick = { editing = task }) { Text("编辑") }
+                                    TextButton(onClick = { onDetail(-1); editing = task }) { Text("编辑") }
                                     TextButton(onClick = { controller.changeTask(session.id, task.id, -1) }, enabled = index > 0) { Text("上移") }
                                     TextButton(onClick = { controller.changeTask(session.id, task.id, 1) }, enabled = index < session.tasks.lastIndex) { Text("下移") }
                                 }
@@ -860,7 +908,7 @@ internal fun ColumnScope.SessionWorkspace(
                 Button(onClick = { focus.clearFocus(); controller.updateContext(session.id, memory) }, enabled = !state.running) { Text("保存") }
                 TextButton(onClick = { memory = ""; controller.updateContext(session.id, "") }, enabled = !state.running) { Text("清空记忆") }
                 HorizontalDivider()
-                TextButton(onClick = { deleting = true }, enabled = !state.running) { Text("删除对话") }
+                TextButton(onClick = { onDetail(-1); deleting = true }, enabled = !state.running) { Text("删除对话") }
             }
                 }
             }
@@ -888,12 +936,12 @@ internal fun ColumnScope.SessionWorkspace(
             text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(text, { text = it }, minLines = 3, label = { Text("想做什么") })
                 TextButton(onClick = { controller.changeTask(session!!.id, task.id, 0); editing = null }) { Text("删除这一步") }
-            } }, confirmButton = { TextButton(onClick = { controller.editTask(session!!.id, task.id, text); editing = null }, enabled = text.isNotBlank()) { Text("保存") } },
+            } }, confirmButton = { TextButton(onClick = { controller.editTask(session!!.id, task.id, text); editing = null }, enabled = text.isNotBlank()) { Text("保存修改") } },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } })
     }
     if (deleting && session != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("删除这个对话？") },
         text = { Text("消息、步骤和记住的信息都会删除。") },
-        confirmButton = { TextButton(onClick = { controller.deleteSession(session.id); deleting = false }) { Text("删除") } },
+        confirmButton = { TextButton(onClick = { controller.deleteSession(session.id); deleting = false }) { Text("删除对话") } },
         dismissButton = { TextButton(onClick = { deleting = false }) { Text("保留") } })
 }
 

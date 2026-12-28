@@ -393,12 +393,12 @@ fun VelaPermissionRow(
     ) {
         Surface(
             shape = CircleShape,
-            color = if (ready) colors.mintPulse else colors.warningContainer,
+            color = if (ready) colors.surfaceElevated else colors.warningContainer,
             modifier = Modifier.size(22.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 if (ready) {
-                    AgentGlyph("check", color = colors.onMintPulse, modifier = Modifier.size(13.dp))
+                    AgentGlyph("check", color = colors.textSecondary, modifier = Modifier.size(13.dp))
                 } else {
                     Box(Modifier.size(7.dp).clip(CircleShape).background(colors.warning))
                 }
@@ -406,13 +406,15 @@ fun VelaPermissionRow(
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
         }
         Text(
             text = statusLabel,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
-            color = if (ready) colors.mintPulse else colors.warning,
+            color = if (ready) colors.textSecondary else colors.warning,
         )
         Text("›", style = MaterialTheme.typography.titleMedium, color = colors.textSecondary)
     }
@@ -516,7 +518,7 @@ fun VelaBottomNavBar(
         ) {
             destinations.forEach { dest ->
                 val selected = dest.id == selectedId
-                val activeColor = if (colors.isDark) colors.mintPulse else colors.brandPrimary
+                val activeColor = colors.brandPrimary
                 val tint = if (selected) activeColor else colors.textSecondary
                 Column(
                     modifier = Modifier

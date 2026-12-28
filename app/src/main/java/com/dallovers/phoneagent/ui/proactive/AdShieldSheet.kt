@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,18 +15,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +51,7 @@ import com.dallovers.phoneagent.autonomy.AdFeedbackStore
 import com.dallovers.phoneagent.proactive.AdBlockShieldStore
 import com.dallovers.phoneagent.proactive.AdBlockedRecord
 import com.dallovers.phoneagent.ui.components.VelaCard
+import com.dallovers.phoneagent.ui.components.VelaSkeletonBlock
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -90,25 +96,31 @@ internal fun AdShieldSheet(
                 color = colors.textPrimary,
             )
             Text(
-                text = "Vela 会悄悄清掉一眼就能看出的推销广告通知。验证码、银行和支付、取件码、日历日程、作业通知，还有微信 QQ 的聊天消息，一律不会动。",
+                text = "会清掉明显的推销通知；验证码、支付、取件码、作业和聊天消息不会动。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
 
-            VelaCard(containerColor = colors.bgCanvas) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("自动清理广告通知", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                        Text(
-                            text = if (snapshot.autoCleanEnabled) "已经打开：看到推销广告会直接收走" else "已关闭：只记录，不会清掉任何通知",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textSecondary,
-                        )
-                    }
-                    Switch(
-                        checked = snapshot.autoCleanEnabled,
-                        onCheckedChange = { shield.setAutoCleanEnabled(it) },
+            VelaCard(containerColor = colors.surfaceElevated) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .toggleable(
+                            value = snapshot.autoCleanEnabled,
+                            role = Role.Switch,
+                            onValueChange = { shield.setAutoCleanEnabled(it) },
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "自动清理广告通知",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
                     )
+                    Switch(checked = snapshot.autoCleanEnabled, onCheckedChange = null)
                 }
             }
 
@@ -120,13 +132,21 @@ internal fun AdShieldSheet(
                     color = colors.textPrimary,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { picking = true }) { Text("+ 选应用") }
+                TextButton(
+                    onClick = { picking = !picking },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text(if (picking) "收起" else "+ 选应用") }
             }
-            Text(
-                text = "选了之后，这个应用的通知会被完全忽略：不记录，也不提醒。",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-            )
+            if (picking) {
+                InlineAppPicker(
+                    excluded = snapshot.mutedPackages(),
+                    onPick = { pkg, label ->
+                        shield.muteApp(pkg, label)
+                        picking = false
+                    },
+                    onClose = { picking = false },
+                )
+            }
             if (snapshot.mutedApps.isEmpty()) {
                 Text("还没有屏蔽任何应用。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
             } else {
@@ -242,25 +262,15 @@ internal fun AdShieldSheet(
         }
     }
 
-    if (picking) {
-        AppPickerDialog(
-            excluded = snapshot.mutedPackages(),
-            onPick = { pkg, label ->
-                shield.muteApp(pkg, label)
-                picking = false
-            },
-            onDismiss = { picking = false },
-        )
-    }
 }
 
 private data class LaunchableApp(val packageName: String, val label: String)
 
 @Composable
-private fun AppPickerDialog(
+private fun InlineAppPicker(
     excluded: Set<String>,
     onPick: (String, String) -> Unit,
-    onDismiss: () -> Unit,
+    onClose: () -> Unit,
 ) {
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
@@ -292,61 +302,90 @@ private fun AppPickerDialog(
         val q = query.trim()
         if (q.isEmpty()) all else all.filter { it.label.contains(q, ignoreCase = true) }
     }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surfaceCard,
-        title = { Text("屏蔽哪个应用的通知？") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("点一下应用名就加上，不用自己输入。", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                androidx.compose.material3.OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it.take(20) },
-                    singleLine = true,
-                    placeholder = { Text("搜应用名") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                when {
-                    apps == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceElevated,
+        border = BorderStroke(1.dp, colors.outlineSubtle),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it.take(20) },
+                singleLine = true,
+                placeholder = { Text("搜应用名") },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            when {
+                apps == null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    repeat(3) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            VelaSkeletonBlock(modifier = Modifier.size(28.dp), shape = RoundedCornerShape(8.dp))
+                            VelaSkeletonBlock(modifier = Modifier.fillMaxWidth(0.5f).heightIn(min = 14.dp), shape = RoundedCornerShape(6.dp))
+                        }
                     }
-                    filtered.isEmpty() -> Text(
+                }
+                filtered.isEmpty() -> Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
                         text = if (query.isBlank()) "没有找到可以选的应用" else "没有叫「${query.trim()}」的应用",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
+                        modifier = Modifier.weight(1f),
                     )
-                    else -> LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                        items(filtered, key = { it.packageName }) { app ->
-                            val already = app.packageName in excluded
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !already) { onPick(app.packageName, app.label) }
-                                    .padding(vertical = 12.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = app.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (already) colors.textSecondary else colors.textPrimary,
-                                    fontWeight = if (already) FontWeight.Normal else FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (already) {
-                                    Text("已屏蔽", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-                                }
+                    if (query.isNotBlank()) {
+                        TextButton(onClick = { query = "" }) { Text("清空搜索") }
+                    }
+                }
+                else -> Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    filtered.forEachIndexed { index, app ->
+                        val already = app.packageName in excluded
+                        if (index > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(enabled = !already) { onPick(app.packageName, app.label) }
+                                .padding(vertical = 4.dp, horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = app.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (already) colors.textSecondary else colors.textPrimary,
+                                fontWeight = if (already) FontWeight.Normal else FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (already) {
+                                Text("已屏蔽", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
                             }
-                            HorizontalDivider(color = colors.outlineSubtle)
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("先不选了") }
-        },
-    )
+            TextButton(
+                onClick = onClose,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text("收起应用列表", color = colors.textSecondary) }
+        }
+    }
 }

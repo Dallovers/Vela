@@ -369,7 +369,7 @@ internal fun VelaNavigationDrawerSheet(
                     TextButton(onClick = { onSelectAll(listed.filter { it.status != SessionStatus.RUNNING }.map { it.id }.toSet()) }) {
                         Text("全选")
                     }
-                    TextButton(onClick = onToggleManaging) { Text("完成") }
+                    TextButton(onClick = onToggleManaging) { Text(if (managing) "结束管理" else "管理对话") }
                     TextButton(onClick = { onDeleteSelected(selectedIds) }, enabled = selectedIds.isNotEmpty()) {
                         Text("删除（${selectedIds.size}）", color = colors.danger)
                     }
@@ -479,15 +479,6 @@ private fun DrawerSessionRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (!managing && selected) {
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .height(16.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(colors.mintPulse),
-                )
-            }
             if (managing) {
                 Checkbox(
                     checked = checked,

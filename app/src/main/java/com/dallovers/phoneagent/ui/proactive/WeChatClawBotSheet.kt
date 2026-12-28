@@ -13,6 +13,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,10 +25,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -57,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.dallovers.phoneagent.AgentApplication
@@ -65,6 +69,7 @@ import com.dallovers.phoneagent.autonomy.ClawBotQrCode
 import com.dallovers.phoneagent.autonomy.ClawBotQrResult
 import com.dallovers.phoneagent.proactive.ProactiveRuntime
 import com.dallovers.phoneagent.ui.components.VelaCard
+import com.dallovers.phoneagent.ui.components.VelaSkeletonBlock
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -218,27 +223,32 @@ fun WeChatClawBotSheet(
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "走微信官方机器人通道，不碰微信界面、不触发风控、不消任何未读红点",
+                        text = "走微信官方助手通道，不碰微信界面、不消红点。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
                 }
-                TextButton(onClick = onDismiss) { Text("完成") }
+                TextButton(onClick = onDismiss) { Text("关闭") }
             }
 
             if (isBound) {
                 VelaCard {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .toggleable(
+                                value = config.enabled,
+                                role = Role.Switch,
+                                onValueChange = { enabled ->
+                                    store.saveConfig(config.copy(enabled = enabled))
+                                    if (enabled) ProactiveRuntime.wakeWeChatBotPolling(app)
+                                    refreshTick++
+                                },
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(if (config.enabled) colors.mintPulse else colors.textSecondary),
-                        )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = if (config.enabled) "已连接 · 正在后台接收转发消息" else "已连接 · 暂时暂停同步",
@@ -247,19 +257,12 @@ fun WeChatClawBotSheet(
                                 color = colors.textPrimary,
                             )
                             Text(
-                                text = "在微信里把群消息、PDF 课件或截屏转发给微信助手，Vela 会立刻帮你整理要点",
+                                text = "在微信里把群消息、课件或截屏转发给助手，Vela 会帮你整理要点",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
                             )
                         }
-                        Switch(
-                            checked = config.enabled,
-                            onCheckedChange = { enabled ->
-                                store.saveConfig(config.copy(enabled = enabled))
-                                if (enabled) ProactiveRuntime.wakeWeChatBotPolling(app)
-                                refreshTick++
-                            },
-                        )
+                        Switch(checked = config.enabled, onCheckedChange = null)
                     }
 
                     HorizontalDivider(thickness = 0.5.dp, color = colors.outlineSubtle)
@@ -315,23 +318,32 @@ fun WeChatClawBotSheet(
             } else {
                 VelaCard {
                     Text(
-                        text = "怎么用最顺手？",
+                        text = "怎么用",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "1. 点下方生成官方绑定二维码，用微信扫一扫确认；\n2. 绑定后微信里会出现专属 AI 助手窗口；\n3. 群里的作业通知、PDF 课件、图片直接顺手「转发」给它，Vela 自动汇总进主动中心，零封号风险。",
+                        text = "1. 点下面生成绑定二维码，用微信扫一扫确认；\n2. 微信里会出现专属助手窗口，把群消息、课件或图片转发给它就行。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
 
                     if (loadingQr) {
                         Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator(modifier = Modifier.size(30.dp), color = colors.mintPulse)
+                            // Fixed 234dp placeholder matches the real QR plate so nothing shifts when loaded.
+                            Box(
+                                modifier = Modifier.size(234.dp).padding(12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                VelaSkeletonBlock(
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 210.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                            }
                         }
                     } else if (qrCode != null) {
                         Column(
@@ -340,18 +352,27 @@ fun WeChatClawBotSheet(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             val bmp = qrBitmap
-                            if (bmp != null) {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = androidx.compose.ui.graphics.Color.White,
-                                    modifier = Modifier
-                                        .border(1.dp, colors.outlineSubtle, RoundedCornerShape(16.dp))
-                                        .padding(12.dp),
-                                ) {
-                                    Image(
-                                        bitmap = bmp.asImageBitmap(),
-                                        contentDescription = "微信官方助手绑定二维码",
-                                        modifier = Modifier.size(210.dp),
+                            Box(
+                                modifier = Modifier.size(234.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (bmp != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = androidx.compose.ui.graphics.Color.White,
+                                        border = BorderStroke(1.dp, colors.outlineSubtle),
+                                        modifier = Modifier.padding(12.dp),
+                                    ) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "微信官方助手绑定二维码",
+                                            modifier = Modifier.size(210.dp),
+                                        )
+                                    }
+                                } else {
+                                    VelaSkeletonBlock(
+                                        modifier = Modifier.padding(12.dp).fillMaxWidth().heightIn(min = 210.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                     )
                                 }
                             }
@@ -370,8 +391,8 @@ fun WeChatClawBotSheet(
                                             ).show()
                                         },
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = colors.mintPulse,
-                                            contentColor = colors.onMintPulse,
+                                            containerColor = colors.brandPrimary,
+                                            contentColor = colors.onBrandPrimary,
                                         ),
                                         modifier = Modifier.weight(1f),
                                     ) { Text("保存到相册") }
@@ -397,8 +418,8 @@ fun WeChatClawBotSheet(
                         Button(
                             onClick = { fetchNewQr() },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.mintPulse,
-                                contentColor = colors.onMintPulse,
+                                containerColor = colors.brandPrimary,
+                                contentColor = colors.onBrandPrimary,
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text("生成绑定二维码") }

@@ -13,6 +13,10 @@ import com.dallovers.phoneagent.memory.OwnerMemoryProfile
 object ChatMemorySuggestions {
     private val learner = MemoryAutoLearner()
 
+    /** Owner switch from「我的资料与偏好」: when off, no new memory candidates are learned from chat. */
+    @Volatile
+    var learningEnabled: () -> Boolean = { true }
+
     fun extractNew(
         userMessage: String,
         profile: OwnerMemoryProfile,
@@ -31,6 +35,7 @@ object ChatMemorySuggestions {
         existingPending: List<MemoryCandidate> = emptyList(),
         maxPending: Int = 3,
     ): List<MemoryCandidate> {
+        if (!runCatching { learningEnabled() }.getOrDefault(true)) return existingPending
         val fresh = extracted.filter { candidate ->
             !isAlreadyKnown(candidate, profile) &&
                 existingPending.none { sameCandidate(it, candidate) }

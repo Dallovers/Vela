@@ -66,20 +66,6 @@ fun VelaAllFeaturesScreen(
             .padding(horizontal = VelaSpacing.lg, vertical = VelaSpacing.md),
         verticalArrangement = Arrangement.spacedBy(VelaSpacing.lg),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = "快捷工具",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = colors.textPrimary,
-            )
-            Text(
-                text = "常用功能一键直达，底部四个页面里有的这里不重复放",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-            )
-        }
-
         // Current conversation resume pill (only when an active session exists)
         if (currentSession != null) {
             Surface(
@@ -97,11 +83,11 @@ fun VelaAllFeaturesScreen(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = colors.mintContainer,
+                        color = colors.surfaceElevated,
                         modifier = Modifier.size(40.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            AgentGlyph("chat", color = colors.mintPulse, modifier = Modifier.size(20.dp))
+                            AgentGlyph("chat", color = colors.textSecondary, modifier = Modifier.size(20.dp))
                         }
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -131,8 +117,8 @@ fun VelaAllFeaturesScreen(
                     glyph = "display",
                     title = "后台副屏",
                     subtitle = if (secondaryAvailable) "后台副屏已就绪，不抢你的屏幕" else "配对一次，就能在后台悄悄帮你干活",
-                    badgeBg = colors.mintContainer,
-                    badgeFg = colors.mintPulse,
+                    badgeBg = colors.surfaceElevated,
+                    badgeFg = colors.textSecondary,
                     statusText = if (secondaryAvailable) "已就绪" else "去连接",
                     onClick = onOpenControl,
                 ),
@@ -140,16 +126,16 @@ fun VelaAllFeaturesScreen(
                     glyph = "shield",
                     title = "权限一键体检",
                     subtitle = "无障碍、通知和文件读取一键检查",
-                    badgeBg = colors.skyContainer,
-                    badgeFg = colors.skyInfo,
+                    badgeBg = colors.surfaceElevated,
+                    badgeFg = colors.textSecondary,
                     onClick = onOpenControl,
                 ),
                 FeatureTile(
                     glyph = "chat",
                     title = "主人记忆档案",
                     subtitle = "课程偏好、近期事项与本地备份",
-                    badgeBg = colors.warningContainer,
-                    badgeFg = colors.warning,
+                    badgeBg = colors.surfaceElevated,
+                    badgeFg = colors.textSecondary,
                     onClick = onOpenMemory,
                 ),
                 FeatureTile(
@@ -157,7 +143,7 @@ fun VelaAllFeaturesScreen(
                     title = "模型与思考",
                     subtitle = "切换接口、模型与深度思考",
                     badgeBg = colors.surfaceElevated,
-                    badgeFg = colors.brandPrimary,
+                    badgeFg = colors.textSecondary,
                     onClick = onOpenModels,
                 ),
             ),
@@ -184,7 +170,7 @@ fun VelaAllFeaturesScreen(
                         title = "外观主题",
                         subtitle = "极净瓷白浅色 / 黑曜深墨",
                         badgeBg = colors.surfaceElevated,
-                        badgeFg = colors.brandPrimary,
+                        badgeFg = colors.textSecondary,
                         onClick = onOpenAppearance,
                     )
                     HorizontalDivider(
@@ -196,8 +182,8 @@ fun VelaAllFeaturesScreen(
                         glyph = "play",
                         title = "比赛演示台",
                         subtitle = if (pendingProactiveCount > 0) "一键走一遍核心流程（当前有 $pendingProactiveCount 条待确认发现）" else "一键预置样例走完演示",
-                        badgeBg = colors.mintContainer,
-                        badgeFg = colors.mintPulse,
+                        badgeBg = colors.surfaceElevated,
+                        badgeFg = colors.textSecondary,
                         onClick = onOpenDemoStudio,
                     )
                 }
@@ -248,18 +234,11 @@ private fun FeatureSection(title: String, tiles: List<FeatureTile>) {
                                     }
                                 }
                                 if (tile.statusText.isNotBlank()) {
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = tile.badgeBg,
-                                    ) {
-                                        Text(
-                                            text = tile.statusText,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = tile.badgeFg,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
+                                    Text(
+                                        text = tile.statusText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary,
+                                    )
                                 }
                             }
                             Text(

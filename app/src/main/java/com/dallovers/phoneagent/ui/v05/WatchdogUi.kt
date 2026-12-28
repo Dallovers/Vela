@@ -97,9 +97,8 @@ fun WatchdogBanner(
                 }
             },
         shape = RoundedCornerShape(16.dp),
-        color = if (hasActive) colors.mintContainer else colors.surfaceCard,
-        border = BorderStroke(1.dp, if (hasActive) colors.mintPulse.copy(alpha = 0.35f) else colors.outlineSubtle),
-        shadowElevation = if (colors.isDark || hasActive) 0.dp else 1.dp,
+        color = colors.surfaceCard,
+        border = BorderStroke(1.dp, colors.outlineSubtle),
     ) {
         Row(
             modifier = Modifier
@@ -110,15 +109,11 @@ fun WatchdogBanner(
         ) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = if (hasActive) colors.mintPulse else colors.mintContainer,
+                color = colors.surfaceElevated,
                 modifier = Modifier.size(32.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    AgentGlyph(
-                        "spark",
-                        color = if (hasActive) colors.onMintPulse else colors.onMintContainer,
-                        modifier = Modifier.size(17.dp),
-                    )
+                    AgentGlyph("spark", color = colors.textSecondary, modifier = Modifier.size(17.dp))
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -126,14 +121,14 @@ fun WatchdogBanner(
                     text = V05UiLogic.watchdogBannerText(activeCount),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (hasActive) colors.onMintContainer else colors.textPrimary,
+                    color = colors.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = V05UiLogic.watchdogBannerHint(activeCount),
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (hasActive) colors.onMintContainer.copy(alpha = 0.82f) else colors.textSecondary,
+                    color = colors.textSecondary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -143,7 +138,7 @@ fun WatchdogBanner(
                     text = "查看 ›",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = colors.onMintContainer,
+                    color = colors.textSecondary,
                     maxLines = 1,
                     softWrap = false,
                 )
@@ -163,8 +158,8 @@ fun WatchdogQuickPill(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
-        color = if (activeCount > 0) colors.mintContainer else colors.surfaceElevated,
-        border = BorderStroke(1.dp, if (activeCount > 0) colors.mintPulse.copy(alpha = 0.4f) else colors.outlineSubtle),
+        color = colors.surfaceElevated,
+        border = BorderStroke(1.dp, colors.outlineSubtle),
         modifier = modifier.semantics {
             contentDescription = if (activeCount > 0) {
                 "帮我盯着：正在盯 $activeCount 件事，点开新建或查看"
@@ -180,14 +175,14 @@ fun WatchdogQuickPill(
         ) {
             AgentGlyph(
                 "spark",
-                color = if (activeCount > 0) colors.onMintContainer else colors.mintPulse,
+                color = colors.textSecondary,
                 modifier = Modifier.size(13.dp),
             )
             Text(
                 text = if (activeCount > 0) "帮我盯着 · $activeCount" else "帮我盯着",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = if (activeCount > 0) colors.onMintContainer else colors.textSecondary,
+                color = colors.textSecondary,
                 maxLines = 1,
                 softWrap = false,
             )
@@ -257,7 +252,7 @@ fun WatchdogCreateSheet(
                 }
             }
             Text(
-                text = "把要等结果的事交给我：网页能直接看，其他应用只留意新通知，不会偷偷打开聊天消红点。",
+                text = "网页能直接看；其他应用只留意新通知，不打开聊天。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
@@ -327,11 +322,6 @@ fun WatchdogCreateSheet(
                     )
                 }
             }
-            Text(
-                text = "到时间会自动停止，期间随时可以暂停、改天数或删掉。",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary,
-            )
             }
 
             Button(
@@ -343,14 +333,6 @@ fun WatchdogCreateSheet(
                     .heightIn(min = 48.dp),
             ) {
                 Text("开始盯着")
-            }
-            if (activeCount > 0) {
-                TextButton(
-                    onClick = onOpenManage,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("查看正在盯的 $activeCount 件事")
-                }
             }
         }
     }
@@ -373,8 +355,9 @@ fun MyWatchdogSheet(
     val scope = rememberCoroutineScope()
     var checkingId by remember { mutableStateOf<String?>(null) }
     var inlineMessage by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var daysTask by remember { mutableStateOf<WatchdogTask?>(null) }
-    var deleteTask by remember { mutableStateOf<WatchdogTask?>(null) }
+    var daysEditingId by remember { mutableStateOf<String?>(null) }
+    var daysText by remember { mutableStateOf("7") }
+    var deleteConfirmId by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
         Column(
@@ -394,7 +377,7 @@ fun MyWatchdogSheet(
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = if (tasks.isEmpty()) "还没有盯着的事" else "共 ${tasks.size} 条 · 有变化会第一时间叫你",
+                        text = if (tasks.isEmpty()) "还没有盯着的事" else "共 ${tasks.size} 条",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -409,11 +392,6 @@ fun MyWatchdogSheet(
                     Text("新建", maxLines = 1)
                 }
             }
-            Text(
-                text = "三种盯法：网页直连、后台副屏看、仅盯通知不消红点。涉及付款、银行或系统设置的事不会被接管。",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary,
-            )
 
             if (tasks.isEmpty()) {
                 VelaCard(containerColor = colors.bgCanvas) {
@@ -460,16 +438,12 @@ fun MyWatchdogSheet(
                         V05Tag(
                             text = V05UiLogic.watchdogStatusLabel(task, displayNow),
                             container = when (task.status) {
-                                WatchdogStatus.RUNNING -> colors.mintContainer
-                                WatchdogStatus.PAUSED -> colors.warningContainer
-                                WatchdogStatus.EXPIRED -> colors.dangerContainer
-                                WatchdogStatus.COMPLETED -> colors.surfaceElevated
+                                WatchdogStatus.EXPIRED -> colors.warningContainer
+                                else -> colors.surfaceElevated
                             },
                             content = when (task.status) {
-                                WatchdogStatus.RUNNING -> colors.onMintContainer
-                                WatchdogStatus.PAUSED -> colors.warning
-                                WatchdogStatus.EXPIRED -> colors.danger
-                                WatchdogStatus.COMPLETED -> colors.textSecondary
+                                WatchdogStatus.EXPIRED -> colors.warning
+                                else -> colors.textSecondary
                             },
                         )
                     }
@@ -479,16 +453,8 @@ fun MyWatchdogSheet(
                     ) {
                         V05Tag(
                             text = V05UiLogic.channelLabel(task.channel),
-                            container = when (task.channel) {
-                                WatchdogChannel.WEB_URL -> colors.mintContainer
-                                WatchdogChannel.SECONDARY_SAFE_APP -> colors.skyContainer
-                                WatchdogChannel.NOTIFICATION_TOPIC -> colors.surfaceElevated
-                            },
-                            content = when (task.channel) {
-                                WatchdogChannel.WEB_URL -> colors.onMintContainer
-                                WatchdogChannel.SECONDARY_SAFE_APP -> colors.skyInfo
-                                WatchdogChannel.NOTIFICATION_TOPIC -> colors.textSecondary
-                            },
+                            container = colors.surfaceElevated,
+                            content = colors.textSecondary,
                         )
                         if (task.keyword.isNotBlank()) {
                             V05Tag(text = "关键词：${task.keyword.take(12)}", container = colors.surfaceCard, content = colors.textSecondary)
@@ -548,7 +514,7 @@ fun MyWatchdogSheet(
                             enabled = !isChecking && task.status == WatchdogStatus.RUNNING,
                             shape = RoundedCornerShape(999.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.heightIn(min = 34.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             if (isChecking) {
                                 CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp)
@@ -559,9 +525,15 @@ fun MyWatchdogSheet(
                             }
                         }
                         TextButton(
-                            onClick = { daysTask = task },
+                            onClick = {
+                                val liveNow = System.currentTimeMillis()
+                                val remaining = ((task.expiresAt - liveNow + V05UiLogic.DAY_MS / 2) / V05UiLogic.DAY_MS).coerceIn(1L, 30L).toString()
+                                daysText = remaining
+                                daysEditingId = if (daysEditingId == task.id) null else task.id
+                                deleteConfirmId = null
+                            },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.heightIn(min = 34.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text("改天数", style = MaterialTheme.typography.labelMedium)
                         }
@@ -569,7 +541,7 @@ fun MyWatchdogSheet(
                             WatchdogStatus.RUNNING -> TextButton(
                                 onClick = { onPause(task.id) },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.heightIn(min = 34.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) { Text("暂停", style = MaterialTheme.typography.labelMedium) }
                             WatchdogStatus.PAUSED, WatchdogStatus.EXPIRED -> TextButton(
                                 onClick = {
@@ -577,85 +549,117 @@ fun MyWatchdogSheet(
                                     inlineMessage = task.id to if (ok) "已恢复，接着帮你盯着" else "已经到期了，先点「改天数」再继续"
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.heightIn(min = 34.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) { Text("继续", style = MaterialTheme.typography.labelMedium) }
                             WatchdogStatus.COMPLETED -> Unit
                         }
                         TextButton(
-                            onClick = { deleteTask = task },
+                            onClick = {
+                                deleteConfirmId = if (deleteConfirmId == task.id) null else task.id
+                                daysEditingId = null
+                            },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.heightIn(min = 34.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
-                            Text("删除", color = colors.danger, style = MaterialTheme.typography.labelMedium)
+                            Text("删除", color = colors.textSecondary, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    if (daysEditingId == task.id) {
+                        val parsed = daysText.trim().toIntOrNull()
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surfaceElevated,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "从今天起重新算天数，最多 30 天。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
+                                )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    listOf(3, 7, 14, 30).forEach { preset ->
+                                        FilterChip(
+                                            selected = parsed == preset,
+                                            onClick = { daysText = preset.toString() },
+                                            label = { Text("$preset 天") },
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = daysText,
+                                        onValueChange = { input -> if (input.length <= 2 && input.all { it.isDigit() }) daysText = input },
+                                        label = { Text("天数（1–30）") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val target = parsed ?: return@Button
+                                            onSetDays(task.id, target)
+                                            inlineMessage = task.id to "已改成再盯 $target 天"
+                                            daysEditingId = null
+                                        },
+                                        enabled = parsed != null && parsed in 1..30,
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("保存天数") }
+                                }
+                                TextButton(
+                                    onClick = { daysEditingId = null },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("取消", color = colors.textSecondary) }
+                            }
+                        }
+                    }
+                    if (deleteConfirmId == task.id) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surfaceElevated,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "删掉后就不再帮你盯着「${task.title.take(24)}」了，之后还能重新建。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textPrimary,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                ) {
+                                    TextButton(
+                                        onClick = { deleteConfirmId = null },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("留着") }
+                                    TextButton(
+                                        onClick = {
+                                            onDelete(task.id)
+                                            deleteConfirmId = null
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("删掉这条盯梢", color = colors.danger) }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-    }
-
-    daysTask?.let { task ->
-        val liveNow = System.currentTimeMillis()
-        val remaining = ((task.expiresAt - liveNow + V05UiLogic.DAY_MS / 2) / V05UiLogic.DAY_MS).coerceIn(1L, 30L).toString()
-        var daysText by remember(task.id) { mutableStateOf(remaining) }
-        val parsed = daysText.trim().toIntOrNull()
-        AlertDialog(
-            onDismissRequest = { daysTask = null },
-            title = { Text("想再盯几天？") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "「${task.title.take(24)}」从今天起重新算天数，最多 30 天。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(3, 7, 14, 30).forEach { preset ->
-                            FilterChip(
-                                selected = parsed == preset,
-                                onClick = { daysText = preset.toString() },
-                                label = { Text("$preset 天") },
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = daysText,
-                        onValueChange = { input -> if (input.length <= 2 && input.all { it.isDigit() }) daysText = input },
-                        label = { Text("天数（1–30）") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val target = parsed ?: return@TextButton
-                        onSetDays(task.id, target)
-                        inlineMessage = task.id to "已改成再盯 $target 天"
-                        daysTask = null
-                    },
-                    enabled = parsed != null && parsed in 1..30,
-                ) { Text("改好了") }
-            },
-            dismissButton = { TextButton(onClick = { daysTask = null }) { Text("取消") } },
-        )
-    }
-
-    deleteTask?.let { task ->
-        AlertDialog(
-            onDismissRequest = { deleteTask = null },
-            title = { Text("删掉这条盯梢？") },
-            text = { Text("删掉后就不再帮你盯着「${task.title.take(24)}」了，之后还能重新建。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    onDelete(task.id)
-                    deleteTask = null
-                }) { Text("删掉", color = colors.danger) }
-            },
-            dismissButton = { TextButton(onClick = { deleteTask = null }) { Text("留着") } },
-        )
     }
 }
 
