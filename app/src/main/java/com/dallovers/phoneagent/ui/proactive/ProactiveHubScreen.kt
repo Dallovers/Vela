@@ -38,6 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -62,6 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -98,6 +102,13 @@ import com.dallovers.phoneagent.ui.components.ComposerAttachPill
 import com.dallovers.phoneagent.ui.components.DeepSeekAccountSheet
 import com.dallovers.phoneagent.ui.components.GlobalAutonomyPill
 import com.dallovers.phoneagent.ui.components.TokenFocusSheet
+import com.dallovers.phoneagent.ui.components.VelaActionSheet
+import com.dallovers.phoneagent.ui.components.VelaFloatingToast
+import com.dallovers.phoneagent.ui.components.VelaGlassCircleButton
+import com.dallovers.phoneagent.ui.components.VelaGlassPopover
+import com.dallovers.phoneagent.ui.components.VelaGlassPopoverItem
+import com.dallovers.phoneagent.ui.components.VelaLiquidGlassSurface
+import com.dallovers.phoneagent.ui.components.VelaSheetAction
 import com.dallovers.phoneagent.ui.components.QuickPermission
 import com.dallovers.phoneagent.ui.components.ThinkingStatusRow
 import com.dallovers.phoneagent.ui.components.VelaCard
@@ -216,6 +227,10 @@ fun ProactiveHubScreen(
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var confirmArchive by remember { mutableStateOf(false) }
+    var floatingToast by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteMessage by remember { mutableStateOf<ProactiveChatMessage?>(null) }
+    var toolAnchorHeight by remember { mutableIntStateOf(0) }
+    val popGap = with(LocalDensity.current) { 6.dp.roundToPx() }
     var selectedCategoryWire by rememberSaveable { mutableStateOf(ProactiveCategory.ALL.wireName) }
     var draft by rememberSaveable { mutableStateOf("") }
     var toolMenu by remember { mutableStateOf(false) }
@@ -447,7 +462,7 @@ fun ProactiveHubScreen(
     val deleteMessage: (ProactiveChatMessage) -> Unit = { message ->
         if (store.deleteChatMessage(message.id)) {
             expandedMerges = expandedMerges - message.id
-            Toast.makeText(context, "已删除这条消息", Toast.LENGTH_SHORT).show()
+            floatingToast = "已删除这条消息"
         }
     }
 
@@ -952,6 +967,7 @@ fun ProactiveHubScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
+        FloatingToastHost(message = floatingToast, onDismiss = { floatingToast = null })
         // UI 2.0 Ultra-Compact 2-Layer Header: Row 1 = Big Bold "主动" + Status Pill + Search/Rules icons
         Row(
             modifier = Modifier
@@ -1165,7 +1181,8 @@ fun ProactiveHubScreen(
                             UserProactiveBubble(
                                 message = message,
                                 now = now,
-                                onDelete = { deleteMessage(message) },
+                                onDelete = { pendingDeleteMessage = message },
+                                onToast = { floatingToast = it },
                             )
                         } else {
                             val linked = proposalsById[message.proposalId]
@@ -1218,7 +1235,8 @@ fun ProactiveHubScreen(
                                 onRegenerate = regeneratePrompt?.let { prompt ->
                                     { startChatReply(prompt, message.id, linked, emptyList()) }
                                 },
-                                onDelete = { deleteMessage(message) },
+                                onDelete = { pendingDeleteMessage = message },
+                                onToast = { floatingToast = it },
                                 onMute = if (hasSource) {
                                     { muteSource(message, linked) }
                                 } else null,
@@ -1303,55 +1321,35 @@ fun ProactiveHubScreen(
             // WeChat-style「↑ N 条未读」: solid capsule at the top-right of the stream that jumps
             // to the oldest unread reminder and flashes it via the existing highlight.
             unreadAnchor?.let { anchor ->
-                Surface(
+                VelaGlassCircleButton(
+                    glyph = "chevron_up",
+                    contentDescription = "跳到第一条未读消息（共 ${anchor.count} 条未读）",
                     onClick = {
                         scope.launch {
                             runCatching { listState.animateScrollToItem(topRows + anchor.index) }
                             highlightedMessageId = anchor.messageId
                         }
                     },
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.brandPrimary,
-                    border = if (colors.isDark) BorderStroke(1.dp, colors.outlineSubtle) else null,
-                    shadowElevation = if (colors.isDark) 0.dp else 3.dp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 10.dp, end = 14.dp)
-                        .semantics {
-                            contentDescription = "跳到第一条未读消息（共 ${anchor.count} 条未读）"
-                        },
-                ) {
-                    Text(
-                        text = "↑ ${anchor.count} 条未读",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onBrandPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    )
-                }
+                        .padding(top = 10.dp, end = 14.dp),
+                    size = 44.dp,
+                    tint = colors.accentBlue,
+                    badgeDot = true,
+                )
             }
             if (!nearBottom && totalRows > 0) {
-                Surface(
+                VelaGlassCircleButton(
+                    glyph = "chevron_down",
+                    contentDescription = "回到底部",
                     onClick = {
                         scope.launch { runCatching { listState.animateScrollToItem((totalRows - 1).coerceAtLeast(0)) } }
                     },
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.mintPulse,
-                    border = BorderStroke(1.dp, colors.onMintPulse.copy(alpha = 0.15f)),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 14.dp, bottom = 12.dp),
-                ) {
-                    Text(
-                        text = "回到底部 ↓",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onMintPulse,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
+                    size = 44.dp,
+                )
             }
         }
             }
@@ -1381,11 +1379,10 @@ fun ProactiveHubScreen(
                     onApprove = { onResolveFileWrite(pendingFileWrite.id, true) },
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = colors.surfaceCard,
-                shadowElevation = if (colors.isDark) 0.dp else 2.5.dp,
-                border = BorderStroke(if (colors.isDark) 1.dp else 0.5.dp, colors.outlineSubtle),
+            VelaLiquidGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(26.dp),
+                shadowElevation = 14.dp,
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     // Explicit「操作手机」toggle: a slim solid pill above the input. Lit → every
@@ -1423,16 +1420,6 @@ fun ProactiveHubScreen(
                                 },
                             )
                         }
-                        if (phoneMode) {
-                            Text(
-                                text = "下一条指令直接交给 Vela 在后台副屏执行",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 2.dp),
-                            )
-                        }
                     }
                 focusedProposal?.let { focused ->
                     Surface(
@@ -1462,7 +1449,7 @@ fun ProactiveHubScreen(
                             Text(
                                 text = "取消引用",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = colors.brandPrimary,
+                                color = colors.accentBlue,
                             )
                         }
                     }
@@ -1474,7 +1461,7 @@ fun ProactiveHubScreen(
                             controller = ctrl,
                             onRemove = { file -> proactiveAttachments = proactiveAttachments - file },
                             onPreview = { file -> previewAttachment = file },
-                            labelPrefix = "随这条消息一起交给 Vela（点击可预览）",
+                            labelPrefix = "随消息发送",
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                         )
                     }
@@ -1486,7 +1473,9 @@ fun ProactiveHubScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Box {
+                    Box(
+                        modifier = Modifier.onSizeChanged { toolAnchorHeight = it.height },
+                    ) {
                         Surface(
                             onClick = { toolMenu = true },
                             shape = CircleShape,
@@ -1497,58 +1486,39 @@ fun ProactiveHubScreen(
                                 AgentGlyph("plus", color = colors.textPrimary, modifier = Modifier.size(18.dp))
                             }
                         }
-                        DropdownMenu(expanded = toolMenu, onDismissRequest = { toolMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("规则与权限" + if (enabledRules > 0) "（$enabledRules 条启用）" else "") },
+                        VelaGlassPopover(
+                            expanded = toolMenu,
+                            onDismissRequest = { toolMenu = false },
+                            alignment = Alignment.BottomStart,
+                            offset = IntOffset(0, -(toolAnchorHeight + popGap)),
+                            minWidth = 228.dp,
+                        ) {
+                            VelaGlassPopoverItem(
+                                label = "规则与权限" + if (enabledRules > 0) "（$enabledRules 条启用）" else "",
                                 onClick = { toolMenu = false; showRules = true },
                             )
-                            DropdownMenuItem(
-                                text = { Text(if (records.isNotEmpty()) "通知历史（${records.size} 条）" else "通知历史") },
+                            VelaGlassPopoverItem(
+                                label = if (records.isNotEmpty()) "通知历史（${records.size} 条）" else "通知历史",
                                 onClick = { toolMenu = false; showHistory = true },
                             )
                             if (adBlockShield != null) {
-                                DropdownMenuItem(
-                                    text = { Text("广告通知清理") },
-                                    onClick = { toolMenu = false; showAdShield = true },
-                                )
+                                VelaGlassPopoverItem(label = "广告通知清理", onClick = { toolMenu = false; showAdShield = true })
                             }
-                            DropdownMenuItem(
-                                text = { Text("桌面奶龙") },
-                                onClick = { toolMenu = false; showMascotSheet = true },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("微信官方助手") },
-                                onClick = { toolMenu = false; showWeChatBot = true },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("整理已处理消息") },
-                                onClick = { toolMenu = false; confirmArchive = true },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("行动账本") },
-                                onClick = { toolMenu = false; showLedger = true },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("后台省 Token") },
-                                onClick = { toolMenu = false; showTokenPolicy = true },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("DeepSeek 账号") },
-                                onClick = { toolMenu = false; showDeepSeek = true },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("发一条测试通知") },
-                                onClick = {
-                                    toolMenu = false
-                                    val outcome = onTestNotification?.invoke() ?: "no_handler"
-                                    val tip = when (outcome) {
-                                        "posted" -> "已发送系统通知，下拉状态栏可以看到"
-                                        "permission_denied" -> "请先在「规则与权限」里开启主动消息推送"
-                                        else -> "系统通知未启用，请检查应用通知权限"
-                                    }
-                                    Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
-                                },
-                            )
+                            VelaGlassPopoverItem(label = "桌面奶龙", onClick = { toolMenu = false; showMascotSheet = true })
+                            VelaGlassPopoverItem(label = "微信官方助手", onClick = { toolMenu = false; showWeChatBot = true })
+                            VelaGlassPopoverItem(label = "整理已处理消息", onClick = { toolMenu = false; confirmArchive = true })
+                            VelaGlassPopoverItem(label = "行动账本", onClick = { toolMenu = false; showLedger = true }, showDividerBelow = true)
+                            VelaGlassPopoverItem(label = "后台省 Token", onClick = { toolMenu = false; showTokenPolicy = true })
+                            VelaGlassPopoverItem(label = "DeepSeek 账号", onClick = { toolMenu = false; showDeepSeek = true })
+                            VelaGlassPopoverItem(label = "发一条测试通知", onClick = {
+                                toolMenu = false
+                                val outcome = onTestNotification?.invoke() ?: "no_handler"
+                                floatingToast = when (outcome) {
+                                    "posted" -> "已发送系统通知，下拉状态栏可以看到"
+                                    "permission_denied" -> "请先在「规则与权限」里开启主动消息推送"
+                                    else -> "系统通知未启用，请检查应用通知权限"
+                                }
+                            })
                         }
                     }
                     Box(
@@ -1585,7 +1555,7 @@ fun ProactiveHubScreen(
                         shape = CircleShape,
                         color = when {
                             replying -> colors.surfaceElevated
-                            canSend -> colors.userBubble
+                            canSend -> colors.brandPrimary
                             else -> colors.surfaceElevated
                         },
                         modifier = Modifier.size(40.dp),
@@ -1594,7 +1564,7 @@ fun ProactiveHubScreen(
                             if (replying) {
                                 AgentGlyph("stop", color = colors.danger)
                             } else {
-                                AgentGlyph("send", color = if (canSend) colors.onUserBubble else colors.textSecondary)
+                                AgentGlyph("send", color = if (canSend) colors.onBrandPrimary else colors.textSecondary)
                             }
                         }
                     }
@@ -1687,46 +1657,45 @@ fun ProactiveHubScreen(
         ProactiveLedgerSheet(logs = snapshot.actionLogs, onDismiss = { showLedger = false })
     }
     if (confirmArchive) {
-        AlertDialog(
-            onDismissRequest = { confirmArchive = false },
-            title = { Text("整理主动消息") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "处理完的提醒（加过日历、已执行或点了不用管）会悄悄收进「已归档」，不再占着「全部」。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary,
-                    )
-                    Text(
-                        text = "可归档 $archivableCount 条 · 已归档 $archivedCount 条",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.textPrimary,
-                    )
-                    TextButton(
-                        onClick = {
-                            store.clearArchivedMessages(quietHours)
-                            confirmArchive = false
-                        },
-                        enabled = archivedCount > 0,
-                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
-                    ) {
-                        Text("清空已归档的 $archivedCount 条消息", color = if (archivedCount > 0) colors.danger else colors.textSecondary)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        store.archiveProcessed()
-                        confirmArchive = false
-                    },
-                    enabled = archivableCount > 0,
-                ) { Text("归档已处理") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmArchive = false }) { Text("关闭") }
-            },
+        val archiveActions = buildList {
+            if (archivableCount > 0) {
+                add(VelaSheetAction(label = "归档已处理 $archivableCount 条", onClick = { store.archiveProcessed() }))
+            }
+            if (archivedCount > 0) {
+                add(VelaSheetAction(label = "清空已归档的 $archivedCount 条", destructive = true, onClick = { store.clearArchivedMessages(quietHours) }))
+            }
+        }
+        VelaActionSheet(
+            title = "整理主动消息",
+            message = "处理完的提醒会收进「已归档」，不再占着「全部」。\n可归档 $archivableCount 条 · 已归档 $archivedCount 条",
+            actions = archiveActions,
+            onDismiss = { confirmArchive = false },
+            cancelLabel = "关闭",
         )
+    }
+    pendingDeleteMessage?.let { message ->
+        VelaActionSheet(
+            title = "删除这条消息？",
+            message = "删除后无法恢复。",
+            actions = listOf(
+                VelaSheetAction(label = "删除消息", destructive = true, onClick = { deleteMessage(message) }),
+            ),
+            onDismiss = { pendingDeleteMessage = null },
+            cancelLabel = "保留",
+        )
+    }
+}
+
+/** Zero-height host so [VelaFloatingToast] overlays the page without shifting layout. */
+@Composable
+private fun FloatingToastHost(message: String?, onDismiss: () -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxWidth().height(0.dp).zIndex(2f),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Box(Modifier.wrapContentHeight(unbounded = true, align = Alignment.Top)) {
+            VelaFloatingToast(message = message, onDismiss = onDismiss)
+        }
     }
 }
 
@@ -1800,7 +1769,7 @@ private fun PhoneModePill(
                 Modifier
                     .size(6.dp)
                     .clip(CircleShape)
-                    .background(if (active) colors.onBrandPrimary else colors.mintPulse),
+                    .background(if (active) colors.onBrandPrimary else colors.textSecondary.copy(alpha = 0.55f)),
             )
             Text(
                 text = if (active) "操作手机 · 副屏优先" else "操作手机",
@@ -1858,29 +1827,20 @@ private fun HeaderGlyphButton(
     onClick: () -> Unit,
 ) {
     val colors = VelaThemeTokens.colors
-    Surface(
+    VelaGlassCircleButton(
+        glyph = glyph,
+        contentDescription = description,
         onClick = onClick,
-        shape = CircleShape,
-        color = if (active) colors.mintContainer else Color.Transparent,
-        modifier = Modifier
-            .size(36.dp)
-            .semantics { contentDescription = description },
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            AgentGlyph(
-                glyph,
-                color = if (active) colors.onMintContainer else colors.textPrimary,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-    }
+        size = 44.dp,
+        tint = if (active) colors.accentBlue else colors.textPrimary,
+    )
 }
 
 @Composable
 private fun CategoryPill(label: String, selected: Boolean, badge: Int, onClick: () -> Unit) {
     val colors = VelaThemeTokens.colors
-    val selectedBg = colors.userBubble
-    val selectedFg = colors.onUserBubble
+    val selectedBg = colors.brandPrimary
+    val selectedFg = colors.onBrandPrimary
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
@@ -1951,7 +1911,7 @@ private fun TodayAgendaCard(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(if (pendingCount > 0) colors.warning else colors.mintPulse),
+                        .background(if (pendingCount > 0) colors.warning else colors.statusOnline),
                 )
                 Text(
                     text = "今日要事",
@@ -1976,13 +1936,13 @@ private fun TodayAgendaCard(
                     Surface(
                         onClick = onWriteAll,
                         shape = RoundedCornerShape(999.dp),
-                        color = colors.mintPulse,
+                        color = colors.brandPrimary,
                     ) {
                         Text(
                             text = "写进日历",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = colors.onMintPulse,
+                            color = colors.onBrandPrimary,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
@@ -1991,7 +1951,7 @@ private fun TodayAgendaCard(
                     text = if (expanded) "收起 ⌃" else "展开 ⌄",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Medium,
-                    color = colors.mintPulse,
+                    color = colors.accentBlue,
                 )
             }
             shown.forEach { item ->
@@ -2011,13 +1971,13 @@ private fun TodayAgendaCard(
                             modifier = Modifier
                                 .size(18.dp)
                                 .clip(CircleShape)
-                                .background(if (item.done) colors.mintPulse else colors.surfaceElevated),
+                                .background(if (item.done) colors.brandPrimary else colors.surfaceElevated),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (item.done) {
                                 Text(
                                     text = "✓",
-                                    color = colors.onMintPulse,
+                                    color = colors.onBrandPrimary,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -2088,11 +2048,10 @@ private fun SearchRow(query: String, onQueryChange: (String) -> Unit, onCancel: 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = colors.surfaceCard,
-            border = BorderStroke(1.dp, colors.outlineSubtle),
+        VelaLiquidGlassSurface(
             modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(999.dp),
+            shadowElevation = 8.dp,
         ) {
             Box(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -2154,13 +2113,13 @@ private fun VelaAvatarBadge(size: Int = 28) {
         modifier = Modifier
             .size(size.dp)
             .clip(CircleShape)
-            .background(Brush.linearGradient(listOf(colors.heroStart, colors.mintPulse))),
+            .background(Brush.linearGradient(listOf(colors.heroStart, colors.heroEnd))),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = "V",
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = colors.onBrandPrimary,
+            color = Color.White,
         )
     }
 }
@@ -2176,6 +2135,7 @@ private fun sourceToneColor(tone: ProactiveSourceTone): Color = when (tone) {
 
 @Composable
 private fun SourceLabel(label: String, tone: ProactiveSourceTone) {
+    val colors = VelaThemeTokens.colors
     val toneColor = sourceToneColor(tone)
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -2185,7 +2145,7 @@ private fun SourceLabel(label: String, tone: ProactiveSourceTone) {
         Text(
             text = label.take(18),
             style = MaterialTheme.typography.labelSmall,
-            color = toneColor,
+            color = colors.textSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -2225,7 +2185,7 @@ private fun VelaChatGreeting(
                     fontWeight = FontWeight.Bold,
                     color = colors.textPrimary,
                 )
-                Text("随时待命 · 每个整点我都会安静帮你看一眼", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = colors.textSecondary)
+                Text("随时待命", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
             }
         }
         Surface(
@@ -2235,7 +2195,7 @@ private fun VelaChatGreeting(
             modifier = Modifier.widthIn(max = 330.dp),
         ) {
             ProactiveRichText(
-                text = "嗨～ 我会安静地帮你留意**学习通、QQ、微信通知**和截屏里的要紧事，发现值得注意的变化就第一时间在这里告诉你。\n\n你也可以直接回复我，或者让我帮你查文件、写笔记、记日历。",
+                text = "嗨～ 我会帮你留意**学习通、QQ、微信通知**和截屏里的要紧事，有事第一时间告诉你。\n\n也可以直接回复我，或让我查文件、写笔记、记日历。",
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
             )
         }
@@ -2263,7 +2223,7 @@ private fun ProactiveEmptyArt(modifier: Modifier = Modifier) {
         drawCircle(color = moon, radius = s * 0.36f, center = Offset(w * 0.44f, h * 0.52f))
         drawCircle(color = colors.surfaceElevated, radius = s * 0.32f, center = Offset(w * 0.58f, h * 0.44f))
         // small plant dot
-        drawCircle(color = colors.mintPulse, radius = s * 0.045f, center = Offset(w * 0.31f, h * 0.46f))
+        drawCircle(color = colors.accentBlue, radius = s * 0.045f, center = Offset(w * 0.31f, h * 0.46f))
         // message card
         val left = w * 0.38f
         val top = h * 0.25f
@@ -2312,17 +2272,19 @@ private fun UserProactiveBubble(
     message: ProactiveChatMessage,
     now: Long,
     onDelete: (() -> Unit)? = null,
+    onToast: (String) -> Unit = {},
 ) {
     val colors = VelaThemeTokens.colors
-    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var menuOpen by remember { mutableStateOf(false) }
+    var anchorHeight by remember { mutableStateOf(0) }
+    val popGap = with(LocalDensity.current) { 6.dp.roundToPx() }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Box {
+        Box(Modifier.onSizeChanged { anchorHeight = it.height }) {
             Surface(
                 shape = RoundedCornerShape(18.dp, 4.dp, 18.dp, 18.dp),
                 color = colors.userBubble,
@@ -2340,23 +2302,23 @@ private fun UserProactiveBubble(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text("复制") },
-                    onClick = {
-                        menuOpen = false
-                        clipboard.setText(AnnotatedString(message.text))
-                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                    },
-                )
+            VelaGlassPopover(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                alignment = Alignment.BottomEnd,
+                offset = IntOffset(0, -(anchorHeight + popGap)),
+                minWidth = 168.dp,
+            ) {
+                VelaGlassPopoverItem(label = "复制", onClick = {
+                    menuOpen = false
+                    clipboard.setText(AnnotatedString(message.text))
+                    onToast("已复制")
+                })
                 if (onDelete != null) {
-                    DropdownMenuItem(
-                        text = { Text("删除这条", color = colors.danger) },
-                        onClick = {
-                            menuOpen = false
-                            onDelete()
-                        },
-                    )
+                    VelaGlassPopoverItem(label = "删除这条", destructive = true, onClick = {
+                        menuOpen = false
+                        onDelete()
+                    })
                 }
             }
         }
@@ -2383,6 +2345,7 @@ private fun VelaProactiveBubble(
     onRetry: (() -> Unit)? = null,
     onRegenerate: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    onToast: (String) -> Unit = {},
     onMute: (() -> Unit)? = null,
     onToggleRead: (() -> Unit)? = null,
     isRead: Boolean = false,
@@ -2391,9 +2354,10 @@ private fun VelaProactiveBubble(
     onWatchFollowUp: (() -> Unit)? = null,
 ) {
     val colors = VelaThemeTokens.colors
-    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var menuOpen by remember { mutableStateOf(false) }
+    var anchorHeight by remember { mutableStateOf(0) }
+    val popGap = with(LocalDensity.current) { 6.dp.roundToPx() }
     val zonedNow = remember(now) {
         java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(now), java.time.ZoneId.systemDefault())
     }
@@ -2448,13 +2412,13 @@ private fun VelaProactiveBubble(
 
         // Solid bubble card: urgency / pending shown with a calm border, no decorative side bar.
         Row(modifier = Modifier.padding(start = 12.dp)) {
-            Box(modifier = Modifier.weight(1f, fill = false)) {
+            Box(modifier = Modifier.weight(1f, fill = false).onSizeChanged { anchorHeight = it.height }) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = if (highlighted) colors.mintContainer else colors.surfaceCard,
+                    color = if (highlighted) colors.accentBlueContainer else colors.surfaceCard,
                     shadowElevation = if (colors.isDark) 0.dp else 1.dp,
                     border = when {
-                        highlighted -> BorderStroke(1.5.dp, colors.brandPrimary)
+                        highlighted -> BorderStroke(1.5.dp, colors.accentBlue)
                         urgency == ProactiveUrgency.URGENT -> BorderStroke(1.dp, colors.danger.copy(alpha = 0.55f))
                         isPending -> BorderStroke(1.dp, colors.warning.copy(alpha = 0.5f))
                         else -> BorderStroke(1.dp, colors.outlineSubtle)
@@ -2565,7 +2529,7 @@ private fun VelaProactiveBubble(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        AgentGlyph("spark", color = colors.mintPulse, modifier = Modifier.size(12.dp))
+                                        AgentGlyph("spark", color = colors.accentBlue, modifier = Modifier.size(12.dp))
                                         Text(
                                             text = "盯着后续",
                                             style = MaterialTheme.typography.labelSmall,
@@ -2578,55 +2542,46 @@ private fun VelaProactiveBubble(
                         }
                     }
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text("复制文字") },
-                        onClick = {
-                            menuOpen = false
-                            val copyText = buildString {
-                                val headline = linked?.title?.trim().orEmpty()
-                                if (headline.isNotBlank()) append(headline).append('\n')
-                                append(message.text)
-                            }
-                            clipboard.setText(AnnotatedString(copyText))
-                            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                        },
-                    )
+                VelaGlassPopover(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    alignment = Alignment.BottomEnd,
+                    offset = IntOffset(0, -(anchorHeight + popGap)),
+                    minWidth = 180.dp,
+                ) {
+                    VelaGlassPopoverItem(label = "复制文字", onClick = {
+                        menuOpen = false
+                        val copyText = buildString {
+                            val headline = linked?.title?.trim().orEmpty()
+                            if (headline.isNotBlank()) append(headline).append('\n')
+                            append(message.text)
+                        }
+                        clipboard.setText(AnnotatedString(copyText))
+                        onToast("已复制")
+                    })
                     if (onRegenerate != null) {
-                        DropdownMenuItem(
-                            text = { Text("重新生成") },
-                            onClick = {
-                                menuOpen = false
-                                onRegenerate()
-                            },
-                        )
+                        VelaGlassPopoverItem(label = "重新生成", onClick = {
+                            menuOpen = false
+                            onRegenerate()
+                        })
                     }
                     if (onToggleRead != null) {
-                        DropdownMenuItem(
-                            text = { Text(if (isRead) "标为未读" else "标为已读") },
-                            onClick = {
-                                menuOpen = false
-                                onToggleRead()
-                            },
-                        )
+                        VelaGlassPopoverItem(label = if (isRead) "标为未读" else "标为已读", onClick = {
+                            menuOpen = false
+                            onToggleRead()
+                        })
                     }
                     if (onMute != null) {
-                        DropdownMenuItem(
-                            text = { Text("以后少提醒这类") },
-                            onClick = {
-                                menuOpen = false
-                                onMute()
-                            },
-                        )
+                        VelaGlassPopoverItem(label = "以后少提醒这类", onClick = {
+                            menuOpen = false
+                            onMute()
+                        })
                     }
                     if (onDelete != null) {
-                        DropdownMenuItem(
-                            text = { Text("删除这条", color = colors.danger) },
-                            onClick = {
-                                menuOpen = false
-                                onDelete()
-                            },
-                        )
+                        VelaGlassPopoverItem(label = "删除这条", destructive = true, onClick = {
+                            menuOpen = false
+                            onDelete()
+                        })
                     }
                 }
             }
@@ -2885,7 +2840,7 @@ private fun buildProactiveSpans(
                 SpanStyle(
                     fontWeight = FontWeight.Bold,
                     color = emphasisColor,
-                    background = if (colors.isDark) Color(0xFF1D3530) else Color(0xFFE7F5EF),
+                    background = colors.accentBlueContainer,
                 ),
             ) { append(span.text) }
 
@@ -3012,7 +2967,7 @@ private fun QuickReplyChip(label: String, emphasized: Boolean, onClick: () -> Un
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
         color = if (emphasized) colors.surfaceElevated else colors.surfaceCard,
-        border = BorderStroke(1.dp, if (emphasized) colors.brandPrimary.copy(alpha = 0.45f) else colors.outlineSubtle),
+        border = BorderStroke(1.dp, if (emphasized) colors.accentBlue.copy(alpha = 0.45f) else colors.outlineSubtle),
     ) {
         Text(
             text = label,
@@ -3037,7 +2992,7 @@ private fun PendingFileWriteCard(
         color = colors.surfaceCard,
         border = BorderStroke(
             1.dp,
-            if (pending.isPhoneStorage) colors.warning.copy(alpha = 0.65f) else colors.mintPulse.copy(alpha = 0.55f),
+            if (pending.isPhoneStorage) colors.warning.copy(alpha = 0.65f) else colors.accentBlue.copy(alpha = 0.4f),
         ),
     ) {
         Column(
@@ -3103,8 +3058,8 @@ private fun PendingFileWriteCard(
                     onClick = onApprove,
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.mintPulse,
-                        contentColor = colors.onMintPulse,
+                        containerColor = colors.brandPrimary,
+                        contentColor = colors.onBrandPrimary,
                     ),
                     modifier = Modifier.weight(1f),
                 ) { Text("确认写入", fontWeight = FontWeight.SemiBold) }
@@ -3136,7 +3091,7 @@ private fun TypingOrProgressCard(streamingText: String, steps: List<ProactiveToo
                             CircularProgressIndicator(
                                 modifier = Modifier.size(12.dp),
                                 strokeWidth = 1.6.dp,
-                                color = colors.mintPulse,
+                                color = colors.accentBlue,
                             )
                         }
                         Text(
@@ -3155,7 +3110,7 @@ private fun TypingOrProgressCard(streamingText: String, steps: List<ProactiveToo
                                 style = MaterialTheme.typography.labelSmall,
                                 color = when {
                                     !step.done -> colors.brandPrimary
-                                    step.ok -> colors.mintPulse
+                                    step.ok -> colors.statusOnline
                                     else -> colors.danger
                                 },
                             )
@@ -3173,7 +3128,7 @@ private fun TypingOrProgressCard(streamingText: String, steps: List<ProactiveToo
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(2.dp),
-                            color = colors.mintPulse,
+                            color = colors.accentBlue,
                             trackColor = colors.surfaceElevated,
                         )
                     }
@@ -3221,7 +3176,7 @@ private fun ExecutionProgressCard(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = colors.surfaceCard,
-        border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.5f)),
+        border = BorderStroke(1.dp, colors.accentBlue.copy(alpha = 0.35f)),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -3235,7 +3190,7 @@ private fun ExecutionProgressCard(
                 CircularProgressIndicator(
                     modifier = Modifier.size(12.dp),
                     strokeWidth = 1.6.dp,
-                    color = colors.mintPulse,
+                    color = colors.accentBlue,
                 )
                 Text(
                     text = if (stopping) "正在停止手机操作…" else "Vela 正在操作手机：${title.take(40)}",
@@ -3395,15 +3350,15 @@ private fun NotificationHistorySheet(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(999.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.mintPulse,
-                    contentColor = colors.onMintPulse,
+                    containerColor = colors.brandPrimary,
+                    contentColor = colors.onBrandPrimary,
                 ),
             ) {
                 if (summarizing) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = colors.onMintPulse,
+                        color = colors.onBrandPrimary,
                     )
                     Spacer(Modifier.width(8.dp))
                     Text("Vela 正在翻看今天的通知…")
@@ -3438,13 +3393,13 @@ private fun NotificationHistorySheet(
             }
             summary?.let { text ->
                 VelaCard(
-                    containerColor = colors.mintContainer,
-                    borderColor = colors.mintPulse.copy(alpha = 0.35f),
+                    containerColor = colors.accentBlueContainer,
+                    borderColor = colors.accentBlue.copy(alpha = 0.25f),
                 ) {
                     Text(
                         text = "今日总结",
                         style = MaterialTheme.typography.titleSmall,
-                        color = colors.onMintContainer,
+                        color = colors.onAccentBlueContainer,
                     )
                     ProactiveRichText(text)
                 }
@@ -3569,8 +3524,8 @@ private fun PermissionGuideCard(
     }
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = colors.mintContainer,
-        border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.45f)),
+        color = colors.surfaceCard,
+        border = BorderStroke(1.dp, colors.outlineSubtle),
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
@@ -3583,12 +3538,12 @@ private fun PermissionGuideCard(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = colors.onMintContainer,
+                color = colors.textPrimary,
             )
             Text(
                 text = body,
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                color = colors.onMintContainer.copy(alpha = 0.82f),
+                color = colors.textSecondary,
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -3598,18 +3553,18 @@ private fun PermissionGuideCard(
                 Surface(
                     onClick = if (needsListener) onOpenListenerSettings else onRequestNotify,
                     shape = RoundedCornerShape(999.dp),
-                    color = colors.mintPulse,
+                    color = colors.brandPrimary,
                 ) {
                     Text(
                         text = if (needsListener) "去开启" else "允许通知",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = colors.onMintPulse,
+                        color = colors.onBrandPrimary,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                     )
                 }
                 TextButton(onClick = onOpenRules, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                    Text("一键全部解锁", style = MaterialTheme.typography.labelMedium, color = colors.onMintContainer)
+                    Text("一键全部解锁", style = MaterialTheme.typography.labelMedium, color = colors.accentBlue)
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
@@ -4017,7 +3972,7 @@ internal fun ProactiveRulesContent(
                                 )
                             }
                             TextButton(onClick = { feedback.restoreMute(event.sourceApp, event.conversationKey) }) {
-                                Text("恢复", color = colors.mintPulse)
+                                Text("恢复", color = colors.accentBlue)
                             }
                         }
                     }

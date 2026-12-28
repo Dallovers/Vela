@@ -19,6 +19,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.text.BasicTextField
@@ -28,10 +30,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
@@ -40,6 +45,14 @@ import com.dallovers.phoneagent.ui.chat.ExecutionTraceSummary
 import com.dallovers.phoneagent.ui.components.ComposerAttachmentStrip
 import com.dallovers.phoneagent.ui.components.ComposerAttachPill
 import com.dallovers.phoneagent.ui.components.DeepSeekAccountSheet
+import com.dallovers.phoneagent.ui.components.VelaActionSheet
+import com.dallovers.phoneagent.ui.components.VelaFloatingToast
+import com.dallovers.phoneagent.ui.components.VelaFormSheet
+import com.dallovers.phoneagent.ui.components.VelaGlassPopover
+import com.dallovers.phoneagent.ui.components.VelaGlassPopoverItem
+import com.dallovers.phoneagent.ui.components.VelaGroupedField
+import com.dallovers.phoneagent.ui.components.VelaLiquidGlassSurface
+import com.dallovers.phoneagent.ui.components.VelaSheetAction
 import com.dallovers.phoneagent.ui.components.GlobalAutonomyPill
 import com.dallovers.phoneagent.ui.components.ThinkingStatusRow
 import com.dallovers.phoneagent.ui.components.VelaBrandMark
@@ -108,13 +121,13 @@ internal fun ColumnScope.SessionWorkspace(
                         controller.selectSession(null)
                     },
                     shape = RoundedCornerShape(999.dp),
-                    color = colors.mintContainer,
+                    color = colors.surfaceElevated,
                 ) {
                     Text(
                         text = "退出回普通对话",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = colors.onMintContainer,
+                        color = colors.accentBlue,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                 }
@@ -136,6 +149,11 @@ internal fun ColumnScope.SessionWorkspace(
     val deepSeekSignedIn = deepSeekState?.value?.signedIn == true
     var exportText by remember { mutableStateOf("") }
     var organizing by remember(session?.id) { mutableStateOf(false) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    var extrasAnchorHeight by remember { mutableStateOf(0) }
+    val density = LocalDensity.current
+    val popGap = with(density) { 6.dp.roundToPx() }
+    FloatingToastHost(message = toast, onDismiss = { toast = null })
     val speech = rememberReplySpeech(session?.id)
     val focus = LocalFocusManager.current
     val context = LocalContext.current
@@ -154,7 +172,7 @@ internal fun ColumnScope.SessionWorkspace(
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
         if (uri != null) {
             val ok = runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(exportText.toByteArray(Charsets.UTF_8)) } ?: error("无法写入") }.isSuccess
-            Toast.makeText(context, if (ok) "对话已导出" else "导出失败，请换一个保存位置", Toast.LENGTH_SHORT).show()
+            if (ok) toast = "对话已导出" else Toast.makeText(context, "导出失败，请换一个保存位置", Toast.LENGTH_SHORT).show()
         }
         exportText = ""
     }
@@ -173,8 +191,8 @@ internal fun ColumnScope.SessionWorkspace(
             }.onSuccess { bundle ->
                 val size = bundle.bytes.size
                 val amount = if (size < 1024) "$size B" else "${size / 1024} KB"
-                val more = if (bundle.omitted > 0) "，已省略 ${bundle.omitted} 项，详见包内 README" else ""
-                Toast.makeText(context, "证据包已导出（$amount$more）", Toast.LENGTH_LONG).show()
+                toast = if (bundle.omitted > 0) "证据包已导出（$amount，省略 ${bundle.omitted} 项）" else "证据包已导出（$amount）"
+                if (bundle.omitted > 0) Toast.makeText(context, "已省略 ${bundle.omitted} 项，详见包内 README", Toast.LENGTH_LONG).show()
             }.onFailure {
                 Toast.makeText(context, "证据包导出失败：${it.message ?: "请换个保存位置"}", Toast.LENGTH_LONG).show()
             }
@@ -235,13 +253,13 @@ internal fun ColumnScope.SessionWorkspace(
                                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.5f),
                                 )
                                 drawRoundRect(
-                                    color = colors.mintContainer,
+                                    color = colors.accentBlueContainer,
                                     topLeft = androidx.compose.ui.geometry.Offset(w * 0.44f, h * 0.26f),
                                     size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.22f),
                                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
                                 )
                                 drawRoundRect(
-                                    color = colors.mintPulse,
+                                    color = colors.accentBlue,
                                     topLeft = androidx.compose.ui.geometry.Offset(w * 0.44f, h * 0.26f),
                                     size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.22f),
                                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
@@ -261,7 +279,7 @@ internal fun ColumnScope.SessionWorkspace(
                                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5f),
                                 )
                                 drawCircle(
-                                    color = colors.mintPulse,
+                                    color = colors.accentBlue,
                                     radius = w * 0.06f,
                                     center = androidx.compose.ui.geometry.Offset(w * 0.80f, h * 0.14f),
                                 )
@@ -305,16 +323,11 @@ internal fun ColumnScope.SessionWorkspace(
                         Suggestion("演示台", "核心能力快速演练", "play", "demo", Modifier.weight(1f)) { onOpenDemoStudio() }
                     }
                 }
-                Text(
-                    text = "进度自动保存 · 遇到高风险动作时 Vela 会先征得你的同意。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary,
-                )
                 TextButton(onClick = { showDeepSeek = true }) {
                     Text(
-                        text = if (deepSeekSignedIn) "DeepSeek 账号 · 已登录（可查余额 / 退出）" else "用 DeepSeek 账号登录",
+                        text = if (deepSeekSignedIn) "DeepSeek 账号 · 已登录" else "使用 DeepSeek 账号",
                         style = MaterialTheme.typography.labelLarge,
-                        color = colors.brandPrimary,
+                        color = if (deepSeekSignedIn) colors.textSecondary else colors.accentBlue,
                     )
                 }
             }
@@ -374,6 +387,7 @@ internal fun ColumnScope.SessionWorkspace(
                             TextButton(onClick = {
                                 (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
                                     .setPrimaryClip(android.content.ClipData.newPlainText("助手回复", message.text))
+                                toast = "已复制"
                             }) { Text("复制", style = MaterialTheme.typography.labelMedium) }
                             TextButton(onClick = { runCatching {
                                 context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, message.text), "分享回复"))
@@ -383,14 +397,22 @@ internal fun ColumnScope.SessionWorkspace(
                             }
                             run {
                                 var messageMenu by remember(message.id) { mutableStateOf(false) }
-                                Box {
+                                var menuAnchorHeight by remember(message.id) { mutableStateOf(0) }
+                                val canBranch = !state.running && mode == ConversationMode.CHAT
+                                Box(Modifier.onSizeChanged { menuAnchorHeight = it.height }) {
                                     TextButton(onClick = { messageMenu = true }) { Text("更多", style = MaterialTheme.typography.labelMedium) }
-                                    DropdownMenu(expanded = messageMenu, onDismissRequest = { messageMenu = false }) {
-                                        DropdownMenuItem(text = { Text("从这里继续") }, enabled = !state.running && mode == ConversationMode.CHAT, onClick = {
+                                    VelaGlassPopover(
+                                        expanded = messageMenu,
+                                        onDismissRequest = { messageMenu = false },
+                                        alignment = Alignment.BottomStart,
+                                        offset = IntOffset(0, -(menuAnchorHeight + popGap)),
+                                        minWidth = 176.dp,
+                                    ) {
+                                        if (canBranch) VelaGlassPopoverItem(label = "从这里继续", onClick = {
                                             messageMenu = false; speech.stop(); controller.branchReply(session.id, message.id, false, settings)
                                         })
-                                        DropdownMenuItem(text = { Text("保存为文件") }, onClick = { messageMenu = false; saveReply = message })
-                                        DropdownMenuItem(text = { Text("重新回答") }, enabled = !state.running && mode == ConversationMode.CHAT, onClick = {
+                                        VelaGlassPopoverItem(label = "保存为文件", onClick = { messageMenu = false; saveReply = message })
+                                        if (canBranch) VelaGlassPopoverItem(label = "重新回答", onClick = {
                                             messageMenu = false; speech.stop(); controller.branchReply(session.id, message.id, true, settings)
                                         })
                                     }
@@ -402,7 +424,7 @@ internal fun ColumnScope.SessionWorkspace(
                         task?.attachments.orEmpty().forEach { file -> TextButton(onClick = { previewFile = file }) { Text(file.name) } }
                     }
                     if (user && task?.status == TaskStatus.TODO && session.status == SessionStatus.RUNNING)
-                        Text("排队中", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("排队中", style = MaterialTheme.typography.labelSmall, color = VelaThemeTokens.colors.textSecondary)
                 }
             }
             if (activeRunningTask != null) item(key = "running-trace-${activeRunningTask.id}") {
@@ -430,25 +452,30 @@ internal fun ColumnScope.SessionWorkspace(
                 }
             }
             question?.let { pending -> item(key = pending.id) {
-                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                val qColors = VelaThemeTokens.colors
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = qColors.surfaceCard,
+                    border = BorderStroke(1.dp, qColors.outlineSubtle),
+                ) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("等你回答", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                        Text(pending.prompt, style = MaterialTheme.typography.titleMedium)
-                        Text(pending.reason, style = MaterialTheme.typography.bodyMedium)
+                        Text("等你回答", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = qColors.accentBlue)
+                        Text(pending.prompt, style = MaterialTheme.typography.titleMedium, color = qColors.textPrimary)
+                        Text(pending.reason, style = MaterialTheme.typography.bodyMedium, color = qColors.textSecondary)
                         pending.options.forEach { option -> OutlinedButton(onClick = {
                             focus.clearFocus(); controller.answerQuestion(session.id, pending.id, option)
                         }, modifier = Modifier.fillMaxWidth()) { Text(option) } }
-                        Text("也可以在下面直接回复。", style = MaterialTheme.typography.bodySmall)
+                        Text("也可以在下面直接回复。", style = MaterialTheme.typography.bodySmall, color = qColors.textSecondary)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { controller.dismissQuestion(session.id, pending.id, "暂停") }) { Text("稍后再说") }
-                            TextButton(onClick = { controller.dismissQuestion(session.id, pending.id, "跳过") }) { Text("跳过") }
+                            TextButton(onClick = { controller.dismissQuestion(session.id, pending.id, "暂停") }) { Text("稍后再说", color = qColors.textSecondary) }
+                            TextButton(onClick = { controller.dismissQuestion(session.id, pending.id, "跳过") }) { Text("跳过", color = qColors.textSecondary) }
                         }
                     }
                 }
             } }
             if (session.notice.isNotBlank()) item(key = "notice") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(session.notice, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(session.notice, style = MaterialTheme.typography.bodyMedium, color = VelaThemeTokens.colors.textSecondary)
                     if (mode == ConversationMode.PHONE && !state.connected) TextButton(onClick = onPhone) { Text("打开手机操控") }
                     else if (settings.endpoint.isBlank() || settings.model.isBlank() || (settings.apiKey.isBlank() && !deepSeekSignedIn)) TextButton(onClick = onModel) { Text("设置模型") }
                 }
@@ -466,7 +493,7 @@ internal fun ColumnScope.SessionWorkspace(
                 color = colors.surfaceCard,
                 border = BorderStroke(
                     1.dp,
-                    if (pendingWrite.isPhoneStorage) colors.warning.copy(alpha = 0.65f) else colors.mintPulse.copy(alpha = 0.55f),
+                    if (pendingWrite.isPhoneStorage) colors.warning.copy(alpha = 0.65f) else colors.accentBlue.copy(alpha = 0.4f),
                 ),
             ) {
                 Column(
@@ -536,8 +563,8 @@ internal fun ColumnScope.SessionWorkspace(
                             onClick = { controller.resolveFileWrite(pendingWrite.id, approved = true) },
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.mintPulse,
-                                contentColor = colors.onMintPulse,
+                                containerColor = colors.brandPrimary,
+                                contentColor = colors.onBrandPrimary,
                             ),
                             modifier = Modifier.weight(1f),
                         ) {
@@ -553,7 +580,7 @@ internal fun ColumnScope.SessionWorkspace(
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = colors.surfaceCard,
-                border = BorderStroke(1.dp, colors.mintPulse.copy(alpha = 0.45f)),
+                border = BorderStroke(1.dp, colors.outlineSubtle),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -566,7 +593,7 @@ internal fun ColumnScope.SessionWorkspace(
                         } else {
                             "记住这条偏好？"
                         }
-                        Text(badge, style = MaterialTheme.typography.labelSmall, color = colors.brandPrimary, fontWeight = FontWeight.SemiBold)
+                        Text(badge, style = MaterialTheme.typography.labelSmall, color = colors.accentBlue, fontWeight = FontWeight.SemiBold)
                         Text(
                             text = ChatMemorySuggestions.formatLabel(candidate),
                             style = MaterialTheme.typography.bodyMedium,
@@ -586,8 +613,8 @@ internal fun ColumnScope.SessionWorkspace(
                         shape = RoundedCornerShape(999.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.mintPulse,
-                            contentColor = colors.onMintPulse,
+                            containerColor = colors.brandPrimary,
+                            contentColor = colors.onBrandPrimary,
                         ),
                     ) {
                         Text("记住", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
@@ -597,14 +624,14 @@ internal fun ColumnScope.SessionWorkspace(
         }
 
         if (session != null && session.tasks.isNotEmpty() && (mode == ConversationMode.PHONE || session.status in setOf(SessionStatus.PAUSED, SessionStatus.FAILED, SessionStatus.READY))) {
-            Surface(onClick = { focus.clearFocus(); onDetail(0) }, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+            Surface(onClick = { focus.clearFocus(); onDetail(0) }, shape = RoundedCornerShape(16.dp), color = VelaThemeTokens.colors.surfaceElevated) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     AgentGlyph(if (session.status == SessionStatus.COMPLETED) "check" else "phone")
                     Column(Modifier.weight(1f)) {
                         Text(session.status.label(), style = MaterialTheme.typography.labelLarge)
                         Text(if (mode == ConversationMode.CHAT) "${messages.size} 条消息" else "${session.tasks.count { it.status == TaskStatus.COMPLETED }} / ${session.tasks.size} 已完成", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            color = VelaThemeTokens.colors.textSecondary)
                     }
                     if (session.status == SessionStatus.RUNNING) TextButton(onClick = { controller.stop("已暂停") }) { Text("暂停") }
                     else if (!session.archived && question == null && session.tasks.any { it.status in setOf(TaskStatus.TODO, TaskStatus.PAUSED) })
@@ -614,11 +641,10 @@ internal fun ColumnScope.SessionWorkspace(
             }
         }
         val composerColors = VelaThemeTokens.colors
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = composerColors.surfaceCard,
-            shadowElevation = if (composerColors.isDark) 0.dp else 3.dp,
-            border = BorderStroke(if (composerColors.isDark) 1.dp else 0.5.dp, composerColors.outlineSubtle),
+        VelaLiquidGlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(26.dp),
+            shadowElevation = 14.dp,
         ) {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -633,11 +659,11 @@ internal fun ColumnScope.SessionWorkspace(
                             controller.saveAttachmentDraft(session?.id, workspaceId, attachments)
                         },
                         onPreview = { previewFile = it },
-                        labelPrefix = "随消息发给 ${settings.model.ifBlank { "当前模型" }}",
+                        labelPrefix = "随消息发送",
                     )
                     if (session == null) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            FilterChip(selected = useScreen, onClick = { useScreen = !useScreen }, label = { Text("结合手机操作") })
+                            CompactChoicePill("结合手机操作", selected = useScreen) { useScreen = !useScreen }
                         }
                     }
                 }
@@ -646,7 +672,7 @@ internal fun ColumnScope.SessionWorkspace(
                 // Input Field Row
                 if (listening) {
                     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(voice.recorder.phase + " · ${voice.recorder.elapsedSeconds} 秒", style = MaterialTheme.typography.labelSmall, color = composerColors.mintPulse)
+                        Text(voice.recorder.phase + " · ${voice.recorder.elapsedSeconds} 秒", style = MaterialTheme.typography.labelSmall, color = composerColors.accentBlue)
                         Text(voice.recorder.transcript.ifBlank { "说完点右侧结束，文字可以再改" }, maxLines = 5, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                     }
                 } else {
@@ -701,7 +727,7 @@ internal fun ColumnScope.SessionWorkspace(
                     Surface(
                         onClick = onToggleSecondary,
                         shape = RoundedCornerShape(999.dp),
-                        color = if (preferredSecondary) composerColors.mintContainer else composerColors.surfaceElevated,
+                        color = if (preferredSecondary) composerColors.accentBlueContainer else composerColors.surfaceElevated,
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -710,7 +736,7 @@ internal fun ColumnScope.SessionWorkspace(
                         ) {
                             AgentGlyph(
                                 "display",
-                                color = if (preferredSecondary) composerColors.onMintContainer else composerColors.textSecondary,
+                                color = if (preferredSecondary) composerColors.onAccentBlueContainer else composerColors.textSecondary,
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
@@ -721,7 +747,7 @@ internal fun ColumnScope.SessionWorkspace(
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (preferredSecondary) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (preferredSecondary) composerColors.onMintContainer else composerColors.textSecondary,
+                                color = if (preferredSecondary) composerColors.onAccentBlueContainer else composerColors.textSecondary,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -729,7 +755,8 @@ internal fun ColumnScope.SessionWorkspace(
                     }
 
                     if (session != null) {
-                        Box {
+                        val canArchive = session.status != SessionStatus.RUNNING && question == null
+                        Box(Modifier.onSizeChanged { extrasAnchorHeight = it.height }) {
                             Box(
                                 modifier = Modifier
                                     .size(30.dp)
@@ -740,30 +767,30 @@ internal fun ColumnScope.SessionWorkspace(
                             ) {
                                 AgentGlyph("more", color = composerColors.textSecondary, modifier = Modifier.size(17.dp))
                             }
-                            DropdownMenu(expanded = extras, onDismissRequest = { extras = false }) {
-                                DropdownMenuItem(text = { Text(workspaceName) }, onClick = { extras = false; onFiles(workspaceId) })
-                                DropdownMenuItem(text = { Text("手机操控") }, onClick = { extras = false; onPhone() })
-                                DropdownMenuItem(text = { Text(if (mode == ConversationMode.CHAT) "对话详情" else "查看进度") }, onClick = { extras = false; focus.clearFocus(); onDetail(0) })
-                                DropdownMenuItem(text = { Text("记住的信息") }, onClick = { extras = false; focus.clearFocus(); onDetail(1) })
-                                DropdownMenuItem(
-                                    text = { Text(if (deepSeekSignedIn) "DeepSeek 账号（已登录）" else "DeepSeek 账号登录") },
-                                    onClick = { extras = false; showDeepSeek = true },
-                                )
-                                DropdownMenuItem(text = { Text("命名与整理") }, onClick = { extras = false; organizing = true })
-                                DropdownMenuItem(text = { Text("导出对话") }, onClick = { extras = false; exportText = session.exportMarkdown(); export.launch("对话-${session.id.take(8)}.md") })
-                                DropdownMenuItem(
-                                    text = { Text(if (exportingEvidence) "正在打包证据包…" else "导出证据包") },
-                                    enabled = !exportingEvidence,
-                                    onClick = {
+                            VelaGlassPopover(
+                                expanded = extras,
+                                onDismissRequest = { extras = false },
+                                alignment = Alignment.BottomEnd,
+                                offset = IntOffset(0, -(extrasAnchorHeight + popGap)),
+                                minWidth = 220.dp,
+                            ) {
+                                VelaGlassPopoverItem(label = workspaceName, onClick = { extras = false; onFiles(workspaceId) })
+                                VelaGlassPopoverItem(label = "手机操控", onClick = { extras = false; onPhone() })
+                                VelaGlassPopoverItem(label = if (mode == ConversationMode.CHAT) "对话详情" else "查看进度", onClick = { extras = false; focus.clearFocus(); onDetail(0) })
+                                VelaGlassPopoverItem(label = "记住的信息", onClick = { extras = false; focus.clearFocus(); onDetail(1) })
+                                VelaGlassPopoverItem(label = if (deepSeekSignedIn) "DeepSeek 账号（已登录）" else "DeepSeek 账号", onClick = { extras = false; showDeepSeek = true })
+                                VelaGlassPopoverItem(label = "命名与整理", onClick = { extras = false; organizing = true }, showDividerBelow = true)
+                                VelaGlassPopoverItem(label = "导出对话", onClick = { extras = false; exportText = session.exportMarkdown(); export.launch("对话-${session.id.take(8)}.md") })
+                                VelaGlassPopoverItem(label = if (exportingEvidence) "正在打包证据包…" else "导出证据包", onClick = {
+                                    if (!exportingEvidence) {
                                         extras = false
                                         runCatching { controller.evidenceFileName(session.id) }
                                             .onSuccess { exportEvidence.launch(it) }
                                             .onFailure { Toast.makeText(context, it.message ?: "无法打包", Toast.LENGTH_LONG).show() }
-                                    },
-                                )
-                                DropdownMenuItem(text = { Text(if (session.archived) "移出归档" else "归档对话") }, enabled = session.status != SessionStatus.RUNNING && question == null,
-                                    onClick = { extras = false; controller.archiveSession(session.id, !session.archived) })
-                                DropdownMenuItem(text = { Text("删除对话", color = composerColors.danger) }, enabled = session.status != SessionStatus.RUNNING, onClick = { extras = false; deleting = true })
+                                    }
+                                })
+                                if (canArchive) VelaGlassPopoverItem(label = if (session.archived) "移出归档" else "归档对话", onClick = { extras = false; controller.archiveSession(session.id, !session.archived) })
+                                if (session.status != SessionStatus.RUNNING) VelaGlassPopoverItem(label = "删除对话", destructive = true, onClick = { extras = false; deleting = true })
                             }
                         }
                     }
@@ -794,13 +821,13 @@ internal fun ColumnScope.SessionWorkspace(
                             onClick = { focus.clearFocus(); voice.start() },
                             enabled = !importing && session?.archived != true,
                             shape = CircleShape,
-                            color = if (composerColors.isDark) composerColors.mintPulse else composerColors.brandPrimary,
+                            color = composerColors.brandPrimary,
                             modifier = Modifier.size(38.dp).semantics { contentDescription = "语音输入" },
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 AgentGlyph(
                                     "mic",
-                                    color = if (composerColors.isDark) composerColors.onMintPulse else composerColors.onBrandPrimary,
+                                    color = composerColors.onBrandPrimary,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -823,13 +850,13 @@ internal fun ColumnScope.SessionWorkspace(
                             },
                             enabled = !importing && draft.length <= 4000 && session?.archived != true,
                             shape = CircleShape,
-                            color = if (composerColors.isDark) composerColors.mintPulse else composerColors.brandPrimary,
+                            color = composerColors.brandPrimary,
                             modifier = Modifier.size(38.dp).semantics { contentDescription = "发送" },
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 AgentGlyph(
                                     "send",
-                                    color = if (composerColors.isDark) composerColors.onMintPulse else composerColors.onBrandPrimary,
+                                    color = composerColors.onBrandPrimary,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -839,8 +866,8 @@ internal fun ColumnScope.SessionWorkspace(
                 if (draft.length > 4000) Text("这条消息太长了，最多 4000 字。", color = composerColors.danger, style = MaterialTheme.typography.labelSmall)
                 else if (question == null && draft.isNotBlank() && session?.status in setOf(SessionStatus.RUNNING, SessionStatus.PAUSED, SessionStatus.FAILED)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = replaceCurrent, onClick = { replaceCurrent = true }, label = { Text("改做这件事") })
-                        FilterChip(selected = !replaceCurrent, onClick = { replaceCurrent = false }, label = { Text("做完再处理") })
+                        CompactChoicePill("改做这件事", selected = replaceCurrent) { replaceCurrent = true }
+                        CompactChoicePill("做完再处理", selected = !replaceCurrent) { replaceCurrent = false }
                     }
                 }
             }
@@ -918,31 +945,88 @@ internal fun ColumnScope.SessionWorkspace(
         var name by rememberSaveable(session.id) { mutableStateOf(session.title) }
         var folder by rememberSaveable(session.id) { mutableStateOf(session.folder) }
         var pinned by rememberSaveable(session.id) { mutableStateOf(session.pinned) }
-        AlertDialog(onDismissRequest = { organizing = false }, title = { Text("命名与整理") }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name, { name = it.take(80) }, label = { Text("对话名称") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(folder, { folder = it.take(30) }, label = { Text("文件夹") }, placeholder = { Text("留空则不分类") }, modifier = Modifier.fillMaxWidth())
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("置顶", Modifier.weight(1f)); Switch(pinned, { pinned = it })
-                }
+        VelaFormSheet(
+            title = "命名与整理",
+            confirmLabel = "保存",
+            onDismiss = { organizing = false },
+            onConfirm = {
+                controller.organizeSession(session.id, name, folder, pinned)
+                organizing = false
+            },
+            confirmEnabled = name.isNotBlank(),
+        ) {
+            VelaGroupedField(value = name, onValueChange = { name = it.take(80) }, placeholder = "给这个对话起个名字", label = "对话名称")
+            VelaGroupedField(value = folder, onValueChange = { folder = it.take(30) }, placeholder = "留空则不分类", label = "文件夹")
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("置顶", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = VelaThemeTokens.colors.textPrimary)
+                Switch(pinned, { pinned = it })
             }
-        }, confirmButton = { TextButton(onClick = {
-            controller.organizeSession(session.id, name, folder, pinned); organizing = false
-        }, enabled = name.isNotBlank()) { Text("保存") } }, dismissButton = { TextButton(onClick = { organizing = false }) { Text("取消") } })
+        }
     }
     editing?.let { task ->
         var text by rememberSaveable(task.id) { mutableStateOf(task.title) }
-        AlertDialog(onDismissRequest = { editing = null }, title = { Text("修改这一步") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(text, { text = it }, minLines = 3, label = { Text("想做什么") })
-                TextButton(onClick = { controller.changeTask(session!!.id, task.id, 0); editing = null }) { Text("删除这一步") }
-            } }, confirmButton = { TextButton(onClick = { controller.editTask(session!!.id, task.id, text); editing = null }, enabled = text.isNotBlank()) { Text("保存修改") } },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } })
+        VelaFormSheet(
+            title = "修改这一步",
+            confirmLabel = "保存修改",
+            onDismiss = { editing = null },
+            onConfirm = {
+                controller.editTask(session!!.id, task.id, text)
+                editing = null
+            },
+            confirmEnabled = text.isNotBlank(),
+        ) {
+            VelaGroupedField(value = text, onValueChange = { text = it }, placeholder = "想做什么", label = "这一项要做什么", singleLine = false, minLines = 3, maxLines = 6)
+            TextButton(
+                onClick = { controller.changeTask(session!!.id, task.id, 0); editing = null },
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+            ) {
+                Text("删除这一步", color = VelaThemeTokens.colors.danger)
+            }
+        }
     }
-    if (deleting && session != null) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("删除这个对话？") },
-        text = { Text("消息、步骤和记住的信息都会删除。") },
-        confirmButton = { TextButton(onClick = { controller.deleteSession(session.id); deleting = false }) { Text("删除对话") } },
-        dismissButton = { TextButton(onClick = { deleting = false }) { Text("保留") } })
+    if (deleting && session != null) {
+        VelaActionSheet(
+            title = "删除这个对话？",
+            message = "消息、步骤和记住的信息都会删除。",
+            actions = listOf(
+                VelaSheetAction(label = "删除对话", destructive = true, onClick = { controller.deleteSession(session.id) }),
+            ),
+            onDismiss = { deleting = false },
+            cancelLabel = "保留",
+        )
+    }
+}
+
+/** Zero-height host so [VelaFloatingToast] overlays the page without shifting layout. */
+@Composable
+private fun FloatingToastHost(message: String?, onDismiss: () -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxWidth().height(0.dp).zIndex(2f),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Box(Modifier.wrapContentHeight(unbounded = true, align = Alignment.Top)) {
+            VelaFloatingToast(message = message, onDismiss = onDismiss)
+        }
+    }
+}
+
+@Composable
+private fun CompactChoicePill(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = VelaThemeTokens.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) colors.brandPrimary else colors.surfaceElevated,
+        border = if (selected) null else BorderStroke(1.dp, colors.outlineSubtle),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) colors.onBrandPrimary else colors.textSecondary,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+        )
+    }
 }
 
 @Composable
