@@ -71,24 +71,8 @@ class VelaDisplayShellService : IVelaDisplayShellService.Stub {
                     return created
                 }
             }
-
-            // Strategy 2: Android system overlay secondary display fallback via shell settings.
-            val spec = "${safeWidth}x${safeHeight}/$safeDpi"
-            val beforeIds = dm?.displays?.map { it.displayId }?.toSet().orEmpty()
-            val result = runAllowlistedCommand(SecondaryShellCommandPolicy.buildOverlayCreateCommand(spec))
-            if (result.exitCode == 0 && dm != null) {
-                val deadline = System.currentTimeMillis() + 2500L
-                while (System.currentTimeMillis() < deadline) {
-                    val added = dm.displays.firstOrNull {
-                        it.displayId != Display.DEFAULT_DISPLAY && it.isValid && it.displayId !in beforeIds
-                    }
-                    if (added != null) {
-                        managedOverlayDisplayId = added.displayId
-                        return added.displayId
-                    }
-                    runCatching { Thread.sleep(150) }
-                }
-            }
+            // Do NOT fall back to persistent global `overlay_display_devices`, which survives
+            // app crash/uninstall and reliably triggers WeChat screenshot blocking.
             return -1
         }
     }

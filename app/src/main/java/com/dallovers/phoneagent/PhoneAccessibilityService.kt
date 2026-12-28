@@ -76,6 +76,8 @@ class PhoneAccessibilityService : AccessibilityService() {
     private val overlayScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val questionOverlay by lazy { QuestionOverlay(this, controller) }
     private val previewOverlay by lazy { SecondaryPreviewOverlay(this, secondaryEngine, controller) }
+    @Volatile
+    private var inProtectedForeground: Boolean = false
     private var receiverRegistered = false
     private val lockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -155,13 +157,27 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString().orEmpty()
-        val protectedForeground = SensitiveAppShield.shouldAutoHideOverlay(pkg)
-        runCatching { mascotOverlay.setSuppressedByProtectedApp(protectedForeground) }
-        if (protectedForeground) {
+        if (SensitiveAppShield.shouldAutoHideOverlay(pkg)) {
+            inProtectedForeground = true
+            runCatching { mascotOverlay.setSuppressedByProtectedApp(true) }
             previewOverlay.hide()
+            questionOverlay.clear()
             secondaryEngine.onSensitiveForegroundAppEntered(pkg)
             return
         }
+        // Transient system UI / soft keyboard events while inside WeChat must NEVER re-show overlays.
+        if (inProtectedForeground) {
+            val isRealAppSwitch = event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                !SensitiveAppShield.isTransientSystemPackage(pkg)
+            if (!isRealAppSwitch) return
+            inProtectedForeground = false
+            secondaryEngine.onNonSensitiveForegroundAppEntered(pkg)
+        } else if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            !SensitiveAppShield.isTransientSystemPackage(pkg)
+        ) {
+            secondaryEngine.onNonSensitiveForegroundAppEntered(pkg)
+        }
+        runCatching { mascotOverlay.setSuppressedByProtectedApp(false) }
         questionOverlay.render(controller.state.value)
         runCatching {
             mascotOverlay.setQuietHours((application as AgentApplication).ownerMemoryStore.profile.value.quietHours)
@@ -256,9 +272,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             stopButton?.visibility = View.INVISIBLE
         }
         val activePkgBeforeCapture = foregroundPackage(targetDisplayId).orEmpty()
-        if (SensitiveAppShield.isProtectedFromAutomation(activePkgBeforeCapture)) {
-            error(SensitiveAppShield.blockReasonFor(activePkgBeforeCapture))
-        }
+        assertNotProtectedForCapture(targetDisplayId, activePkgBeforeCapture)
         // v0.6 four-tier app access: 「只监听消息」/「禁止」 never allows screen reading.
         if (activePkgBeforeCapture.isNotBlank() && !GlobalAutonomyRuntime.allowsScreenRead(activePkgBeforeCapture)) {
             error(
@@ -272,6 +286,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
         try {
             delay(if (isSecondary) 90 else 120)
+            // Re-check right after delay to eliminate TOCTOU race if user switched into WeChat.
+            assertNotProtectedForCapture(targetDisplayId)
             val rotationBefore = rotation(targetDisplayId)
             val bitmap = try {
                 readDisplayBitmap(targetDisplayId)
@@ -289,6 +305,10 @@ class PhoneAccessibilityService : AccessibilityService() {
             }
             val root = applicationRoot(targetDisplayId)
             val packageName = root?.packageName?.toString().orEmpty()
+            if (inProtectedForeground || SensitiveAppShield.isProtectedFromAutomation(packageName)) {
+                bitmap.recycle()
+                error(SensitiveAppShield.blockReasonFor(packageName.ifBlank { SensitiveAppShield.WECHAT_PACKAGE }))
+            }
             val prefix = if (isSecondary) "d$targetDisplayId-" else "s"
             val screenId = "$prefix${SystemClock.elapsedRealtime().toString(36)}-${++screenSequence}"
             // The image has already been captured; keep the stop control available during OCR.
@@ -313,6 +333,7 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     internal suspend fun captureDisplayBitmap(displayId: Int): Bitmap {
         check(!getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "手机已锁屏" }
+        assertNotProtectedForCapture(displayId)
         if (displayId != Display.DEFAULT_DISPLAY) {
             check(isDisplayValid(displayId)) { "副屏已断开" }
         }
@@ -321,11 +342,20 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     /**
      * Non-intrusive frame grabber for external secondary display live polling (~1 FPS).
-     * Immediately yields if an AI step screenshot is already running or within the throttle window.
+     * Immediately yields if an AI step screenshot is already running, within the throttle window,
+     * or while WeChat / banking apps are in foreground.
      */
     internal suspend fun tryCapturePreviewBitmap(displayId: Int): Bitmap? {
         if (displayId == Display.DEFAULT_DISPLAY || !isDisplayValid(displayId)) return null
+        if (inProtectedForeground) return null
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return null
+        val targetPkg = foregroundPackage(displayId).orEmpty()
+        val mainPkg = foregroundPackage(Display.DEFAULT_DISPLAY).orEmpty()
+        if (SensitiveAppShield.isProtectedFromAutomation(targetPkg) ||
+            SensitiveAppShield.isProtectedFromAutomation(mainPkg)
+        ) {
+            return null
+        }
         if (!screenshotMutex.tryLock()) return null
         return try {
             val elapsed = SystemClock.elapsedRealtime() - lastScreenshotAtMs
@@ -432,7 +462,34 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     private class ScreenshotIntervalShortException : IllegalStateException("截图间隔过短，请稍后重试")
 
+    /** Hard anti-risk-control chokepoint before any Accessibility takeScreenshot / gesture call. */
+    private fun assertNotProtectedForCapture(displayId: Int, precheckedPkg: String = "") {
+        if (inProtectedForeground) {
+            error(SensitiveAppShield.blockReasonFor(SensitiveAppShield.WECHAT_PACKAGE))
+        }
+        if (SensitiveAppShield.isProtectedFromAutomation(precheckedPkg)) {
+            error(SensitiveAppShield.blockReasonFor(precheckedPkg))
+        }
+        val mainPkg = foregroundPackage(Display.DEFAULT_DISPLAY).orEmpty()
+        if (SensitiveAppShield.isProtectedFromAutomation(mainPkg)) {
+            inProtectedForeground = true
+            secondaryEngine.onSensitiveForegroundAppEntered(mainPkg)
+            error(SensitiveAppShield.blockReasonFor(mainPkg))
+        }
+        if (displayId != Display.DEFAULT_DISPLAY) {
+            val secPkg = foregroundPackage(displayId).orEmpty()
+            if (SensitiveAppShield.isProtectedFromAutomation(secPkg)) {
+                error(SensitiveAppShield.blockReasonFor(secPkg))
+            }
+        }
+    }
+
     private suspend fun readDisplayBitmapOnce(displayId: Int): Bitmap = suspendCancellableCoroutine { continuation ->
+        val blockError = runCatching { assertNotProtectedForCapture(displayId) }.exceptionOrNull()
+        if (blockError != null) {
+            if (continuation.isActive) continuation.resumeWithException(blockError)
+            return@suspendCancellableCoroutine
+        }
         takeScreenshot(displayId, mainExecutor, object : TakeScreenshotCallback {
             override fun onSuccess(result: ScreenshotResult) {
                 val buffer = result.hardwareBuffer
@@ -647,6 +704,15 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun dispatchGestureAwaited(gesture: GestureDescription, isSecondary: Boolean) {
+        if (inProtectedForeground) {
+            error(SensitiveAppShield.blockReasonFor(SensitiveAppShield.WECHAT_PACKAGE))
+        }
+        val mainPkg = foregroundPackage(Display.DEFAULT_DISPLAY).orEmpty()
+        if (SensitiveAppShield.isProtectedFromAutomation(mainPkg)) {
+            inProtectedForeground = true
+            secondaryEngine.onSensitiveForegroundAppEntered(mainPkg)
+            error(SensitiveAppShield.blockReasonFor(mainPkg))
+        }
         val timeoutMs = if (isSecondary) 4000L else 10000L
         try {
             withTimeout(timeoutMs) {

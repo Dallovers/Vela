@@ -8,6 +8,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.dallovers.phoneagent.AgentApplication
 import com.dallovers.phoneagent.autonomy.NotificationDecision
+import com.dallovers.phoneagent.autonomy.SensitiveAppShield
 import com.dallovers.phoneagent.overlay.VelaMascotOverlay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -68,6 +69,7 @@ class VelaNotificationListenerService : NotificationListenerService() {
             app.adShieldDecider.decide(input) == AdDecision.BLOCK
         }
         val blocked = isAdBlock &&
+            !SensitiveAppShield.isProtectedFromAutomation(extracted.packageName) &&
             app.adBlockShield.state.value.autoCleanEnabled &&
             !app.adBlockShield.isReleased(extracted.packageName, extracted.title, extracted.text)
         if (blocked) {

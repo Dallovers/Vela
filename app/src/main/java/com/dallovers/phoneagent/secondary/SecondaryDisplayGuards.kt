@@ -2,6 +2,7 @@ package com.dallovers.phoneagent.secondary
 
 import com.dallovers.phoneagent.ScreenTarget
 import com.dallovers.phoneagent.TargetBounds
+import com.dallovers.phoneagent.autonomy.SensitiveAppShield
 
 /**
  * Pure JVM-testable guard & navigation rules for secondary display execution.
@@ -159,8 +160,15 @@ object SecondaryShellCommandPolicy {
     fun buildLaunchCommand(displayId: Int, packageName: String, componentName: String? = null): List<String> {
         require(displayId > 0) { "副屏 displayId 必须大于 0" }
         require(safePackageRegex.matches(packageName)) { "无效的包名: $packageName" }
+        require(!SensitiveAppShield.isProtectedFromAutomation(packageName)) {
+            SensitiveAppShield.blockReasonFor(packageName)
+        }
         return if (!componentName.isNullOrBlank()) {
             require(safeComponentRegex.matches(componentName)) { "无效的组件名: $componentName" }
+            val componentPkg = componentName.substringBefore('/')
+            require(!SensitiveAppShield.isProtectedFromAutomation(componentPkg)) {
+                SensitiveAppShield.blockReasonFor(componentPkg)
+            }
             listOf("am", "start", "--display", displayId.toString(), "-n", componentName)
         } else {
             listOf(

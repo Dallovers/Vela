@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import com.dallovers.phoneagent.AgentApplication
+import com.dallovers.phoneagent.autonomy.SensitiveAppShield
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
@@ -131,6 +132,11 @@ object ScreenshotWatcher {
                         break
                     }
                     newestId = maxOf(newestId, item.id)
+                    if (SensitiveAppShield.isProtectedScreenshotFilename(item.displayName)) {
+                        // Never decode, OCR, or upload WeChat / financial screenshots.
+                        saveState(stateFile, ScanState(lastId = newestId, baselined = true))
+                        continue
+                    }
                     val visionText = runCatching { recognizeWithDeepSeekVision(app, item.uri) }.getOrNull().orEmpty()
                     val text = visionText.ifBlank { runCatching { recognizeUri(app, item.uri) }.getOrDefault("") }
                     processed++
@@ -163,7 +169,7 @@ object ScreenshotWatcher {
         }
     }
 
-    private data class Shot(val id: Long, val uri: Uri, val pending: Boolean)
+    private data class Shot(val id: Long, val uri: Uri, val pending: Boolean, val displayName: String)
 
     private data class ScanState(val lastId: Long, val baselined: Boolean)
 
@@ -193,7 +199,11 @@ object ScreenshotWatcher {
         runCatching {
             context.contentResolver.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.IS_PENDING),
+                arrayOf(
+                    MediaStore.Images.Media._ID,
+                    MediaStore.Images.Media.IS_PENDING,
+                    MediaStore.Images.Media.DISPLAY_NAME,
+                ),
                 selection,
                 args,
                 "${MediaStore.Images.Media._ID} ASC",
@@ -201,10 +211,12 @@ object ScreenshotWatcher {
                 while (cursor.moveToNext() && result.size < MAX_SCAN_BATCH) {
                     val id = cursor.getLong(0)
                     val pending = cursor.getInt(1) == 1
+                    val displayName = cursor.getString(2).orEmpty()
                     result += Shot(
                         id = id,
                         uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString()),
                         pending = pending,
+                        displayName = displayName,
                     )
                 }
             }

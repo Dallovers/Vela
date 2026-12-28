@@ -61,6 +61,42 @@ object SensitiveAppShield {
     /** Floating overlays (mascot, secondary preview) should auto-hide over protected apps. */
     fun shouldAutoHideOverlay(packageName: String): Boolean = isProtectedFromAutomation(packageName)
 
+    /**
+     * Transient system/IME windows (status bar, notification shade, soft keyboard, volume UI)
+     * that frequently fire AccessibilityEvents while the user is still inside WeChat or a banking app.
+     * These must never clear the protected-foreground latch or re-show overlays over WeChat.
+     */
+    fun isTransientSystemPackage(packageName: String): Boolean {
+        val pkg = packageName.trim().lowercase(Locale.ROOT)
+        if (pkg.isEmpty()) return true
+        if (pkg == "com.android.systemui" || pkg == "android") return true
+        return pkg.contains("inputmethod") ||
+            pkg.contains("keyboard") ||
+            pkg.contains(".ime") ||
+            pkg.endsWith("ime") ||
+            pkg.contains("gboard") ||
+            pkg.contains("sogou") ||
+            pkg.contains("baidu.input") ||
+            pkg.contains("iflytek.inputmethod")
+    }
+
+    /**
+     * Detects screenshots taken inside WeChat or payment/banking apps from OEM screenshot filenames
+     * (e.g. ColorOS `Screenshot_2026-12-27-19-54-00-12_com.tencent.mm.jpg`), so ScreenshotWatcher
+     * never decodes, OCRs, or uploads them to remote vision APIs.
+     */
+    fun isProtectedScreenshotFilename(displayName: String): Boolean {
+        val name = displayName.trim()
+        if (name.isEmpty()) return false
+        val lower = name.lowercase(Locale.ROOT)
+        if (PROTECTED_PACKAGE_KEYWORDS.any { lower.contains(it) }) return true
+        return lower.contains("wechat") ||
+            name.contains("微信") ||
+            name.contains("支付宝") ||
+            name.contains("云闪付") ||
+            name.contains("银行")
+    }
+
     /** Matches a saved [com.dallovers.phoneagent.memory.AppSafetyRule] for WeChat or payment/banking apps. */
     fun isProtectedRule(appName: String, packageHint: String): Boolean {
         if (isProtectedFromAutomation(packageHint)) return true

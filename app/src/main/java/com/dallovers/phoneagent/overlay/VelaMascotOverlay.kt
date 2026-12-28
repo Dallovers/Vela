@@ -283,7 +283,7 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
     // ---------------------------------------------------------------------
 
     private fun showMascot() {
-        if (!attached || mascotView != null || !settingsEnabled) return
+        if (!attached || mascotView != null || !settingsEnabled || suppressedByProtectedApp) return
         val view = MascotView(service)
         val bounds = wm.currentWindowMetrics.bounds
         val params = WindowManager.LayoutParams(
@@ -443,6 +443,7 @@ class VelaMascotOverlay(private val service: AccessibilityService) {
                 if (window.id == activeWindowId) return@forEach
                 val root = window.root ?: return@forEach
                 val pkg = root.packageName?.toString().orEmpty()
+                if (SensitiveAppShield.isProtectedFromAutomation(pkg)) return@forEach
                 if (activePkg.isNotEmpty() && pkg != activePkg) return@forEach
                 roots += root
             }

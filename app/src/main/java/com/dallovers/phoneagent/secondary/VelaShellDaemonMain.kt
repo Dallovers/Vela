@@ -48,9 +48,12 @@ class VelaShellDaemonMain private constructor(
     private var managedOverlayDisplayId: Int? = null
     @Volatile
     private var running = true
+    @Volatile
+    private var lastActivityAtMs = System.currentTimeMillis()
 
     fun startServerThread() {
         reapStaleSiblingDaemonsLocked()
+        startOrphanDisplayWatchdogThread()
         Thread({
             var server: ServerSocket? = null
             try {
@@ -93,6 +96,7 @@ class VelaShellDaemonMain private constructor(
         if (!constantTimeEquals(authToken, providedToken)) {
             return JSONObject().put("ok", false).put("error", "unauthorized")
         }
+        lastActivityAtMs = System.currentTimeMillis()
         val op = req.optString("op", "")
         return when (op) {
             "ping" -> JSONObject()
@@ -221,24 +225,8 @@ class VelaShellDaemonMain private constructor(
                     return created
                 }
             }
-
-            // Fallback: system overlay secondary display if direct trusted VirtualDisplay is rejected.
-            val spec = "${safeWidth}x${safeHeight}/$safeDpi"
-            val beforeIds = dm?.displays?.map { it.displayId }?.toSet().orEmpty()
-            val result = runAllowlistedCommand(SecondaryShellCommandPolicy.buildOverlayCreateCommand(spec))
-            if (result.exitCode == 0 && dm != null) {
-                val deadline = System.currentTimeMillis() + 2500L
-                while (System.currentTimeMillis() < deadline) {
-                    val added = dm.displays.firstOrNull {
-                        it.displayId != Display.DEFAULT_DISPLAY && it.isValid && it.displayId !in beforeIds
-                    }
-                    if (added != null) {
-                        managedOverlayDisplayId = added.displayId
-                        return added.displayId
-                    }
-                    runCatching { Thread.sleep(150) }
-                }
-            }
+            // Do NOT fall back to persistent global `overlay_display_devices` (Developer Options
+            // simulated display), which survives app uninstall and triggers WeChat FLAG_SECURE.
             return -1
         }
     }
@@ -393,6 +381,47 @@ class VelaShellDaemonMain private constructor(
         return reaped
     }
 
+    /**
+     * Dead-man's-switch watchdog: if Vela crashes, is swiped away, or is uninstalled — or if
+     * a virtual display sits idle for > 90s without an RPC heartbeat — immediately release the
+     * VirtualDisplay so no orphan display can ever linger and trigger WeChat screenshot blocking.
+     */
+    private fun startOrphanDisplayWatchdogThread() {
+        Thread({
+            while (running) {
+                runCatching { Thread.sleep(ORPHAN_WATCHDOG_POLL_MS) }
+                if (!running) break
+                val hasActiveDisplay = synchronized(lock) {
+                    virtualDisplay != null || managedOverlayDisplayId != null
+                }
+                if (!hasActiveDisplay) continue
+                val idleTooLong = (System.currentTimeMillis() - lastActivityAtMs) >= ORPHAN_DISPLAY_IDLE_TIMEOUT_MS
+                val hostDead = !isHostAppProcessAlive()
+                if (idleTooLong || hostDead) {
+                    synchronized(lock) {
+                        releaseVirtualDisplayLocked()
+                        if (managedOverlayDisplayId != null) {
+                            runAllowlistedCommand(SecondaryShellCommandPolicy.buildOverlayDestroyCommand())
+                            managedOverlayDisplayId = null
+                        }
+                    }
+                }
+            }
+        }, "VelaOrphanDisplayWatchdog").apply { isDaemon = true }.start()
+    }
+
+    private fun isHostAppProcessAlive(): Boolean {
+        return runCatching {
+            File("/proc").listFiles()?.any { entry ->
+                if (entry.name.toIntOrNull() == null) return@any false
+                val cmdline = runCatching {
+                    File(entry, "cmdline").readText().replace('\u0000', ' ').trim()
+                }.getOrDefault("")
+                cmdline == HOST_APP_PACKAGE || cmdline.startsWith("$HOST_APP_PACKAGE:")
+            } == true
+        }.getOrDefault(true)
+    }
+
     private fun resolveDisplayManager(): DisplayManager? =
         shellContext?.getSystemService(DisplayManager::class.java)
 
@@ -430,6 +459,9 @@ class VelaShellDaemonMain private constructor(
         private const val FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS = 1 shl 9
         private const val FLAG_TRUSTED = 1 shl 10
         private const val KEYCODE_PASTE = 279
+        private const val HOST_APP_PACKAGE = "com.dallovers.phoneagent"
+        private const val ORPHAN_WATCHDOG_POLL_MS = 10_000L
+        private const val ORPHAN_DISPLAY_IDLE_TIMEOUT_MS = 90_000L
 
         @JvmStatic
         fun main(args: Array<String>) {

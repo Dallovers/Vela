@@ -52,6 +52,8 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val taskQueueMutex = Mutex()
     private var idleDestroyJob: Job? = null
+    @Volatile
+    private var protectedForegroundActive = false
 
     val shizukuBridge = ShizukuSecondaryBridge(appContext) { refreshEnvironment() }
 
@@ -124,6 +126,11 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     ): Result<String> {
         val runner = taskRunner
             ?: return Result.failure(IllegalStateException("副屏执行引擎尚未绑定控制器"))
+        if (protectedForegroundActive) {
+            val msg = "当前正在使用微信或金融应用，为保护账号安全已暂停后台副屏任务"
+            _snapshot.update { it.copy(notice = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
         if (!targetPackage.isNullOrBlank() && SensitiveAppShield.isProtectedFromAutomation(targetPackage)) {
             val msg = SensitiveAppShield.blockReasonFor(targetPackage)
             _snapshot.update { it.copy(notice = msg) }
@@ -234,6 +241,11 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     }
 
     suspend fun createWirelessDisplay(): Result<SecondaryDisplayStatus> {
+        if (protectedForegroundActive) {
+            val msg = "当前正在使用微信或金融应用，为保护账号安全已暂停创建后台副屏"
+            _snapshot.update { it.copy(notice = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
         idleDestroyJob?.cancel()
         val profile = _snapshot.value.selectedProfile
         _snapshot.update { it.copy(notice = "正在创建后台副屏（${profile.specString}）…") }
@@ -286,6 +298,10 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
      * Runs on engine scope so temporary display removal during handover never cancels recreation.
      */
     fun requestReclaimOrphanedWirelessDisplay(orphanDisplayId: Int): Boolean {
+        if (protectedForegroundActive) {
+            scope.launch { runCatching { shizukuBridge.destroyVirtualDisplay(orphanDisplayId) } }
+            return false
+        }
         if (reclaimJob?.isActive == true) return true
         idleDestroyJob?.cancel()
         reclaimJob = scope.launch {
@@ -460,19 +476,35 @@ class SecondaryDisplayEngine(context: Context) : SecondaryDisplayExecutor {
     }
 
     /**
-     * Immediately tears down any idle Vela-managed virtual display when the user enters
-     * WeChat or a payment/banking app so no lingering VirtualDisplay triggers FLAG_SECURE.
+     * Unconditionally tears down any Vela-managed virtual display when the user enters
+     * WeChat or a payment/banking app — even if a background task is running or queued —
+     * so no active VirtualDisplay can ever trigger WeChat FLAG_SECURE / risk control.
      */
     fun onSensitiveForegroundAppEntered(packageName: String) {
         if (!SensitiveAppShield.isProtectedFromAutomation(packageName)) return
+        protectedForegroundActive = true
+        idleDestroyJob?.cancel()
         val snap = _snapshot.value
-        if (!snap.runningTask && snap.queuedTasks == 0 && snap.displayStatus.managedByVela) {
-            idleDestroyJob?.cancel()
+        if (snap.runningTask) {
+            val msg = "检测到你切换到了微信或金融应用，为保护账号安全已立即暂停并关闭后台副屏。"
+            _snapshot.update { it.copy(notice = msg, runningTask = false, activeDisplayId = null, miniPreviewVisible = false) }
+            onDisplayLostCallback?.invoke(msg)
+        }
+        if (snap.displayStatus.managedByVela || snap.shizuku.managedDisplayId != null) {
             scope.launch {
                 runCatching { destroyWirelessDisplay() }
             }
         }
     }
+
+    /** Clears the protected-foreground latch only when a real non-system, non-IME app enters foreground. */
+    fun onNonSensitiveForegroundAppEntered(packageName: String) {
+        if (SensitiveAppShield.isProtectedFromAutomation(packageName)) return
+        if (SensitiveAppShield.isTransientSystemPackage(packageName)) return
+        protectedForegroundActive = false
+    }
+
+    fun isProtectedForegroundActive(): Boolean = protectedForegroundActive
 
     fun getPreferredOverlayWidthDp(): Int =
         SecondaryResizeCalculator.clampWidthDp(prefs.getInt(KEY_OVERLAY_WIDTH_DP, SecondaryResizeCalculator.COMPACT_WIDTH_DP))
