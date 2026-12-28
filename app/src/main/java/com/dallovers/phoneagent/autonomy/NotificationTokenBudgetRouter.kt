@@ -259,14 +259,30 @@ class NotificationTemplateRenderer {
         val title = cleanCopy(signal.title, 48)
         val body = cleanCopy(signal.content, 120)
         val text = "$title $body"
+        val formatted = NotificationExcerptFormatter().format(
+            appName = signal.sourceLabel.ifBlank { signal.sourceApp },
+            packageName = signal.sourceApp,
+            title = signal.title,
+            content = signal.content,
+        )
+        val realExcerpt = formatted.excerpt.take(MAX_CARD_BODY)
+        if (formatted.isCollapsedNotice) {
+            return LocalTemplateCard(
+                kind = LocalTemplateKind.GENERAL,
+                title = cleanCopy(formatted.headline, 8).ifBlank { "新消息" },
+                body = realExcerpt.ifBlank { "这条通知内容被折叠了。" },
+                actionHint = "看详情",
+            )
+        }
 
         val pickup = ExpressPickupExtractor().parse(signal.content.ifBlank { signal.title }).pickup
         if (pickup != null && pickup.pickupCode.isNotBlank()) {
             val where = if (pickup.station.isBlank()) "" else "，在${cleanCopy(pickup.station, 24)}"
+            val fallback = "取件码 ${pickup.pickupCode}$where。"
             return LocalTemplateCard(
                 kind = LocalTemplateKind.EXPRESS_PICKUP,
                 title = "快递到了",
-                body = "取件码 ${pickup.pickupCode}$where。",
+                body = if (realExcerpt.contains(pickup.pickupCode)) realExcerpt else fallback,
                 actionHint = "记下",
             )
         }
@@ -274,10 +290,11 @@ class NotificationTemplateRenderer {
         if (COURSE_HINTS.any { text.contains(it, ignoreCase = true) }) {
             val time = firstMatch(text, TIME_PATTERN) ?: firstMatch(text, RELATIVE_DAY_PATTERN)
             val what = if (title.isNotBlank()) title else "课程安排"
+            val fallback = if (time != null) "${time}前，$what。" else "$what。"
             return LocalTemplateCard(
                 kind = LocalTemplateKind.COURSE_ASSIGNMENT,
                 title = "待办",
-                body = if (time != null) "${time}前，$what。" else "$what。",
+                body = realExcerpt.ifBlank { fallback },
                 actionHint = "记下",
             )
         }
@@ -285,20 +302,20 @@ class NotificationTemplateRenderer {
         if (SCHEDULE_HINTS.any { text.contains(it, ignoreCase = true) }) {
             val time = firstMatch(text, TIME_PATTERN) ?: firstMatch(text, RELATIVE_DAY_PATTERN)
             val what = if (title.isBlank()) "有个安排" else title
+            val fallback = if (time != null) "${time}有$what。" else "$what。"
             return LocalTemplateCard(
                 kind = LocalTemplateKind.SCHEDULE_REMINDER,
                 title = "日程",
-                body = if (time != null) "${time}有$what。" else "$what。",
+                body = realExcerpt.ifBlank { fallback },
                 actionHint = "记下",
             )
         }
 
         if (CHAT_HINTS.any { text.contains(it, ignoreCase = true) }) {
-            val excerpt = body.ifBlank { title }
             return LocalTemplateCard(
                 kind = LocalTemplateKind.CHAT_DIGEST,
                 title = if (app.isNotBlank()) app else "新消息",
-                body = excerpt.take(54).ifBlank { "有新消息。" },
+                body = realExcerpt.ifBlank { "有新消息。" },
                 actionHint = "回复",
             )
         }
@@ -307,7 +324,7 @@ class NotificationTemplateRenderer {
             return LocalTemplateCard(
                 kind = LocalTemplateKind.WEB_WATCHDOG,
                 title = "有更新",
-                body = if (title.isNotBlank()) "$title：${body.take(54)}" else body.take(60),
+                body = realExcerpt.ifBlank { title.take(MAX_CARD_BODY) },
                 actionHint = "看变化",
             )
         }
@@ -315,8 +332,7 @@ class NotificationTemplateRenderer {
         return LocalTemplateCard(
             kind = LocalTemplateKind.GENERAL,
             title = if (app.isNotBlank()) app else if (title.isNotBlank()) title else "新消息",
-            body = if (title.isNotBlank() && body.isNotBlank() && title != body) "$title，${body.take(54)}" else
-                body.ifBlank { title }.ifBlank { "新消息。" },
+            body = realExcerpt.ifBlank { body.ifBlank { title }.ifBlank { "新消息。" } },
             actionHint = "记下",
         )
     }
@@ -338,6 +354,7 @@ class NotificationTemplateRenderer {
     private fun firstMatch(text: String, regex: Regex): String? = regex.find(text)?.value
 
     private companion object {
+        const val MAX_CARD_BODY = 60
         val PACKAGE_REGEX = Regex("""com\.[A-Za-z0-9_.]+""")
         val ENUM_REGEX = Regex("""\b[A-Z][A-Z0-9]{2,}_[A-Z0-9_]+\b""")
         val BRACKET_KEY_REGEX = Regex("""\[[A-Za-z0-9_]{2,}\]""")

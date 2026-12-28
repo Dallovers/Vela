@@ -24,6 +24,7 @@ object DeepSeekAuthProtocol {
     const val PATH_AUTH_CANCEL = "/auth-api/v0/dsh/auth_cancel"
     const val PATH_PROFILE = "/auth-api/v0/users/current"
     const val PATH_BALANCE = "/api/v0/users/get_user_summary"
+    const val FALLBACK_BALANCE_URL = "https://api.deepseek.com/user/balance"
     const val AUTHORIZE_PATH = "/dsh/authorize"
     const val AUTHORIZED_PATH = "/dsh/authorized"
     const val TOKEN_HEADER = "x-dsh-auth-token"
@@ -147,6 +148,9 @@ sealed class DeepSeekAuthResult<out T> {
         val unauthorized: Boolean = false,
     ) : DeepSeekAuthResult<Nothing>()
 }
+
+private fun DeepSeekBalance.hasWallets(): Boolean =
+    normalWallets.isNotEmpty() || bonusWallets.isNotEmpty()
 
 /** Builds the DeepSeek account OAuth/PKCE flow on an injectable HTTP boundary. */
 class DeepSeekAccountAuthClient(
@@ -317,22 +321,48 @@ class DeepSeekAccountAuthClient(
         }.getOrElse { DeepSeekAuthResult.Failure("账号资料读不出来，稍后再试") }
     }
 
-    /** `GET /api/v0/users/get_user_summary` — wallet decimal strings are kept verbatim. */
+    /**
+     * `GET /api/v0/users/get_user_summary` with automatic fallback to
+     * `https://api.deepseek.com/user/balance`. Wallet decimal strings are kept verbatim.
+     * Distinguishes expired login, empty balance response and network failure.
+     */
     fun fetchBalance(token: String): DeepSeekAuthResult<DeepSeekBalance> {
         if (token.isBlank()) return DeepSeekAuthResult.Failure("账号还没连上，请先登录", unauthorized = true)
-        val response = get(DeepSeekAuthProtocol.PATH_BALANCE, token)
-        val bizData = when (response) {
-            is DeepSeekAuthResult.Failure -> return response
-            is DeepSeekAuthResult.Success -> response.data
+        return when (val primary = get(DeepSeekAuthProtocol.PATH_BALANCE, token)) {
+            is DeepSeekAuthResult.Failure -> {
+                if (primary.unauthorized) primary else tryFallbackBalance(token)
+            }
+            is DeepSeekAuthResult.Success -> {
+                val parsed = parseBalanceFromSummary(primary.data)
+                if (parsed.hasWallets()) DeepSeekAuthResult.Success(parsed) else tryFallbackBalance(token)
+            }
         }
-        return runCatching {
-            DeepSeekAuthResult.Success(
-                DeepSeekBalance(
-                    normalWallets = findWallets(bizData, "normal_wallets"),
-                    bonusWallets = findWallets(bizData, "bonus_wallets"),
+    }
+
+    private fun tryFallbackBalance(token: String): DeepSeekAuthResult<DeepSeekBalance> {
+        val response = runCatching {
+            transport.request(
+                DeepSeekHttpRequest(
+                    method = "GET",
+                    url = DeepSeekAuthProtocol.FALLBACK_BALANCE_URL,
+                    headers = clientHeaders() + (DeepSeekAuthProtocol.TOKEN_HEADER to token),
                 ),
             )
-        }.getOrElse { DeepSeekAuthResult.Failure("余额暂时查不到，稍后再试") }
+        }.getOrElse { return DeepSeekAuthResult.Failure("暂时连不上账号服务，稍后再试") }
+        if (response.statusCode == 401) {
+            return DeepSeekAuthResult.Failure("登录已经过期，请重新连一下", unauthorized = true)
+        }
+        if (response.statusCode !in 200..299) {
+            return DeepSeekAuthResult.Failure("暂未返回余额，稍后再试")
+        }
+        val root = runCatching { JSONObject(response.body) }.getOrNull()
+            ?: return DeepSeekAuthResult.Failure("暂未返回余额，稍后再试")
+        if (root.optInt("code", -1) == DeepSeekAuthProtocol.INVALID_AUTHORIZATION_CODE) {
+            return DeepSeekAuthResult.Failure("登录已经过期，请重新连一下", unauthorized = true)
+        }
+        val parsed = parseBalanceFromSummary(root)
+        return if (parsed.hasWallets()) DeepSeekAuthResult.Success(parsed)
+        else DeepSeekAuthResult.Failure("暂未返回余额，稍后再试")
     }
 
     private fun post(path: String, body: String, headers: Map<String, String>): DeepSeekAuthResult<JSONObject> =
@@ -430,10 +460,18 @@ class DeepSeekAccountAuthClient(
 
         private fun findWrappers(root: JSONObject): List<JSONObject> {
             val wrappers = mutableListOf(root)
-            for (key in listOf("data", "biz_data", "user", "profile", "id_profile", "account")) {
+            val outerKeys = listOf(
+                "data", "biz_data", "user", "profile", "id_profile", "account",
+                "user_info", "wallet_info", "summary", "balance", "result",
+            )
+            val innerKeys = listOf(
+                "data", "biz_data", "profile", "id_profile", "user",
+                "user_info", "wallet_info", "wallets", "summary",
+            )
+            for (key in outerKeys) {
                 val nested = root.optJSONObject(key) ?: continue
                 wrappers.add(nested)
-                for (inner in listOf("data", "biz_data", "profile", "id_profile", "user")) {
+                for (inner in innerKeys) {
                     nested.optJSONObject(inner)?.let { wrappers.add(it) }
                 }
             }
@@ -461,6 +499,62 @@ class DeepSeekAccountAuthClient(
                 return result
             }
             return emptyMap()
+        }
+
+        private fun putDecimal(target: MutableMap<String, String>, currency: String, raw: String, overwrite: Boolean) {
+            val code = currency.trim()
+            val value = raw.trim()
+            if (code.isEmpty() || !DECIMAL_REGEX.matches(value)) return
+            if (overwrite || !target.containsKey(code)) target[code] = value
+        }
+
+        private fun putWalletMap(
+            obj: JSONObject?,
+            target: MutableMap<String, String>,
+            overwrite: Boolean,
+        ) {
+            if (obj == null) return
+            for (currency in obj.keys()) {
+                putDecimal(target, currency, obj.optString(currency), overwrite)
+            }
+        }
+
+        /** Tolerates platform summary envelopes and the plain api.deepseek.com/user/balance shape. */
+        private fun parseBalanceFromSummary(root: JSONObject): DeepSeekBalance {
+            val normal = LinkedHashMap<String, String>()
+            val bonus = LinkedHashMap<String, String>()
+            val wrappers = findWrappers(root)
+
+            // 1. Explicit normal_wallets / bonus_wallets objects (highest priority).
+            for (wrapper in wrappers) {
+                putWalletMap(wrapper.optJSONObject("normal_wallets"), normal, overwrite = true)
+                putWalletMap(wrapper.optJSONObject("bonus_wallets"), bonus, overwrite = true)
+            }
+            // 2. Generic wallets object: nested normal/bonus buckets or direct currency values.
+            for (wrapper in wrappers) {
+                val wallets = wrapper.optJSONObject("wallets") ?: continue
+                putWalletMap(wallets.optJSONObject("normal"), normal, overwrite = false)
+                putWalletMap(wallets.optJSONObject("normal_wallets"), normal, overwrite = false)
+                putWalletMap(wallets.optJSONObject("bonus"), bonus, overwrite = false)
+                putWalletMap(wallets.optJSONObject("bonus_wallets"), bonus, overwrite = false)
+                putWalletMap(wallets, normal, overwrite = false)
+            }
+            // 3. balance_infos array with currency / total_balance / granted_balance / topped_up_balance.
+            for (wrapper in wrappers) {
+                val infos = wrapper.optJSONArray("balance_infos") ?: continue
+                for (i in 0 until infos.length()) {
+                    val item = infos.optJSONObject(i) ?: continue
+                    val currency = item.optString("currency").ifBlank { item.optString("currency_unit") }
+                    if (currency.isBlank()) continue
+                    val toppedUp = item.optString("topped_up_balance").trim()
+                    val total = item.optString("total_balance").trim()
+                    val granted = item.optString("granted_balance").trim()
+                    val normalValue = listOf(toppedUp, total).firstOrNull { DECIMAL_REGEX.matches(it) }.orEmpty()
+                    putDecimal(normal, currency, normalValue, overwrite = false)
+                    putDecimal(bonus, currency, granted, overwrite = false)
+                }
+            }
+            return DeepSeekBalance(normalWallets = normal, bonusWallets = bonus)
         }
 
         private fun parseProfile(root: JSONObject): DeepSeekUserProfile = DeepSeekUserProfile(
