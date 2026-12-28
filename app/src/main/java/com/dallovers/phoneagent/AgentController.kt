@@ -110,6 +110,16 @@ class AgentController(
     private var reminderJob: Job? = null
     private val returnToChatAfterPhone = mutableSetOf<String>()
     private var pendingPhoneHandoff: Pair<String, ModelSettings>? = null
+    private data class DeferredAfterProtectedTask(
+        val request: String,
+        val context: String,
+        val forceChannel: ExecutionChannel?,
+        val enqueuedAtMs: Long,
+        val onCompleted: (ProactivePhoneOutcome) -> Unit,
+    )
+    @Volatile
+    private var deferredAfterProtectedTask: DeferredAfterProtectedTask? = null
+    private var deferredDispatchJob: Job? = null
     /** 界面是否在前台。只有前台且正看着这条会话时才不打扰。 */
     private var foreground = false
     /** 应用内通知开关，默认开。关掉后两类通知都不发，系统权限本身不动。 */
@@ -1617,6 +1627,84 @@ class AgentController(
         return awaitProactivePhoneTask(session.id, task.id, onQuestion, readOnlyRecon = readOnlyRecon)
     }
 
+    /** True when WeChat or a protected financial app is currently in foreground (anti-risk guard). */
+    fun isProtectedAppInForeground(): Boolean {
+        val svc = service ?: return false
+        return svc.isProtectedForegroundActive()
+    }
+
+    /**
+     * Queues a non-WeChat phone task triggered from WeChat OpenClaw (or another background bridge).
+     * - If WeChat/finance is currently foreground, DOES NOT touch screen or virtual display; waits
+     *   safely until [onProtectedForegroundExited] fires, then executes and invokes [onCompleted].
+     * - If no protected app is foreground, executes immediately on [forceChannel] (or preferred).
+     * Returns `true` when deferred (waiting to exit WeChat), `false` when started immediately.
+     */
+    fun enqueuePhoneTaskAfterLeavingProtectedApp(
+        request: String,
+        context: String = "",
+        forceChannel: ExecutionChannel? = null,
+        onCompleted: (ProactivePhoneOutcome) -> Unit,
+    ): Boolean {
+        val clean = request.trim()
+        if (clean.isEmpty()) {
+            onCompleted(ProactivePhoneOutcome.Failed("没说要我做什么"))
+            return false
+        }
+        if (SensitiveAppShield.isProtectedFromAutomation(clean) ||
+            clean.contains("微信") || clean.contains("WeChat", ignoreCase = true)
+        ) {
+            onCompleted(ProactivePhoneOutcome.Failed("为防微信与金融风控，Vela 不会自动操作微信或金融应用"))
+            return false
+        }
+        if (isProtectedAppInForeground()) {
+            deferredAfterProtectedTask = DeferredAfterProtectedTask(
+                request = clean,
+                context = context,
+                forceChannel = forceChannel,
+                enqueuedAtMs = System.currentTimeMillis(),
+                onCompleted = onCompleted,
+            )
+            log("已登记离微信自动执行任务：${clean.take(40)}（等待切出微信）")
+            return true
+        }
+        scope.launch {
+            val outcome = executeProactivePhoneTask(
+                request = clean,
+                context = context,
+                forceChannel = forceChannel,
+            )
+            onCompleted(outcome)
+        }
+        return false
+    }
+
+    /** Called by [PhoneAccessibilityService] when the owner switches out of WeChat/protected apps. */
+    internal fun onProtectedForegroundExited(newPackage: String) {
+        if (SensitiveAppShield.isProtectedFromAutomation(newPackage)) return
+        val pending = deferredAfterProtectedTask ?: return
+        val expired = System.currentTimeMillis() - pending.enqueuedAtMs > DEFERRED_PROTECTED_TASK_TTL_MS
+        if (expired) {
+            deferredAfterProtectedTask = null
+            pending.onCompleted(ProactivePhoneOutcome.Failed("等待切出微信已超时，如需继续请再发一次指令"))
+            return
+        }
+        if (deferredDispatchJob?.isActive == true) return
+        deferredDispatchJob = scope.launch {
+            delay(650)
+            if (isProtectedAppInForeground()) return@launch
+            val task = deferredAfterProtectedTask ?: return@launch
+            deferredAfterProtectedTask = null
+            log("已检测到切出受保护应用（当前：$newPackage），开始自动执行队列任务：${task.request.take(40)}")
+            val outcome = executeProactivePhoneTask(
+                request = task.request,
+                context = task.context,
+                forceChannel = task.forceChannel,
+            )
+            task.onCompleted(outcome)
+        }
+    }
+
     private suspend fun awaitProactivePhoneTask(
         sessionId: String,
         taskId: String,
@@ -1851,3 +1939,6 @@ private const val PROACTIVE_CHAT_TASK_ID = "proactive-chat"
 
 /** How long a Proactive Chat phone task waits for a resumed run after the owner answers. */
 private const val QUESTION_RESUME_WAIT_MS = 6_000L
+
+/** Maximum wait window for a WeChat-OpenClaw deferred phone task before expiring cleanly. */
+private const val DEFERRED_PROTECTED_TASK_TTL_MS = 10 * 60 * 1_000L

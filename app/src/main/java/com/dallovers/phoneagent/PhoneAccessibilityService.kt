@@ -172,10 +172,12 @@ class PhoneAccessibilityService : AccessibilityService() {
             if (!isRealAppSwitch) return
             inProtectedForeground = false
             secondaryEngine.onNonSensitiveForegroundAppEntered(pkg)
+            controller.onProtectedForegroundExited(pkg)
         } else if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             !SensitiveAppShield.isTransientSystemPackage(pkg)
         ) {
             secondaryEngine.onNonSensitiveForegroundAppEntered(pkg)
+            controller.onProtectedForegroundExited(pkg)
         }
         runCatching { mascotOverlay.setSuppressedByProtectedApp(false) }
         questionOverlay.render(controller.state.value)
@@ -254,6 +256,9 @@ class PhoneAccessibilityService : AccessibilityService() {
         }
         return display.rotation
     }
+
+    fun isProtectedForegroundActive(): Boolean =
+        inProtectedForeground || SensitiveAppShield.isProtectedFromAutomation(foregroundPackage().orEmpty())
 
     fun foregroundPackage(displayId: Int = Display.DEFAULT_DISPLAY): String? =
         applicationRoot(displayId)?.packageName?.toString()
