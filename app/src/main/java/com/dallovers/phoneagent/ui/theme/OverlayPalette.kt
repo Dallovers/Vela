@@ -20,6 +20,8 @@ data class VelaOverlayPalette(
     val mintContainer: Int,
     val onMintContainer: Int,
     val brandPrimary: Int,
+    val accentBlue: Int,
+    val statusOnline: Int,
     val cardBorder: Int,
 )
 
@@ -34,7 +36,9 @@ fun VelaExtendedColors.toOverlayPalette(): VelaOverlayPalette = VelaOverlayPalet
     mintContainer = mintContainer.toArgb(),
     onMintContainer = onMintContainer.toArgb(),
     brandPrimary = brandPrimary.toArgb(),
-    cardBorder = (if (isDark) mintPulse.copy(alpha = 0.45f) else outlineSubtle).toArgb(),
+    accentBlue = accentBlue.toArgb(),
+    statusOnline = statusOnline.toArgb(),
+    cardBorder = outlineSubtle.toArgb(),
 )
 
 fun overlayPalette(dark: Boolean): VelaOverlayPalette =

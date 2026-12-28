@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -76,10 +77,12 @@ import com.dallovers.phoneagent.secondary.ExecutionChannel
 import com.dallovers.phoneagent.secondary.SecondaryDisplayEngine
 import com.dallovers.phoneagent.secondary.SecondaryPeekBottomSheet
 import com.dallovers.phoneagent.ui.components.LocalQuickPermissionShellBridge
-import com.dallovers.phoneagent.ui.components.VelaBottomNavBar
+import com.dallovers.phoneagent.ui.components.VelaActionSheet
 import com.dallovers.phoneagent.ui.components.VelaCard
+import com.dallovers.phoneagent.ui.components.VelaFloatingGlassNavBar
 import com.dallovers.phoneagent.ui.components.VelaNavDestination
 import com.dallovers.phoneagent.ui.components.VelaSecondaryBanner
+import com.dallovers.phoneagent.ui.components.VelaSheetAction
 import com.dallovers.phoneagent.ui.control.PhoneControlScreen
 import com.dallovers.phoneagent.ui.demo.VelaDemoPlaybook
 import com.dallovers.phoneagent.ui.demo.VelaDemoStudioSheet
@@ -485,17 +488,25 @@ private fun AgentScreen(
 
     VelaTheme(darkTheme = useDark) {
         val colors = VelaThemeTokens.colors
-        if (deleteIds.isNotEmpty()) AlertDialog(
-            onDismissRequest = { deleteIds = emptySet() },
-            title = { Text("删除 ${deleteIds.size} 个对话？") },
-            text = { Text("会删除所选对话的消息、问题和进度，文件夹里的文件会保留。") },
-            confirmButton = {
-                TextButton(onClick = { controller.deleteSessions(deleteIds); selectedIds = selectedIds - deleteIds; deleteIds = emptySet() }) {
-                    Text("删除", color = colors.danger)
-                }
-            },
-            dismissButton = { TextButton(onClick = { deleteIds = emptySet() }) { Text("取消") } },
-        )
+        if (deleteIds.isNotEmpty()) {
+            val idsToDelete = deleteIds
+            VelaActionSheet(
+                title = "删除 ${idsToDelete.size} 个对话？",
+                message = "所选对话的消息与进度将被清除，文件夹里的文件会保留。",
+                actions = listOf(
+                    VelaSheetAction(
+                        label = "删除所选对话",
+                        destructive = true,
+                        onClick = {
+                            controller.deleteSessions(idsToDelete)
+                            selectedIds = selectedIds - idsToDelete
+                            deleteIds = emptySet()
+                        },
+                    ),
+                ),
+                onDismiss = { deleteIds = emptySet() },
+            )
+        }
         if (workspacePicker) WorkspacePickerSheet(controller, state, onDismiss = { workspacePicker = false })
         if (showDemoStudio) {
             VelaDemoStudioSheet(
@@ -738,7 +749,11 @@ private fun AgentScreen(
                         label = "vela_route_transition",
                     ) { currentRoute ->
                         when (currentRoute) {
-                        VelaRoute.CHAT -> Column(Modifier.fillMaxSize()) {
+                        VelaRoute.CHAT -> Column(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(bottom = if (!imeVisible) 82.dp else 0.dp),
+                        ) {
                             SessionWorkspace(
                                 controller = controller,
                                 state = state,
@@ -763,7 +778,12 @@ private fun AgentScreen(
                             )
                         }
 
-                        VelaRoute.PROACTIVE -> ProactiveHubScreen(
+                        VelaRoute.PROACTIVE -> Box(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(bottom = if (!imeVisible) 82.dp else 0.dp),
+                        ) {
+                            ProactiveHubScreen(
                             store = proactiveStore,
                             secondaryStatus = secondaryStatus,
                             onExecuteProposal = { proposal -> sendProactivePrompt(proposal.recommendedPrompt, ConversationMode.PHONE) },
@@ -797,6 +817,7 @@ private fun AgentScreen(
                             onOpenNotifyApps = { navigateTo(VelaRoute.NOTIFY_APPS); envTick++ },
                             controller = controller,
                         )
+                        }
 
                         VelaRoute.CONTROL -> PhoneControlScreen(
                             controller = controller,
@@ -958,34 +979,39 @@ private fun AgentScreen(
                         VelaRoute.WORKSPACES -> WorkspaceSettingsScreen(controller = controller, state = state)
                         }
                     }
-                }
 
-                // Bottom 4-Tab Bar (auto-hidden when keyboard is open or inside sub-pages)
-                if (route.isPrimaryTab && !imeVisible) {
-                    VelaBottomNavBar(
-                        destinations = listOf(
-                            VelaNavDestination(VelaRoute.CHAT.id, "对话", "chat"),
-                            VelaNavDestination(VelaRoute.PROACTIVE.id, "主动", "spark", badgeCount = proactiveSnapshot.pendingProposals.size),
-                            VelaNavDestination(VelaRoute.FILES.id, "文件", "folder"),
-                            VelaNavDestination(VelaRoute.SETTINGS.id, "设置", "settings"),
-                        ),
-                        selectedId = route.id,
-                        onSelect = { targetId ->
-                            if (!filesDirty) {
-                                if (targetId == VelaRoute.CHAT.id && routeId == VelaRoute.CHAT.id) {
-                                    val current = state.sessions.firstOrNull { it.id == state.selectedSessionId }
-                                    if (current?.fileChatDirectory != null && current.messages.isEmpty() && current.tasks.isEmpty()) {
-                                        controller.deleteSession(current.id)
-                                        controller.selectSession(null)
+                    // Floating Liquid Glass 4-Tab Nav Bar (overlay so content naturally scrolls beneath)
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = route.isPrimaryTab && !imeVisible,
+                        enter = fadeIn(animationSpec = tween(durationMillis = 180)),
+                        exit = fadeOut(animationSpec = tween(durationMillis = 140)),
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    ) {
+                        VelaFloatingGlassNavBar(
+                            destinations = listOf(
+                                VelaNavDestination(VelaRoute.CHAT.id, "对话", "chat"),
+                                VelaNavDestination(VelaRoute.PROACTIVE.id, "主动", "spark", badgeCount = proactiveSnapshot.pendingProposals.size),
+                                VelaNavDestination(VelaRoute.FILES.id, "文件", "folder"),
+                                VelaNavDestination(VelaRoute.SETTINGS.id, "设置", "settings"),
+                            ),
+                            selectedId = route.id,
+                            onSelect = { targetId ->
+                                if (!filesDirty) {
+                                    if (targetId == VelaRoute.CHAT.id && routeId == VelaRoute.CHAT.id) {
+                                        val current = state.sessions.firstOrNull { it.id == state.selectedSessionId }
+                                        if (current?.fileChatDirectory != null && current.messages.isEmpty() && current.tasks.isEmpty()) {
+                                            controller.deleteSession(current.id)
+                                            controller.selectSession(null)
+                                        }
                                     }
+                                    routeId = targetId
+                                    if (targetId == VelaRoute.SETTINGS.id) envTick++
+                                } else {
+                                    Toast.makeText(context, "请先保存或放弃当前文件的修改", Toast.LENGTH_SHORT).show()
                                 }
-                                routeId = targetId
-                                if (targetId == VelaRoute.SETTINGS.id) envTick++
-                            } else {
-                                Toast.makeText(context, "请先保存或放弃当前文件的修改", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
             }
         }
