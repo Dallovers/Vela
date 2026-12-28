@@ -127,15 +127,15 @@ object AppAccessPolicyEngine {
 
         // 2. Owner explicitly forbade this app.
         if (level == AppAccessLevel.FORBIDDEN) {
-            return AppAccessVerdict.DENY to "这个应用已经被设为禁止，我不会碰它。"
+            return AppAccessVerdict.DENY to "已设为禁止"
         }
 
         // 3. Notification-only apps: passive listening is fine, anything else is denied.
         if (level == AppAccessLevel.NOTIFY_ONLY) {
             return if (action == AppAccessAction.LISTEN_NOTIFICATION) {
-                AppAccessVerdict.ALLOW to "只安静留意新消息，不会打开应用或消掉红点。"
+                AppAccessVerdict.ALLOW to "只留意消息，不消红点"
             } else {
-                AppAccessVerdict.DENY to "这个应用只允许留意消息，不会替你打开或操作。"
+                AppAccessVerdict.DENY to "只允许留意消息"
             }
         }
 
@@ -143,37 +143,37 @@ object AppAccessPolicyEngine {
         if (mode == GlobalAutonomyMode.STRICT) {
             return when (action) {
                 AppAccessAction.LISTEN_NOTIFICATION ->
-                    AppAccessVerdict.ALLOW to "只安静留意新消息，不打扰你，也不替你动手。"
+                    AppAccessVerdict.ALLOW to "只留意消息"
                 AppAccessAction.READ_SCREEN ->
-                    AppAccessVerdict.DENY to "现在设为严格模式，不会自动读屏，请你自己查看。"
+                    AppAccessVerdict.DENY to "严格模式，不读屏"
                 AppAccessAction.OPEN_AND_ACT, AppAccessAction.SENSITIVE_WRITE_OR_SEND ->
-                    AppAccessVerdict.ASK_USER to "现在设为严格模式，要动这个应用前我会先问你一声。"
+                    AppAccessVerdict.ASK_USER to "严格模式，操作前先问"
             }
         }
 
         // 5. Default / full-auto × ask-before-action / unlimited.
         if (level == AppAccessLevel.UNLIMITED) {
-            return AppAccessVerdict.ALLOW to "你已经允许这个应用放手去做。"
+            return AppAccessVerdict.ALLOW to "已允许"
         }
 
         // level == ASK_BEFORE_ACTION
         return when (action) {
             AppAccessAction.LISTEN_NOTIFICATION ->
-                AppAccessVerdict.ALLOW to "只安静留意新消息，不会替你动手。"
+                AppAccessVerdict.ALLOW to "只留意消息"
             AppAccessAction.READ_SCREEN ->
                 if (mode == GlobalAutonomyMode.FULL_AUTO) {
-                    AppAccessVerdict.ALLOW to "现在设为完全模式，按你的设置帮你看一眼。"
+                    AppAccessVerdict.ALLOW to "完全模式，可以看"
                 } else {
-                    AppAccessVerdict.ASK_USER to "要查看这个应用之前，我会先问你一声。"
+                    AppAccessVerdict.ASK_USER to "看之前先问你"
                 }
             AppAccessAction.OPEN_AND_ACT ->
                 if (mode == GlobalAutonomyMode.FULL_AUTO) {
-                    AppAccessVerdict.ALLOW to "现在设为完全模式，按你的设置帮你操作。"
+                    AppAccessVerdict.ALLOW to "完全模式，可以操作"
                 } else {
-                    AppAccessVerdict.ASK_USER to "要动这个应用之前，我会先问你一声。"
+                    AppAccessVerdict.ASK_USER to "操作前先问你"
                 }
             AppAccessAction.SENSITIVE_WRITE_OR_SEND ->
-                AppAccessVerdict.ASK_USER to "涉及发送或改动内容，无论什么模式都会先问你一声。"
+                AppAccessVerdict.ASK_USER to "发送或改动前先问你"
         }
     }
 }

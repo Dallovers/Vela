@@ -205,7 +205,7 @@ class NotificationTokenBudgetRouter(
             budgetStore?.recordSilentLocal(now)
             return TokenRouteResult(
                 decision = LlmRouteDecision.SILENT_LOCAL_ONLY,
-                reason = if (effective == NotificationDecision.AD_BLOCK) "推广消息先替你收起来了" else "先安静收着，不打断你",
+                reason = if (effective == NotificationDecision.AD_BLOCK) "收起推广" else "安静收着",
                 card = null,
                 estimatedTokensSaved = savedEstimate,
             )
@@ -220,7 +220,7 @@ class NotificationTokenBudgetRouter(
             if (recorded) {
                 return TokenRouteResult(
                     decision = LlmRouteDecision.USE_LLM,
-                    reason = "这条比较要紧，交给模型细看",
+                    reason = "要紧，细看",
                     estimatedTokensSaved = 0,
                     llmUsedRecorded = true,
                 )
@@ -230,7 +230,7 @@ class NotificationTokenBudgetRouter(
         budgetStore?.recordLocalTemplate(now)
         return TokenRouteResult(
             decision = LlmRouteDecision.USE_LOCAL_TEMPLATE,
-            reason = if (needsModel) "这次先用本地整理，不耗模型额度" else "这条本地就能说清楚，不用调用模型",
+            reason = if (needsModel) "本地整理" else "本地说清",
             card = renderer.render(signal),
             estimatedTokensSaved = savedEstimate,
         )
@@ -266,8 +266,8 @@ class NotificationTemplateRenderer {
             return LocalTemplateCard(
                 kind = LocalTemplateKind.EXPRESS_PICKUP,
                 title = "快递到了",
-                body = "取件码 ${pickup.pickupCode}$where，有空顺路取一下。",
-                actionHint = "记进取件清单",
+                body = "取件码 ${pickup.pickupCode}$where。",
+                actionHint = "记下",
             )
         }
 
@@ -276,20 +276,20 @@ class NotificationTemplateRenderer {
             val what = if (title.isNotBlank()) title else "课程安排"
             return LocalTemplateCard(
                 kind = LocalTemplateKind.COURSE_ASSIGNMENT,
-                title = "学习上的事",
-                body = if (time != null) "$what 要在${time}前处理，记得留点时间。" else "$what 有新安排，有空看一眼。",
-                actionHint = "记进今天的要事",
+                title = "待办",
+                body = if (time != null) "${time}前，$what。" else "$what。",
+                actionHint = "记下",
             )
         }
 
         if (SCHEDULE_HINTS.any { text.contains(it, ignoreCase = true) }) {
             val time = firstMatch(text, TIME_PATTERN) ?: firstMatch(text, RELATIVE_DAY_PATTERN)
+            val what = if (title.isBlank()) "有个安排" else title
             return LocalTemplateCard(
                 kind = LocalTemplateKind.SCHEDULE_REMINDER,
-                title = "日程提醒",
-                body = if (time != null) "${time}有${if (title.isBlank()) "个安排" else title}，别忘啦。" else
-                    "${if (title.isBlank()) "有个安排" else title}，有空看一下时间。",
-                actionHint = "放进今天的要事",
+                title = "日程",
+                body = if (time != null) "${time}有$what。" else "$what。",
+                actionHint = "记下",
             )
         }
 
@@ -297,27 +297,27 @@ class NotificationTemplateRenderer {
             val excerpt = body.ifBlank { title }
             return LocalTemplateCard(
                 kind = LocalTemplateKind.CHAT_DIGEST,
-                title = if (app.isNotBlank()) "$app 发来消息" else "有新消息",
-                body = if (excerpt.isNotBlank()) "说的是：${excerpt.take(54)}" else "有空回复一下。",
-                actionHint = "帮你拟一句回复",
+                title = if (app.isNotBlank()) app else "新消息",
+                body = excerpt.take(54).ifBlank { "有新消息。" },
+                actionHint = "回复",
             )
         }
 
         if (WATCHDOG_HINTS.any { text.contains(it, ignoreCase = true) }) {
             return LocalTemplateCard(
                 kind = LocalTemplateKind.WEB_WATCHDOG,
-                title = "你盯的东西有变化",
+                title = "有更新",
                 body = if (title.isNotBlank()) "$title：${body.take(54)}" else body.take(60),
-                actionHint = "看看详细变化",
+                actionHint = "看变化",
             )
         }
 
         return LocalTemplateCard(
             kind = LocalTemplateKind.GENERAL,
-            title = if (app.isNotBlank()) "$app 的新消息" else if (title.isNotBlank()) title else "一条新消息",
+            title = if (app.isNotBlank()) app else if (title.isNotBlank()) title else "新消息",
             body = if (title.isNotBlank() && body.isNotBlank() && title != body) "$title，${body.take(54)}" else
-                body.ifBlank { title }.ifBlank { "有空看一眼。" },
-            actionHint = "放进今天的要事",
+                body.ifBlank { title }.ifBlank { "新消息。" },
+            actionHint = "记下",
         )
     }
 

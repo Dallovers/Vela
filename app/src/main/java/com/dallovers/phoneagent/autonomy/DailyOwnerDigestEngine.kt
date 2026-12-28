@@ -61,7 +61,7 @@ class DailyOwnerDigestEngine(
         val tasks = priorityTasks(context)
         if (tasks.isEmpty()) {
             return polish(
-                "今天日程比较轻松，暂时没有快截止的事项，按自己的节奏来就好。",
+                "今天日程比较轻松，暂时没有快截止的事项。",
                 context,
             )
         }
@@ -88,9 +88,9 @@ class DailyOwnerDigestEngine(
             lines += shortenLine(line, 96)
         }
         val header = if (tasks.size == 1) {
-            "早安～今天有 1 件事想先提醒你："
+            "早安，今天 1 件事："
         } else {
-            "早安～今天有 ${tasks.size} 件事想先提醒你："
+            "早安，今天 ${tasks.size} 件事："
         }
         val fallback = listOf(header) + lines.take(2)
         return polish(clamp(fallback), context)
@@ -123,11 +123,11 @@ class DailyOwnerDigestEngine(
             if (firstTomorrow != null) {
                 append("，明天最早一件事是 **")
                     .append(formatClock(firstTomorrow.startMillis))
-                    .append("《").append(firstTomorrow.title).append("》**，建议早点休息")
+                    .append("《").append(firstTomorrow.title).append("》**")
             } else if (pending.isEmpty()) {
                 append("，早点休息，晚安")
             } else {
-                append("，忙完就早点休息")
+                append("，早点休息")
             }
             append("。")
         }
