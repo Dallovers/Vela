@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -96,17 +97,20 @@ import com.dallovers.phoneagent.ui.v05.MyWatchdogSheet
 import com.dallovers.phoneagent.ui.v05.V05Tag
 import com.dallovers.phoneagent.ui.v05.WatchdogCreateSheet
 import com.dallovers.phoneagent.v05.VelaV05Controller
+import com.dallovers.phoneagent.ui.components.ComposerAttachPill
 import com.dallovers.phoneagent.ui.components.ComposerAttachmentStrip
-import com.dallovers.phoneagent.ui.components.DeepSeekAccountSheet
 import com.dallovers.phoneagent.ui.components.GlobalAutonomySheet
-import com.dallovers.phoneagent.ui.components.TokenFocusSheet
-import com.dallovers.phoneagent.ui.components.VelaActionSheet
+import com.dallovers.phoneagent.ui.components.VelaExpandablePill
 import com.dallovers.phoneagent.ui.components.VelaFloatingToast
+import com.dallovers.phoneagent.ui.components.VelaFormSheet
 import com.dallovers.phoneagent.ui.components.VelaGlassCircleButton
 import com.dallovers.phoneagent.ui.components.VelaGlassPopover
 import com.dallovers.phoneagent.ui.components.VelaGlassPopoverItem
+import com.dallovers.phoneagent.ui.components.VelaHoldConfirmButton
+import com.dallovers.phoneagent.ui.components.VelaJellySwitch
 import com.dallovers.phoneagent.ui.components.VelaLiquidGlassSurface
-import com.dallovers.phoneagent.ui.components.VelaSheetAction
+import com.dallovers.phoneagent.ui.components.VelaMorphSubmitButton
+import com.dallovers.phoneagent.ui.components.VelaSubmitPhase
 import com.dallovers.phoneagent.ui.components.QuickPermission
 import com.dallovers.phoneagent.ui.components.ThinkingStatusRow
 import com.dallovers.phoneagent.ui.components.VelaCard
@@ -214,13 +218,10 @@ fun ProactiveHubScreen(
     var showRules by rememberSaveable { mutableStateOf(false) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
     var showAdShield by rememberSaveable { mutableStateOf(false) }
-    var showMascotSheet by rememberSaveable { mutableStateOf(false) }
-    var showWeChatBot by rememberSaveable { mutableStateOf(false) }
     var showCreateWatch by rememberSaveable { mutableStateOf(false) }
     var showMyWatch by rememberSaveable { mutableStateOf(false) }
     var createWatchSeed by rememberSaveable { mutableStateOf("") }
     var createReturnsToManage by rememberSaveable { mutableStateOf(false) }
-    var showLedger by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var confirmArchive by remember { mutableStateOf(false) }
@@ -238,14 +239,15 @@ fun ProactiveHubScreen(
     var proactiveAddSheet by remember { mutableStateOf(false) }
     var proactiveImporting by remember { mutableStateOf(false) }
     var previewAttachment by remember { mutableStateOf<TextAttachment?>(null) }
-    var showDeepSeek by remember { mutableStateOf(false) }
-    var showTokenPolicy by remember { mutableStateOf(false) }
-    /** Explicit「操作手机」mode: every outgoing instruction skips intent guessing and runs as a phone task. */
-    var phoneMode by rememberSaveable { mutableStateOf(false) }
-    /** v0.8:`+` popover → global autonomy sheet (same runtime as the chat composer pill). */
+    /** `+` popover → global autonomy sheet (same runtime as the chat composer pill). */
     var showGlobalAutonomy by remember { mutableStateOf(false) }
-    /** v0.8:`+` popover → explicit phone-task channel override ("main" / "secondary" / null = owner default). */
+    /**
+     * v0.9 `+` popover 执行通道（三选一）:
+     * "secondary" = 副屏不打扰 · "main" = 主屏执行 · "off" = 关闭操控 · null = 跟随主人的默认偏好.
+     */
     var phoneChannelOverride by rememberSaveable { mutableStateOf<String?>(null) }
+    /** v0.9: 执行通道在 `+` 弹层内的渐进式展开状态（VelaExpandablePill）。 */
+    var channelExpanded by remember { mutableStateOf(false) }
     val globalAutonomyMode by GlobalAutonomyRuntime.mode.collectAsStateWithLifecycle()
     var expandedMerges by remember { mutableStateOf(setOf<String>()) }
     var chipsDismissed by remember { mutableStateOf(setOf<String>()) }
@@ -289,13 +291,24 @@ fun ProactiveHubScreen(
     val quietNow = remember(now, quietHours) {
         ProactiveCategoryClassifier.inQuietHours(now, quietHours)
     }
-    val useSecondaryChannel = when (phoneChannelOverride) {
+    // v0.9 执行通道三态：副屏不打扰 / 主屏执行 / 关闭操控；未显式选过时按主人的默认偏好显示。
+    val channelChoice = when (phoneChannelOverride) {
+        "off" -> "off"
+        "main" -> "main"
+        "secondary" -> "secondary"
+        else -> if (preferredSecondary) "secondary" else "main"
+    }
+    val channelLabel = when (channelChoice) {
+        "off" -> "关闭操控"
+        "main" -> "主屏执行"
+        else -> "副屏不打扰"
+    }
+    val phoneControlOff = phoneChannelOverride == "off"
+    val preferSecondaryForTask = when (phoneChannelOverride) {
         "secondary" -> true
-        "main" -> false
+        "main", "off" -> false
         else -> preferredSecondary
     }
-    val preferSecondaryForTask = phoneChannelOverride?.let { it == "secondary" }
-        ?: (phoneMode || preferredSecondary)
     val activeCategory = ProactiveCategory.fromWire(selectedCategoryWire) ?: ProactiveCategory.ALL
     val enabledRules = snapshot.rules.count { it.enabled }
     val proposalsById = remember(snapshot.proposals) { snapshot.proposals.associateBy { it.id } }
@@ -357,7 +370,11 @@ fun ProactiveHubScreen(
                 dismiss = { proactiveAddSheet = false },
                 attachments = proactiveAttachments,
                 onChange = { proactiveAttachments = it },
-                onWorkspaceFiles = { proactiveAddSheet = false; toolMenu = true },
+                // v0.9: 「附件」入口已经独立在输入条左侧，选择器里的次级入口不再绕回旧菜单。
+                onWorkspaceFiles = {
+                    proactiveAddSheet = false
+                    floatingToast = "点输入框左侧「附件」可直接选图片、文档和 PDF"
+                },
                 onMore = { proactiveAddSheet = false; toolMenu = true },
                 onVoice = {},
                 onBusy = { proactiveImporting = it },
@@ -369,8 +386,6 @@ fun ProactiveHubScreen(
             AttachmentPreview(file, controller.media, onDismiss = { previewAttachment = null })
         }
     }
-    if (showDeepSeek) DeepSeekAccountSheet { showDeepSeek = false }
-    if (showTokenPolicy) TokenFocusSheet { showTokenPolicy = false }
     if (showGlobalAutonomy) GlobalAutonomySheet { showGlobalAutonomy = false }
 
     val appendVela: (String, String) -> Unit = { text, source ->
@@ -574,7 +589,13 @@ fun ProactiveHubScreen(
 
     val runPhoneTask: (ProactiveProposal?, String) -> Unit = { proposal, rawGoal ->
         val cleanGoal = rawGoal.trim().ifBlank { proposal?.recommendedPrompt.orEmpty().trim() }
-        if (!executing && cleanGoal.isNotEmpty()) {
+        if (phoneControlOff && !executing && cleanGoal.isNotEmpty()) {
+            // v0.9 执行通道「关闭操控」：只提醒，不自动操作手机。
+            appendVela(
+                "执行通道现在是「关闭操控」，这条只提醒、不操作手机。想让我动手的话，点输入框旁「更多」→ 执行通道，改成「副屏不打扰」或「主屏执行」就好。",
+                "执行通道",
+            )
+        } else if (!executing && cleanGoal.isNotEmpty()) {
             proposal?.let { linked ->
                 feedback?.recordAcceptance(linked.sourceApp, linked.conversationKey)
                 if (store.hasProposal(linked.id)) {
@@ -610,8 +631,7 @@ fun ProactiveHubScreen(
                                     executionSteps = (executionSteps + line).takeLast(4)
                                 }
                             },
-                            // Channel chosen in the `+` popover (主屏/副屏) wins; otherwise honor the
-                            // owner's default and let「直接操作手机」force the secondary display.
+                            // v0.9 执行通道（副屏不打扰 / 主屏执行）在这里生效；关闭操控时 runPhoneTask 已提前拦下。
                             preferSecondaryForTask,
                         )
                     } catch (cancelled: CancellationException) {
@@ -765,9 +785,6 @@ fun ProactiveHubScreen(
                 // Permission talk ("开权限" / "打开短信权限" / "检查权限"): handled right here in
                 // the chat panel — no Settings walk needed.
                 permissionTargets != null -> handlePermissionChat(permissionTargets)
-                // Explicit「操作手机」mode: whatever the owner types is handed straight to the
-                // phone agent (secondary display preferred) — no intent guessing, no missed triggers.
-                phoneMode -> runPhoneTask(activeTarget, fullPrompt)
                 ProactiveChatIntents.wantsCalendarReminder(clean) -> {
                     val candidate = activeTarget?.takeIf { ProactiveActions.calendarDraftFor(it) != null }
                         ?: snapshot.proposals.firstOrNull {
@@ -1390,8 +1407,8 @@ fun ProactiveHubScreen(
                     onApprove = { onResolveFileWrite(pendingFileWrite.id, true) },
                 )
             }
-            // v0.8 slim single-row glass capsule (same feel as the chat composer): the `+`
-            // popover holds attachments / global autonomy / main-or-secondary channel + management.
+            // v0.9 slim single-row glass capsule: 独立的「附件」一级入口 + 精简的「更多」弹层
+            // （分组一 权限与执行通道 / 分组二 主动消息工具，一级入口共 5 个）。
             VelaLiquidGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(26.dp),
@@ -1442,6 +1459,18 @@ fun ProactiveHubScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        // v0.9: 「附件」独立成输入框左侧的一级入口（图片 / 文档 / PDF 一键直达），
+                        // 不再藏在 `+` 弹层里。
+                        ComposerAttachPill(
+                            label = if (proactiveImporting) "导入中…" else "附件",
+                            enabled = controller != null && !proactiveImporting,
+                            onClick = {
+                                if (controller != null && !proactiveImporting) {
+                                    focus.clearFocus()
+                                    proactiveAddSheet = true
+                                }
+                            },
+                        )
                         Box(
                             modifier = Modifier.onSizeChanged { toolAnchorHeight = it.height },
                         ) {
@@ -1452,7 +1481,7 @@ fun ProactiveHubScreen(
                                 border = BorderStroke(1.dp, colors.outlineSubtle),
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .semantics { contentDescription = "更多：附件、全局权限、主副屏与规则" },
+                                    .semantics { contentDescription = "更多：权限、执行通道与主动消息工具" },
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     AgentGlyph("plus", color = colors.textPrimary, modifier = Modifier.size(18.dp))
@@ -1460,65 +1489,101 @@ fun ProactiveHubScreen(
                             }
                             VelaGlassPopover(
                                 expanded = toolMenu,
-                                onDismissRequest = { toolMenu = false },
+                                onDismissRequest = { toolMenu = false; channelExpanded = false },
                                 alignment = Alignment.BottomStart,
                                 offset = IntOffset(0, -(toolAnchorHeight + popGap)),
-                                minWidth = 252.dp,
+                                minWidth = 264.dp,
                             ) {
-                                VelaGlassPopoverItem(
-                                    label = if (proactiveImporting) "正在导入附件…" else "附件",
-                                    onClick = {
-                                        toolMenu = false
-                                        if (!proactiveImporting) proactiveAddSheet = true
-                                    },
-                                )
+                                // 分组一：权限与执行通道（2 个一级入口；执行通道用 VelaExpandablePill 渐进展开三选一）
+                                PopoverGroupLabel("权限与执行通道")
                                 VelaGlassPopoverItem(
                                     label = "全局权限 · ${globalAutonomyMode.label}",
-                                    onClick = { toolMenu = false; showGlobalAutonomy = true },
+                                    onClick = {
+                                        toolMenu = false
+                                        channelExpanded = false
+                                        showGlobalAutonomy = true
+                                    },
                                 )
-                                VelaGlassPopoverItem(
-                                    label = "主屏 · 执行手机任务",
-                                    selected = !useSecondaryChannel,
-                                    onClick = { toolMenu = false; phoneChannelOverride = "main" },
+                                VelaExpandablePill(
+                                    title = "执行通道",
+                                    expanded = channelExpanded,
+                                    onToggle = { channelExpanded = !channelExpanded },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    summaryBadge = channelLabel,
+                                ) {
+                                    ChannelChoiceRow(
+                                        label = "副屏不打扰",
+                                        hint = "手机任务在副屏里跑，不抢你的屏",
+                                        selected = channelChoice == "secondary",
+                                        onClick = {
+                                            phoneChannelOverride = "secondary"
+                                            channelExpanded = false
+                                            toolMenu = false
+                                            floatingToast = "执行通道：副屏不打扰"
+                                        },
+                                    )
+                                    ChannelChoiceRow(
+                                        label = "主屏执行",
+                                        hint = "直接在你的主屏上操作",
+                                        selected = channelChoice == "main",
+                                        onClick = {
+                                            phoneChannelOverride = "main"
+                                            channelExpanded = false
+                                            toolMenu = false
+                                            floatingToast = "执行通道：主屏执行"
+                                        },
+                                    )
+                                    ChannelChoiceRow(
+                                        label = "关闭操控",
+                                        hint = "只提醒，不自动操作手机",
+                                        selected = channelChoice == "off",
+                                        onClick = {
+                                            phoneChannelOverride = "off"
+                                            channelExpanded = false
+                                            toolMenu = false
+                                            floatingToast = "执行通道：关闭操控"
+                                        },
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    color = colors.outlineSubtle.copy(alpha = 0.7f),
                                 )
-                                VelaGlassPopoverItem(
-                                    label = "副屏 · 执行手机任务（不打扰）",
-                                    selected = useSecondaryChannel,
-                                    onClick = { toolMenu = false; phoneChannelOverride = "secondary" },
-                                    showDividerBelow = true,
-                                )
-                                VelaGlassPopoverItem(
-                                    label = if (phoneMode) "直接操作手机 · 已开" else "直接操作手机 · 关",
-                                    selected = phoneMode,
-                                    onClick = { toolMenu = false; phoneMode = !phoneMode },
-                                    showDividerBelow = true,
-                                )
-                                VelaGlassPopoverItem(
-                                    label = "规则与权限" + if (enabledRules > 0) "（$enabledRules 条启用）" else "",
-                                    onClick = { toolMenu = false; showRules = true },
-                                )
+                                // 分组二：主动消息工具（3 个一级入口）
+                                PopoverGroupLabel("主动消息工具")
                                 VelaGlassPopoverItem(
                                     label = if (records.isNotEmpty()) "通知历史（${records.size} 条）" else "通知历史",
-                                    onClick = { toolMenu = false; showHistory = true },
+                                    onClick = {
+                                        toolMenu = false
+                                        channelExpanded = false
+                                        showHistory = true
+                                    },
                                 )
                                 if (adBlockShield != null) {
-                                    VelaGlassPopoverItem(label = "广告通知清理", onClick = { toolMenu = false; showAdShield = true })
+                                    VelaGlassPopoverItem(
+                                        label = "广告通知清理",
+                                        onClick = {
+                                            toolMenu = false
+                                            channelExpanded = false
+                                            showAdShield = true
+                                        },
+                                    )
                                 }
-                                VelaGlassPopoverItem(label = "桌面奶龙", onClick = { toolMenu = false; showMascotSheet = true })
-                                VelaGlassPopoverItem(label = "微信官方助手", onClick = { toolMenu = false; showWeChatBot = true })
-                                VelaGlassPopoverItem(label = "整理已处理消息", onClick = { toolMenu = false; confirmArchive = true })
-                                VelaGlassPopoverItem(label = "行动账本", onClick = { toolMenu = false; showLedger = true }, showDividerBelow = true)
-                                VelaGlassPopoverItem(label = "后台省 Token", onClick = { toolMenu = false; showTokenPolicy = true })
-                                VelaGlassPopoverItem(label = "DeepSeek 账号", onClick = { toolMenu = false; showDeepSeek = true })
-                                VelaGlassPopoverItem(label = "发一条测试通知", onClick = {
-                                    toolMenu = false
-                                    val outcome = onTestNotification?.invoke() ?: "no_handler"
-                                    floatingToast = when (outcome) {
-                                        "posted" -> "已发送系统通知，下拉状态栏可以看到"
-                                        "permission_denied" -> "请先在「规则与权限」里开启主动消息推送"
-                                        else -> "系统通知未启用，请检查应用通知权限"
-                                    }
-                                })
+                                VelaGlassPopoverItem(
+                                    label = if (archivableCount + archivedCount > 0) {
+                                        "整理已处理消息（${archivableCount + archivedCount}）"
+                                    } else {
+                                        "整理已处理消息"
+                                    },
+                                    onClick = {
+                                        toolMenu = false
+                                        channelExpanded = false
+                                        confirmArchive = true
+                                    },
+                                )
                             }
                         }
                         Box(
@@ -1529,7 +1594,7 @@ fun ProactiveHubScreen(
                         ) {
                             if (draft.isEmpty()) {
                                 Text(
-                                    text = if (phoneMode) "告诉 Vela 要操作什么…" else "和 Vela 说点什么…",
+                                    text = "和 Vela 说点什么…",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = colors.textSecondary.copy(alpha = 0.7f),
                                     maxLines = 1,
@@ -1647,41 +1712,29 @@ fun ProactiveHubScreen(
     if (showAdShield && adBlockShield != null) {
         AdShieldSheet(shield = adBlockShield, feedback = adFeedback, onDismiss = { showAdShield = false })
     }
-    if (showMascotSheet) {
-        MascotSkinSheet(onDismiss = { showMascotSheet = false })
-    }
-    if (showWeChatBot) {
-        WeChatClawBotSheet(onDismiss = { showWeChatBot = false })
-    }
-    if (showLedger) {
-        ProactiveLedgerSheet(logs = snapshot.actionLogs, onDismiss = { showLedger = false })
-    }
+    // v0.9: 桌面奶龙 / 微信官方助手 / DeepSeek 账号 / 行动账本 / 后台省 Token 已移出主动 `+` 菜单，
+    // 由「设置」首屏的 2×2 宫格承接（D 负责入口）。
     if (confirmArchive) {
-        val archiveActions = buildList {
-            if (archivableCount > 0) {
-                add(VelaSheetAction(label = "归档已处理 $archivableCount 条", onClick = { store.archiveProcessed() }))
-            }
-            if (archivedCount > 0) {
-                add(VelaSheetAction(label = "清空已归档的 $archivedCount 条", destructive = true, onClick = { store.clearArchivedMessages(quietHours) }))
-            }
-        }
-        VelaActionSheet(
-            title = "整理主动消息",
-            message = "处理完的提醒会收进「已归档」，不再占着「全部」。\n可归档 $archivableCount 条 · 已归档 $archivedCount 条",
-            actions = archiveActions,
+        ArchiveCleanupSheet(
+            archivableCount = archivableCount,
+            archivedCount = archivedCount,
+            onArchive = { store.archiveProcessed() },
+            onClearArchived = {
+                store.clearArchivedMessages(quietHours)
+                confirmArchive = false
+                floatingToast = "已清空归档消息"
+            },
             onDismiss = { confirmArchive = false },
-            cancelLabel = "关闭",
         )
     }
     pendingDeleteMessage?.let { message ->
-        VelaActionSheet(
-            title = "删除这条消息？",
-            message = "删除后无法恢复。",
-            actions = listOf(
-                VelaSheetAction(label = "删除消息", destructive = true, onClick = { deleteMessage(message) }),
-            ),
+        DeleteMessageSheet(
+            preview = message.text,
+            onConfirm = {
+                deleteMessage(message)
+                pendingDeleteMessage = null
+            },
             onDismiss = { pendingDeleteMessage = null },
-            cancelLabel = "保留",
         )
     }
 }
@@ -2384,9 +2437,25 @@ private fun VelaProactiveBubble(
     val sourceText = message.sourceLabel.ifBlank { linked?.sourceLabel.orEmpty() }
     val isPending = linked != null && linked.status == ProposalStatus.PENDING
     // v0.8 dry goods: raw captured notification excerpt (sender + original wording + highlights).
-    val dryGoods = remember(linked?.id, linked?.contextSummary, linked?.title, linked?.sourceApp) {
-        NotificationDryGoods.fromProposal(linked)
+    // v0.9: 公告网页（directSource == "web"）的 contextSummary 是整页正文，卡片正文已经给出
+    // 核心摘要，不再重复渲染「原始通知」块；其余来源保留干货摘录。
+    val dryGoods = remember(linked?.id, linked?.contextSummary, linked?.title, linked?.sourceApp, directSource) {
+        if (directSource == "web") null else NotificationDryGoods.fromProposal(linked)
     }
+    val headline = linked?.title?.trim().orEmpty()
+    // v0.9: 模型口吻常以「标题」开头（如「『标题』核心摘要：…」），粗体标题已在正文上方，
+    // 正文剥掉重复的标题前缀，避免同一句话在卡片里说两遍。
+    val bodyText = remember(message.text, headline) {
+        val raw = message.text.trim()
+        if (headline.isNotBlank() && raw.startsWith("「$headline」")) {
+            raw.removePrefix("「$headline」").trimStart('：', ':', '，', ',', ' ', '　').ifBlank { raw }
+        } else {
+            raw
+        }
+    }
+    val bodyRepeatsDryGoods = dryGoods != null &&
+        bodyText.isNotBlank() &&
+        normalizedForCompare(bodyText) == normalizedForCompare(dryGoods.rawText)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -2440,7 +2509,6 @@ private fun VelaProactiveBubble(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         // L2 bold headline (max 2 lines)
-                        val headline = linked?.title?.trim().orEmpty()
                         if (headline.isNotBlank()) {
                             Text(
                                 text = headline,
@@ -2475,8 +2543,10 @@ private fun VelaProactiveBubble(
                                 onSecondaryPeek = onSecondaryPeek,
                             )
                         }
-                        // L4 suggestion / reply body
-                        ProactiveRichText(message.text)
+                        // L4 suggestion / reply body（v0.9：与干货摘录完全重复时只保留带高亮的摘录块）
+                        if (!bodyRepeatsDryGoods) {
+                            ProactiveRichText(bodyText)
+                        }
 
                         // Anti-flood merged updates fold bar
                         if (message.mergedUpdates.isNotEmpty()) {
@@ -3289,7 +3359,18 @@ private fun NotificationHistorySheet(
     val scope = rememberCoroutineScope()
     var summary by remember { mutableStateOf<String?>(null) }
     var summarizing by remember { mutableStateOf(false) }
-    var confirmClear by remember { mutableStateOf(false) }
+    var summarizeDone by remember { mutableStateOf(false) }
+    LaunchedEffect(summarizeDone) {
+        if (summarizeDone) {
+            delay(1400L)
+            summarizeDone = false
+        }
+    }
+    val summarizePhase = when {
+        summarizing -> VelaSubmitPhase.LOADING
+        summarizeDone -> VelaSubmitPhase.SUCCESS
+        else -> VelaSubmitPhase.IDLE
+    }
     val now = System.currentTimeMillis()
     val visible = records.filter { it.postedAt <= now + 60_000L }
 
@@ -3309,9 +3390,11 @@ private fun NotificationHistorySheet(
                     modifier = Modifier.weight(1f),
                 )
                 if (visible.isNotEmpty()) {
-                    TextButton(onClick = { confirmClear = true }) {
-                        Text("清空", color = colors.textSecondary)
-                    }
+                    Text(
+                        text = "${visible.size} 条 · 近 48 小时",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                    )
                 }
             }
             Text(
@@ -3319,67 +3402,39 @@ private fun NotificationHistorySheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
-            if (confirmClear) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.surfaceElevated,
-                    border = BorderStroke(1.dp, colors.outlineSubtle),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "清空本机记录的全部通知历史？主动简报会暂时变空，清空后不能恢复。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textPrimary,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                        ) {
-                            TextButton(onClick = { confirmClear = false }) { Text("保留历史") }
-                            TextButton(onClick = {
-                                history.clear()
-                                summary = null
-                                confirmClear = false
-                            }) { Text("清空通知历史", color = colors.danger) }
-                        }
-                    }
-                }
-            }
-            Button(
+            // v0.9: 总结按钮接 VelaMorphSubmitButton（加载缩成圆转圈 → 成功变蓝打勾 + 粒子）。
+            VelaMorphSubmitButton(
+                label = "让 Vela 总结今天全部通知",
+                phase = summarizePhase,
                 onClick = {
                     if (!summarizing) {
                         summarizing = true
+                        summary = null
                         scope.launch {
                             val today = history.today()
                             val result = runCatching { summarizer?.invoke(today) }.getOrNull()
                             summary = result?.takeIf { it.isNotBlank() } ?: ProactiveNarration.localSummary(today)
                             summarizing = false
+                            summarizeDone = true
                         }
                     }
                 },
-                enabled = !summarizing && visible.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(999.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.brandPrimary,
-                    contentColor = colors.onBrandPrimary,
-                ),
-            ) {
-                if (summarizing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.onBrandPrimary,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Vela 正在翻看今天的通知…")
-                } else {
-                    Text("让 Vela 总结今天全部通知")
-                }
+                enabled = visible.isNotEmpty(),
+                successLabel = "总结好了",
+            )
+            // v0.9: 清空通知历史改为 VelaHoldConfirmButton（按住 1.5s 确认，松手即取消）。
+            if (visible.isNotEmpty()) {
+                VelaHoldConfirmButton(
+                    label = "按住清空全部通知历史",
+                    holdingLabel = "继续按住清空…",
+                    onConfirmed = {
+                        history.clear()
+                        summary = null
+                        summarizeDone = false
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
             if (visible.isEmpty()) {
                 Surface(
@@ -3687,9 +3742,10 @@ internal fun ProactiveRulesContent(
                         color = colors.textSecondary,
                     )
                 }
-                Switch(
+                VelaJellySwitch(
                     checked = snapshot.recon.smsEnabled,
                     onCheckedChange = { checked -> store.updateReconConfig { it.copy(smsEnabled = checked) } },
+                    modifier = Modifier.semantics { contentDescription = "后台看短信" },
                 )
             }
             HorizontalDivider(color = colors.outlineSubtle)
@@ -3722,17 +3778,16 @@ internal fun ProactiveRulesContent(
                         placeholder = { Text("例如：提取课程与截止时间，提示我匹配课件") },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Button(
-                        onClick = {
+                    // v0.9: 规则保存接 VelaMorphSubmitButton（形变加载 → 打勾 + 粒子，再收起表单）。
+                    SaveRuleMorphButton(
+                        enabled = newTitle.isNotBlank(),
+                        onSave = {
                             store.addRule(newTitle, newSource, newDetail)
                             newTitle = ""
                             newDetail = ""
-                            adding = false
                         },
-                        enabled = newTitle.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(999.dp),
-                    ) { Text("保存并启用规则") }
+                        onFinished = { adding = false },
+                    )
                 }
             }
             if (snapshot.rules.isEmpty() && !adding) {
@@ -3758,7 +3813,11 @@ internal fun ProactiveRulesContent(
                             )
                             Text(rule.detail, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
-                        Switch(checked = rule.enabled, onCheckedChange = { store.toggleRule(rule.id, it) })
+                        VelaJellySwitch(
+                            checked = rule.enabled,
+                            onCheckedChange = { store.toggleRule(rule.id, it) },
+                            modifier = Modifier.semantics { contentDescription = "启用规则：${rule.title}" },
+                        )
                     }
                 }
             }
@@ -3846,9 +3905,10 @@ internal fun ProactiveRulesContent(
                         color = colors.textPrimary,
                         modifier = Modifier.weight(1f),
                     )
-                    Switch(
+                    VelaJellySwitch(
                         checked = snapshot.recon.enabled,
                         onCheckedChange = { checked -> store.updateReconConfig { it.copy(enabled = checked) } },
+                        modifier = Modifier.semantics { contentDescription = "开启后台帮看" },
                     )
                 }
                 HorizontalDivider(color = colors.outlineSubtle)
@@ -3865,9 +3925,10 @@ internal fun ProactiveRulesContent(
                             color = colors.textSecondary,
                         )
                     }
-                    Switch(
+                    VelaJellySwitch(
                         checked = snapshot.recon.smsEnabled,
                         onCheckedChange = { checked -> store.updateReconConfig { it.copy(smsEnabled = checked) } },
+                        modifier = Modifier.semantics { contentDescription = "后台看短信" },
                     )
                 }
                 HorizontalDivider(color = colors.outlineSubtle)
@@ -3972,7 +4033,7 @@ internal fun ProactiveRulesContent(
                                 color = colors.textSecondary,
                             )
                         }
-                        Switch(
+                        VelaJellySwitch(
                             checked = appEnabled,
                             onCheckedChange = { checked ->
                                 store.updateReconConfig { config ->
@@ -3981,6 +4042,7 @@ internal fun ProactiveRulesContent(
                                     )
                                 }
                             },
+                            modifier = Modifier.semantics { contentDescription = "后台先看一眼：$label" },
                         )
                     }
                 }
@@ -4151,17 +4213,16 @@ internal fun ProactiveRulesContent(
                         placeholder = { Text("例如：提取课程与截止时间，提示我匹配课件") },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Button(
-                        onClick = {
+                    // v0.9: 规则保存接 VelaMorphSubmitButton（形变加载 → 打勾 + 粒子，再收起表单）。
+                    SaveRuleMorphButton(
+                        enabled = newTitle.isNotBlank(),
+                        onSave = {
                             store.addRule(newTitle, newSource, newDetail)
                             newTitle = ""
                             newDetail = ""
-                            adding = false
                         },
-                        enabled = newTitle.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(999.dp),
-                    ) { Text("保存并启用规则") }
+                        onFinished = { adding = false },
+                    )
                 }
             }
             snapshot.rules.forEach { rule ->
@@ -4180,7 +4241,11 @@ internal fun ProactiveRulesContent(
                             )
                             Text(rule.detail, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
-                        Switch(checked = rule.enabled, onCheckedChange = { store.toggleRule(rule.id, it) })
+                        VelaJellySwitch(
+                            checked = rule.enabled,
+                            onCheckedChange = { store.toggleRule(rule.id, it) },
+                            modifier = Modifier.semantics { contentDescription = "启用规则：${rule.title}" },
+                        )
                     }
                 }
             }
@@ -4243,7 +4308,7 @@ private fun ProactiveRulesSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProactiveLedgerSheet(logs: List<ProactiveActionLog>, onDismiss: () -> Unit) {
+internal fun ProactiveLedgerSheet(logs: List<ProactiveActionLog>, onDismiss: () -> Unit) {
     val colors = VelaThemeTokens.colors
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surfaceCard) {
         Column(
@@ -4276,6 +4341,207 @@ private fun ProactiveLedgerSheet(logs: List<ProactiveActionLog>, onDismiss: () -
             }
             Spacer(Modifier.height(24.dp))
         }
+    }
+}
+
+/** v0.9: 保存规则接 VelaMorphSubmitButton — 点击后形变加载 → 打勾 + 粒子，再交回给上层收起表单。 */
+@Composable
+private fun SaveRuleMorphButton(
+    enabled: Boolean,
+    onSave: () -> Unit,
+    onFinished: () -> Unit,
+) {
+    var phase by remember { mutableStateOf(VelaSubmitPhase.IDLE) }
+    LaunchedEffect(phase) {
+        if (phase == VelaSubmitPhase.SUCCESS) {
+            delay(700L)
+            phase = VelaSubmitPhase.IDLE
+            onFinished()
+        }
+    }
+    VelaMorphSubmitButton(
+        label = "保存并启用规则",
+        phase = phase,
+        onClick = {
+            if (enabled && phase == VelaSubmitPhase.IDLE) {
+                onSave()
+                phase = VelaSubmitPhase.SUCCESS
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled,
+        successLabel = "规则已启用",
+    )
+}
+
+/** v0.9: 分组小标题（`+` 弹层内用，16dp 对齐 VelaGlassPopoverItem 文本）。 */
+@Composable
+private fun PopoverGroupLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = VelaThemeTokens.colors.textSecondary,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 2.dp),
+    )
+}
+
+/** v0.9: `+` → 执行通道三选一（副屏不打扰 / 主屏执行 / 关闭操控），放在 VelaExpandablePill 内容区。 */
+@Composable
+private fun ChannelChoiceRow(
+    label: String,
+    hint: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = VelaThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) colors.accentBlueContainer else Color.Transparent)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) colors.accentBlue else colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (selected) {
+            Text(
+                text = "✓",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = colors.accentBlue,
+            )
+        }
+    }
+}
+
+/**
+ * v0.9「整理已处理消息」: 归档是安全操作（单点 + VelaMorphSubmitButton 形变成功反馈）；
+ * 清空已归档是危险操作（VelaHoldConfirmButton 按住 1.5s 确认，不再弹二次确认弹窗）。
+ */
+@Composable
+private fun ArchiveCleanupSheet(
+    archivableCount: Int,
+    archivedCount: Int,
+    onArchive: () -> Unit,
+    onClearArchived: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = VelaThemeTokens.colors
+    var archivable by remember { mutableIntStateOf(archivableCount) }
+    var archived by remember { mutableIntStateOf(archivedCount) }
+    var archivePhase by remember { mutableStateOf(VelaSubmitPhase.IDLE) }
+    LaunchedEffect(archivePhase) {
+        if (archivePhase == VelaSubmitPhase.SUCCESS) {
+            delay(1200L)
+            archivePhase = VelaSubmitPhase.IDLE
+        }
+    }
+    VelaFormSheet(
+        title = "整理已处理消息",
+        confirmLabel = "完成",
+        onDismiss = onDismiss,
+        onConfirm = onDismiss,
+        cancelLabel = "关闭",
+    ) {
+        Text(
+            text = "处理完的提醒收进「已归档」，不再占着「全部」。\n可归档 $archivable 条 · 已归档 $archived 条",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+        )
+        if (archivable > 0 || archivePhase == VelaSubmitPhase.SUCCESS) {
+            VelaMorphSubmitButton(
+                label = "归档已处理 $archivable 条",
+                phase = archivePhase,
+                onClick = {
+                    if (archivePhase == VelaSubmitPhase.IDLE && archivable > 0) {
+                        val moved = archivable
+                        onArchive()
+                        archivable = 0
+                        archived += moved
+                        archivePhase = VelaSubmitPhase.SUCCESS
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = archivable > 0,
+                successLabel = "已归档",
+            )
+        }
+        if (archived > 0) {
+            HorizontalDivider(color = colors.outlineSubtle)
+            Text(
+                text = "清空已归档的 $archived 条后无法恢复；按住下面按钮 1.5 秒才会清空，松手即取消。",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textSecondary,
+            )
+            VelaHoldConfirmButton(
+                label = "按住清空已归档的 $archived 条",
+                holdingLabel = "继续按住清空…",
+                onConfirmed = onClearArchived,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (archivable == 0 && archived == 0 && archivePhase == VelaSubmitPhase.IDLE) {
+            Text(
+                text = "现在没有需要整理的已处理消息。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary,
+            )
+        }
+    }
+}
+
+/** v0.9: 删除单条消息改用长按确认按钮，替代旧的二次确认 ActionSheet。 */
+@Composable
+private fun DeleteMessageSheet(
+    preview: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = VelaThemeTokens.colors
+    VelaFormSheet(
+        title = "删除这条消息",
+        confirmLabel = "完成",
+        onDismiss = onDismiss,
+        onConfirm = onDismiss,
+        cancelLabel = "保留",
+    ) {
+        Text(
+            text = preview.trim().take(120),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+        VelaHoldConfirmButton(
+            label = "按住删除这条消息",
+            holdingLabel = "继续按住删除…",
+            onConfirmed = onConfirm,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            text = "按住 1.5 秒才会删除，松手即取消；删除后无法恢复。",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary,
+        )
     }
 }
 
@@ -4376,6 +4642,10 @@ private fun highlightDryGoods(excerpt: DryGoodsExcerpt, highlightColor: Color): 
         if (cursor < excerpt.rawText.length) append(excerpt.rawText.substring(cursor))
     }
 }
+
+/** 去掉标点与空白后的小写文本，用来判断卡片正文和干货摘录是不是同一句话。 */
+private fun normalizedForCompare(text: String): String =
+    text.filter { it.isLetterOrDigit() }.lowercase()
 
 /**
  * v0.8: compact dry-goods block inside a proactive card — sender + raw wording with highlighted

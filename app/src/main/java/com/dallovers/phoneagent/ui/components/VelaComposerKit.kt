@@ -24,7 +24,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -127,9 +126,9 @@ internal fun GlobalAutonomyPill(modifier: Modifier = Modifier) {
                 },
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 AgentGlyph("shield", color = colors.textSecondary, modifier = Modifier.size(13.dp))
                 Text(
@@ -139,6 +138,7 @@ internal fun GlobalAutonomyPill(modifier: Modifier = Modifier) {
                     color = colors.textPrimary,
                     maxLines = 1,
                     softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -574,17 +574,44 @@ internal fun DeepSeekAccountSheet(onDismiss: () -> Unit) {
             scope.launch { runCatching { bridge.refreshDeepSeekAccountAndBalance() } }
         }
     }
+    // v0.9: 登录 / 刷新余额接 VelaMorphSubmitButton（缩成圆转圈 → 变蓝打勾 + 粒子）。
+    var signInRequested by remember { mutableStateOf(false) }
+    var signInFlash by remember { mutableStateOf(false) }
+    LaunchedEffect(state.signedIn, busy) {
+        if (!signInRequested) return@LaunchedEffect
+        if (state.signedIn) {
+            signInFlash = true
+            delay(1500L)
+            signInFlash = false
+            signInRequested = false
+        } else if (!busy) {
+            signInRequested = false
+        }
+    }
+    val signInPhase = when {
+        signInFlash -> VelaSubmitPhase.SUCCESS
+        signInRequested -> VelaSubmitPhase.LOADING
+        else -> VelaSubmitPhase.IDLE
+    }
+    var balanceFlash by remember { mutableStateOf(false) }
+    val balancePhase = when {
+        state.balanceRefreshing -> VelaSubmitPhase.LOADING
+        balanceFlash -> VelaSubmitPhase.SUCCESS
+        else -> VelaSubmitPhase.IDLE
+    }
     fun beginSignIn() {
         runCatching { bridge.startDeepSeekBrowserSignIn() }
+            .onSuccess { signInRequested = true }
             .onFailure {
+                signInRequested = false
                 Toast.makeText(context, "打不开系统浏览器，请先设置默认浏览器", Toast.LENGTH_LONG).show()
             }
     }
     VelaFormSheet(
         title = "DeepSeek 账号",
-        confirmLabel = if (state.signedIn || busy) "完成" else "去登录",
+        confirmLabel = "完成",
         onDismiss = onDismiss,
-        onConfirm = { if (!state.signedIn && !busy) beginSignIn() else onDismiss() },
+        onConfirm = onDismiss,
         cancelLabel = "关闭",
     ) {
         Text(
@@ -595,16 +622,27 @@ internal fun DeepSeekAccountSheet(onDismiss: () -> Unit) {
         AccountStatusBlock(state = state, onRetry = {
             if (!state.balanceRefreshing) scope.launch { runCatching { bridge.refreshDeepSeekAccountAndBalance() } }
         })
-        when {
-            busy -> {
+        if (!state.signedIn || signInFlash) {
+            VelaMorphSubmitButton(
+                label = if (busy) "等待浏览器登录…" else "去浏览器登录 DeepSeek",
+                phase = signInPhase,
+                onClick = { if (!busy && !state.signedIn) beginSignIn() },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !busy && !state.signedIn,
+                successLabel = "登录成功",
+            )
+            if (busy) {
                 Text(
                     text = if (state.status == DeepSeekSignInStatus.EXCHANGING) "正在完成登录…"
                     else "请在浏览器里完成登录，完成后会自动回到这里。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textPrimary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { bridge.cancelDeepSeekSignIn() }) {
+                    TextButton(onClick = {
+                        signInRequested = false
+                        bridge.cancelDeepSeekSignIn()
+                    }) {
                         Text("取消登录", color = colors.textSecondary)
                     }
                     TextButton(onClick = {
@@ -615,24 +653,32 @@ internal fun DeepSeekAccountSheet(onDismiss: () -> Unit) {
                     }
                 }
             }
-            state.signedIn -> {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
-                        onClick = {
-                            if (!state.balanceRefreshing) scope.launch { runCatching { bridge.refreshDeepSeekAccountAndBalance() } }
-                        },
-                        enabled = !state.balanceRefreshing,
-                    ) {
-                        Text(
-                            text = if (state.balanceRefreshing) "正在查询…" else "刷新余额",
-                            color = if (state.balanceRefreshing) colors.textSecondary else colors.accentBlue,
-                        )
+        } else {
+            VelaMorphSubmitButton(
+                label = "刷新余额",
+                phase = balancePhase,
+                onClick = {
+                    if (!state.balanceRefreshing && balancePhase == VelaSubmitPhase.IDLE) {
+                        scope.launch {
+                            runCatching { bridge.refreshDeepSeekAccountAndBalance() }
+                            balanceFlash = true
+                            delay(1300L)
+                            balanceFlash = false
+                        }
                     }
-                    TextButton(onClick = { bridge.signOutDeepSeekAccount() }) {
-                        Text("退出登录", color = colors.danger)
-                    }
-                }
-            }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !state.balanceRefreshing,
+                successLabel = "已刷新",
+                height = 44.dp,
+            )
+            // v0.9: 退出登录是危险操作 —— VelaHoldConfirmButton 按住 1.5s 确认，不再弹二次确认。
+            VelaHoldConfirmButton(
+                label = "按住退出登录",
+                holdingLabel = "继续按住退出…",
+                onConfirmed = { bridge.signOutDeepSeekAccount() },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -759,7 +805,7 @@ internal fun TokenFocusSheet(onDismiss: () -> Unit) {
                         color = colors.textPrimary,
                         modifier = Modifier.weight(1f),
                     )
-                    Switch(
+                    VelaJellySwitch(
                         checked = checked,
                         onCheckedChange = { toggle(packages, checked) },
                     )

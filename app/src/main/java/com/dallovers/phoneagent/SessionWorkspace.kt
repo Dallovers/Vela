@@ -45,14 +45,16 @@ import com.dallovers.phoneagent.ui.chat.ExecutionTraceSummary
 import com.dallovers.phoneagent.ui.components.ComposerAttachmentStrip
 import com.dallovers.phoneagent.ui.components.ComposerAttachPill
 import com.dallovers.phoneagent.ui.components.DeepSeekAccountSheet
-import com.dallovers.phoneagent.ui.components.VelaActionSheet
 import com.dallovers.phoneagent.ui.components.VelaFloatingToast
 import com.dallovers.phoneagent.ui.components.VelaFormSheet
 import com.dallovers.phoneagent.ui.components.VelaGlassPopover
 import com.dallovers.phoneagent.ui.components.VelaGlassPopoverItem
 import com.dallovers.phoneagent.ui.components.VelaGroupedField
+import com.dallovers.phoneagent.ui.components.VelaHoldConfirmButton
+import com.dallovers.phoneagent.ui.components.VelaJellySwitch
 import com.dallovers.phoneagent.ui.components.VelaLiquidGlassSurface
-import com.dallovers.phoneagent.ui.components.VelaSheetAction
+import com.dallovers.phoneagent.ui.components.VelaMorphSubmitButton
+import com.dallovers.phoneagent.ui.components.VelaSubmitPhase
 import com.dallovers.phoneagent.ui.components.GlobalAutonomyPill
 import com.dallovers.phoneagent.ui.components.ThinkingStatusRow
 import com.dallovers.phoneagent.ui.components.VelaBrandMark
@@ -61,6 +63,7 @@ import com.dallovers.phoneagent.ui.demo.VelaQuickSetupCard
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import java.time.LocalTime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -701,16 +704,16 @@ internal fun ColumnScope.SessionWorkspace(
                     )
                 }
 
-                // Bottom Action Row: + 附件 / 副屏语义胶囊 / 更多 + Circular Send/Voice Primary Button
+                // Bottom Action Row: 附件 / 语义胶囊（自适应分享宽度，不被语音按钮裁切） / 更多 / 发送或语音
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(
-                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                     ComposerAttachPill(
                         listening = listening,
@@ -722,35 +725,43 @@ internal fun ColumnScope.SessionWorkspace(
                         },
                     )
 
-                    GlobalAutonomyPill()
+                    // v0.9: 「全局权限」与「副屏」两个胶囊按权重分享剩余宽度；窄屏/中屏时文字
+                    // 在胶囊内自动省略，不再被右侧语音/发送按钮挤出屏幕裁掉半截。
+                    GlobalAutonomyPill(modifier = Modifier.weight(1f))
 
-                    Surface(
-                        onClick = onToggleSecondary,
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (preferredSecondary) composerColors.accentBlueContainer else composerColors.surfaceElevated,
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        Surface(
+                            onClick = onToggleSecondary,
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (preferredSecondary) composerColors.accentBlueContainer else composerColors.surfaceElevated,
                         ) {
-                            AgentGlyph(
-                                "display",
-                                color = if (preferredSecondary) composerColors.onAccentBlueContainer else composerColors.textSecondary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = when {
-                                    preferredSecondary && secondaryAvailable -> "副屏 · 就绪"
-                                    preferredSecondary -> "副屏 · 开"
-                                    else -> "副屏 · 关"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (preferredSecondary) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (preferredSecondary) composerColors.onAccentBlueContainer else composerColors.textSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                AgentGlyph(
+                                    "display",
+                                    color = if (preferredSecondary) composerColors.onAccentBlueContainer else composerColors.textSecondary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = when {
+                                        preferredSecondary && secondaryAvailable -> "副屏 · 就绪"
+                                        preferredSecondary -> "副屏 · 开"
+                                        else -> "副屏 · 关"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (preferredSecondary) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (preferredSecondary) composerColors.onAccentBlueContainer else composerColors.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
 
@@ -932,8 +943,21 @@ internal fun ColumnScope.SessionWorkspace(
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(memory, { memory = it }, label = { Text("需要记住的事") }, minLines = 5,
                     enabled = !state.running, modifier = Modifier.fillMaxWidth())
-                Button(onClick = { focus.clearFocus(); controller.updateContext(session.id, memory) }, enabled = !state.running) { Text("保存") }
-                TextButton(onClick = { memory = ""; controller.updateContext(session.id, "") }, enabled = !state.running) { Text("清空记忆") }
+                // v0.9: 保存接形变提交按钮；清空记忆是危险操作 —— 长按 1.5s 确认。
+                MorphSaveButton(
+                    label = "保存",
+                    successLabel = "已保存",
+                    enabled = !state.running,
+                    onSave = { focus.clearFocus(); controller.updateContext(session.id, memory) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                VelaHoldConfirmButton(
+                    label = "按住清空记忆",
+                    holdingLabel = "继续按住清空…",
+                    onConfirmed = { memory = ""; controller.updateContext(session.id, "") },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.running,
+                )
                 HorizontalDivider()
                 TextButton(onClick = { onDetail(-1); deleting = true }, enabled = !state.running) { Text("删除对话") }
             }
@@ -959,7 +983,7 @@ internal fun ColumnScope.SessionWorkspace(
             VelaGroupedField(value = folder, onValueChange = { folder = it.take(30) }, placeholder = "留空则不分类", label = "文件夹")
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("置顶", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = VelaThemeTokens.colors.textPrimary)
-                Switch(pinned, { pinned = it })
+                VelaJellySwitch(pinned, { pinned = it })
             }
         }
     }
@@ -976,25 +1000,79 @@ internal fun ColumnScope.SessionWorkspace(
             confirmEnabled = text.isNotBlank(),
         ) {
             VelaGroupedField(value = text, onValueChange = { text = it }, placeholder = "想做什么", label = "这一项要做什么", singleLine = false, minLines = 3, maxLines = 6)
-            TextButton(
-                onClick = { controller.changeTask(session!!.id, task.id, 0); editing = null },
-                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
-            ) {
-                Text("删除这一步", color = VelaThemeTokens.colors.danger)
-            }
+            // v0.9: 删除这一步是危险操作 —— 按住 1.5s 确认，不再是一次点击就删。
+            VelaHoldConfirmButton(
+                label = "按住删除这一步",
+                holdingLabel = "继续按住删除这一步…",
+                onConfirmed = { controller.changeTask(session!!.id, task.id, 0); editing = null },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
     if (deleting && session != null) {
-        VelaActionSheet(
-            title = "删除这个对话？",
-            message = "消息、步骤和记住的信息都会删除。",
-            actions = listOf(
-                VelaSheetAction(label = "删除对话", destructive = true, onClick = { controller.deleteSession(session.id) }),
-            ),
+        // v0.9: 删除对话改为长按确认（VelaHoldConfirmButton），替代旧的二次确认 ActionSheet。
+        VelaFormSheet(
+            title = "删除这个对话",
+            confirmLabel = "完成",
             onDismiss = { deleting = false },
+            onConfirm = { deleting = false },
             cancelLabel = "保留",
-        )
+        ) {
+            Text(
+                text = "「${session.title.take(40)}」的消息、步骤和记住的信息都会删除。",
+                style = MaterialTheme.typography.bodySmall,
+                color = VelaThemeTokens.colors.textSecondary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            VelaHoldConfirmButton(
+                label = "按住删除对话",
+                holdingLabel = "继续按住删除对话…",
+                onConfirmed = {
+                    controller.deleteSession(session.id)
+                    deleting = false
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = "按住 1.5 秒才会删除，松手即取消；删除后无法恢复。",
+                style = MaterialTheme.typography.labelSmall,
+                color = VelaThemeTokens.colors.textSecondary,
+            )
+        }
     }
+}
+
+/** v0.9: 形变保存按钮（点击 → 圆转圈 → 打勾 + 粒子 → 复位），用于记住的信息等表单保存。 */
+@Composable
+private fun MorphSaveButton(
+    label: String,
+    successLabel: String,
+    enabled: Boolean,
+    onSave: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var phase by remember { mutableStateOf(VelaSubmitPhase.IDLE) }
+    LaunchedEffect(phase) {
+        if (phase == VelaSubmitPhase.SUCCESS) {
+            delay(750L)
+            phase = VelaSubmitPhase.IDLE
+        }
+    }
+    VelaMorphSubmitButton(
+        label = label,
+        phase = phase,
+        onClick = {
+            if (enabled && phase == VelaSubmitPhase.IDLE) {
+                onSave()
+                phase = VelaSubmitPhase.SUCCESS
+            }
+        },
+        modifier = modifier,
+        enabled = enabled,
+        successLabel = successLabel,
+        height = 44.dp,
+    )
 }
 
 /** Zero-height host so [VelaFloatingToast] overlays the page without shifting layout. */
