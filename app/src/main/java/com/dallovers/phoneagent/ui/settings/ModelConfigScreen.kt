@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -32,7 +34,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,9 +66,15 @@ import com.dallovers.phoneagent.ModelProfile
 import com.dallovers.phoneagent.ModelSettings
 import com.dallovers.phoneagent.ui.components.VelaActionSheet
 import com.dallovers.phoneagent.ui.components.VelaGroupedField
+import com.dallovers.phoneagent.ui.components.VelaHoldConfirmButton
+import com.dallovers.phoneagent.ui.components.VelaJellySwitch
+import com.dallovers.phoneagent.ui.components.VelaMorphSubmitButton
+import com.dallovers.phoneagent.ui.components.VelaParticleBurst
 import com.dallovers.phoneagent.ui.components.VelaSheetAction
 import com.dallovers.phoneagent.ui.components.VelaSkeletonBlock
+import com.dallovers.phoneagent.ui.components.VelaSubmitPhase
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 data class ModelProviderPreset(
@@ -167,8 +177,22 @@ fun ModelConfigScreen(
     var clipboardKey by remember { mutableStateOf<String?>(null) }
     var dismissedClipboardKey by rememberSaveable { mutableStateOf<String?>(null) }
     var hintMessage by remember { mutableStateOf<String?>(null) }
-    var confirmSignOut by remember { mutableStateOf(false) }
     var pendingDeleteProfile by remember { mutableStateOf<ModelProfile?>(null) }
+    var savePhase by remember { mutableStateOf(VelaSubmitPhase.IDLE) }
+    var profileSavePhase by remember { mutableStateOf(VelaSubmitPhase.IDLE) }
+    var justSignedIn by remember { mutableStateOf(false) }
+    var signInBurstKey by remember { mutableIntStateOf(0) }
+    var wasSignedIn by remember { mutableStateOf(deepSeekState.signedIn) }
+
+    LaunchedEffect(deepSeekState.signedIn) {
+        if (deepSeekState.signedIn && !wasSignedIn) {
+            justSignedIn = true
+            signInBurstKey += 1
+            delay(2400)
+            justSignedIn = false
+        }
+        wasSignedIn = deepSeekState.signedIn
+    }
 
     fun readClipboard(): String? {
         val clipboard = context.getSystemService(ClipboardManager::class.java).primaryClip ?: return null
@@ -256,6 +280,34 @@ fun ModelConfigScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (deepSeekState.signedIn) {
+                    if (justSignedIn) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.accentBlueContainer,
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AgentGlyph("check", color = colors.onAccentBlueContainer, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "登录成功，已用上 DeepSeek 账号",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onAccentBlueContainer,
+                                    )
+                                }
+                            }
+                            VelaParticleBurst(
+                                triggerKey = signInBurstKey,
+                                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 14.dp).size(96.dp),
+                                particleColor = colors.accentBlue,
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -378,14 +430,12 @@ fun ModelConfigScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    Text(
-                        text = "退出账号",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.textSecondary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(enabled = !deepSeekState.busy, role = Role.Button) { confirmSignOut = true }
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                    VelaHoldConfirmButton(
+                        label = "按住 1.5 秒退出账号",
+                        holdingLabel = "继续按住退出…",
+                        onConfirmed = onDeepSeekSignOut,
+                        enabled = !deepSeekState.busy,
+                        holdDurationMs = 1500L,
                     )
                 } else {
                     Text(
@@ -399,10 +449,13 @@ fun ModelConfigScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary,
                     )
-                    VelaCapsuleButton(
-                        text = if (deepSeekState.waitingBrowser) "请在浏览器里完成登录…" else "用 DeepSeek 账号登录",
+                    VelaMorphSubmitButton(
+                        label = if (deepSeekState.waitingBrowser) "请在浏览器里完成登录…" else "用 DeepSeek 账号登录",
+                        phase = if (deepSeekState.busy || deepSeekState.waitingBrowser) VelaSubmitPhase.LOADING else VelaSubmitPhase.IDLE,
                         onClick = onDeepSeekSignIn,
                         enabled = !deepSeekState.busy && !deepSeekState.waitingBrowser,
+                        successLabel = "登录成功",
+                        minWidth = 240.dp,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (deepSeekState.waitingBrowser) {
@@ -660,7 +713,7 @@ fun ModelConfigScreen(
                     label = "模型名称",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                 )
-                VelaSwitchRow(
+                JellySwitchRow(
                     title = "深度思考",
                     checked = thinking,
                     onCheckedChange = onThinking,
@@ -670,10 +723,22 @@ fun ModelConfigScreen(
         }
 
         Spacer(Modifier.height(10.dp))
-        VelaCapsuleButton(
-            text = "保存配置",
-            onClick = { onSave(draft) },
+        VelaMorphSubmitButton(
+            label = "保存配置",
+            phase = savePhase,
+            onClick = {
+                onSave(draft)
+                savePhase = VelaSubmitPhase.LOADING
+                scope.launch {
+                    delay(450)
+                    savePhase = VelaSubmitPhase.SUCCESS
+                    delay(1500)
+                    savePhase = VelaSubmitPhase.IDLE
+                }
+            },
             enabled = !state.running && endpoint.isNotBlank() && model.isNotBlank(),
+            successLabel = "已保存",
+            minWidth = 250.dp,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(10.dp))
@@ -693,6 +758,21 @@ fun ModelConfigScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = if (listOf("失败", "错误", "不能", "请").any { text.contains(it) }) colors.danger else colors.textSecondary,
                 modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+            )
+        }
+        if (endpoint.isNotBlank() || model.isNotBlank() || key.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            VelaHoldConfirmButton(
+                label = "按住 1.5 秒重置模型配置",
+                holdingLabel = "继续按住重置…",
+                onConfirmed = {
+                    onEndpoint("")
+                    onModel("")
+                    onKey("")
+                    hintMessage = "模型配置已清空，可以重新选择厂商或填写密钥"
+                },
+                enabled = !state.running,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
 
@@ -729,10 +809,23 @@ fun ModelConfigScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            VelaCapsuleButton(
-                text = "保存",
-                onClick = { onSaveProfile(profileName.trim(), draft) },
+            VelaMorphSubmitButton(
+                label = "保存",
+                phase = profileSavePhase,
+                onClick = {
+                    onSaveProfile(profileName.trim(), draft)
+                    profileSavePhase = VelaSubmitPhase.LOADING
+                    scope.launch {
+                        delay(360)
+                        profileSavePhase = VelaSubmitPhase.SUCCESS
+                        delay(1300)
+                        profileSavePhase = VelaSubmitPhase.IDLE
+                    }
+                },
                 enabled = !state.running && profileName.isNotBlank() && endpoint.isNotBlank() && model.isNotBlank(),
+                successLabel = "已存",
+                minWidth = 88.dp,
+                height = 44.dp,
             )
         }
         if (profiles.isEmpty()) {
@@ -773,20 +866,6 @@ fun ModelConfigScreen(
         }
     }
 
-    if (confirmSignOut) {
-        VelaActionSheet(
-            title = "退出 DeepSeek 账号？",
-            message = "退出后需要重新在浏览器里登录。",
-            actions = listOf(
-                VelaSheetAction(label = "退出账号", destructive = true) {
-                    onDeepSeekSignOut()
-                    confirmSignOut = false
-                },
-            ),
-            onDismiss = { confirmSignOut = false },
-        )
-    }
-
     pendingDeleteProfile?.let { profile ->
         VelaActionSheet(
             title = "删除常用配置？",
@@ -798,6 +877,39 @@ fun ModelConfigScreen(
                 },
             ),
             onDismiss = { pendingDeleteProfile = null },
+        )
+    }
+}
+
+
+@Composable
+private fun JellySwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = VelaThemeTokens.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (enabled) colors.textPrimary else colors.textSecondary,
+            modifier = Modifier.weight(1f),
+        )
+        VelaJellySwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
         )
     }
 }

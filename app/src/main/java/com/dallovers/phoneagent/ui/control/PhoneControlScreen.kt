@@ -5,6 +5,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -39,7 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -66,8 +73,12 @@ import com.dallovers.phoneagent.ui.components.QuickPermission
 import com.dallovers.phoneagent.ui.components.VelaActionSheet
 import com.dallovers.phoneagent.ui.components.VelaFormSheet
 import com.dallovers.phoneagent.ui.components.VelaGroupedField
+import com.dallovers.phoneagent.ui.components.VelaJellySwitch
+import com.dallovers.phoneagent.ui.components.VelaMorphSubmitButton
+import com.dallovers.phoneagent.ui.components.VelaParticleBurst
 import com.dallovers.phoneagent.ui.components.VelaPermissionRow
 import com.dallovers.phoneagent.ui.components.VelaSegmentedControl
+import com.dallovers.phoneagent.ui.components.VelaSubmitPhase
 import com.dallovers.phoneagent.ui.components.isQuickPermissionReady
 import com.dallovers.phoneagent.ui.components.openQuickPermissionPage
 import com.dallovers.phoneagent.ui.components.rememberQuickPermissionUnlocker
@@ -75,8 +86,8 @@ import com.dallovers.phoneagent.ui.settings.VelaCapsuleButton
 import com.dallovers.phoneagent.ui.settings.VelaGroupLabel
 import com.dallovers.phoneagent.ui.settings.VelaHairline
 import com.dallovers.phoneagent.ui.settings.VelaRow
-import com.dallovers.phoneagent.ui.settings.VelaSwitchRow
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
+import kotlinx.coroutines.delay
 
 @Composable
 fun PhoneControlScreen(
@@ -89,6 +100,8 @@ fun PhoneControlScreen(
     modifier: Modifier = Modifier,
     autoOpenChannelSettings: Boolean = false,
     onAutoOpenChannelSettingsConsumed: () -> Unit = {},
+    showPairingSuccess: Boolean = false,
+    onPairingSuccessShown: () -> Unit = {},
 ) {
     val profile by memoryStore.profile.collectAsStateWithLifecycle()
     val colors = VelaThemeTokens.colors
@@ -101,6 +114,41 @@ fun PhoneControlScreen(
     var protectedRuleExplain by remember { mutableStateOf<Pair<String, String>?>(null) }
     var permTick by remember { mutableIntStateOf(0) }
     var notificationsOn by remember { mutableStateOf(controller.notificationsEnabled()) }
+    val haptic = LocalHapticFeedback.current
+    var pairingPhase by remember { mutableStateOf(VelaSubmitPhase.IDLE) }
+    var pairingBurstKey by remember { mutableIntStateOf(0) }
+    var unlockFinished by remember { mutableStateOf(false) }
+    var unlockWasRunning by remember { mutableStateOf(false) }
+    var pairingBannerVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pairingPhase) {
+        if (pairingPhase == VelaSubmitPhase.LOADING) {
+            delay(900)
+            if (secondaryStatus.available) {
+                pairingPhase = VelaSubmitPhase.SUCCESS
+            } else {
+                pairingPhase = VelaSubmitPhase.IDLE
+            }
+        } else if (pairingPhase == VelaSubmitPhase.SUCCESS) {
+            delay(1600)
+            pairingPhase = VelaSubmitPhase.IDLE
+        }
+    }
+    LaunchedEffect(secondaryStatus.available) {
+        if (!secondaryStatus.available && pairingPhase == VelaSubmitPhase.SUCCESS) pairingPhase = VelaSubmitPhase.IDLE
+    }
+    LaunchedEffect(showPairingSuccess) {
+        if (showPairingSuccess) {
+            pairingBannerVisible = true
+            pairingPhase = VelaSubmitPhase.SUCCESS
+            pairingBurstKey += 1
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            delay(4200)
+            pairingBannerVisible = false
+            pairingPhase = VelaSubmitPhase.IDLE
+            onPairingSuccessShown()
+        }
+    }
 
     LaunchedEffect(autoOpenChannelSettings) {
         if (autoOpenChannelSettings) {
@@ -167,6 +215,15 @@ fun PhoneControlScreen(
         onRefreshEnvironment()
     })
 
+    LaunchedEffect(unlocker.running) {
+        if (unlockWasRunning && !unlocker.running) {
+            unlockFinished = true
+            delay(1500)
+            unlockFinished = false
+        }
+        unlockWasRunning = unlocker.running
+    }
+
     fun openGate(gate: QuickPermission) {
         val opened = context.openQuickPermissionPage(gate)
         permTick++
@@ -193,6 +250,55 @@ fun PhoneControlScreen(
             .padding(horizontal = 20.dp)
             .padding(top = 12.dp, bottom = 36.dp),
     ) {
+        // v0.9 Apple-style pairing success banner + restrained particle burst.
+        AnimatedVisibility(
+            visible = pairingBannerVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            Box(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.accentBlueContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(colors.accentBlue),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AgentGlyph("check", color = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = "后台副屏已配对成功",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onAccentBlueContainer,
+                            )
+                            Text(
+                                text = "以后可以在后台默默替你干活，不抢屏幕",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onAccentBlueContainer.copy(alpha = 0.82f),
+                            )
+                        }
+                    }
+                }
+                VelaParticleBurst(
+                    triggerKey = pairingBurstKey,
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 18.dp).size(104.dp),
+                    particleColor = colors.accentBlue,
+                )
+            }
+        }
+
         // Group 1 · core control channels: secondary display + accessibility first.
         VelaGroupLabel(text = "核心操控通道", topPadding = 4.dp)
         Surface(
@@ -238,18 +344,27 @@ fun PhoneControlScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        VelaCapsuleButton(
-                            text = if (secondaryStatus.available) "偷看副屏" else "配对后台副屏",
-                            onClick = {
-                                if (secondaryStatus.available) {
-                                    showPeekSheet = true
-                                } else {
+                        if (secondaryStatus.available) {
+                            VelaCapsuleButton(
+                                text = "偷看副屏",
+                                onClick = { showPeekSheet = true },
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            VelaMorphSubmitButton(
+                                label = "配对后台副屏",
+                                phase = pairingPhase,
+                                onClick = {
+                                    pairingPhase = VelaSubmitPhase.LOADING
                                     showChannelSettings = true
                                     onRefreshEnvironment()
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
+                                },
+                                successLabel = "已配对成功",
+                                minWidth = 120.dp,
+                                height = 46.dp,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                         VelaCapsuleButton(
                             text = if (showChannelSettings) "收起连接设置" else "连接设置",
                             onClick = {
@@ -415,17 +530,33 @@ fun PhoneControlScreen(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        VelaMorphSubmitButton(
+                            label = "一键补齐未开权限",
+                            phase = when {
+                                unlocker.running -> VelaSubmitPhase.LOADING
+                                unlockFinished -> VelaSubmitPhase.SUCCESS
+                                else -> VelaSubmitPhase.IDLE
+                            },
+                            onClick = {
+                                unlocker.start(
+                                    selected = unlockSelection,
+                                    onEnableInApp = {
+                                        controller.setNotificationsEnabled(true)
+                                        notificationsOn = true
+                                    },
+                                )
+                            },
+                            enabled = unlockSelection.isNotEmpty(),
+                            successLabel = if (pendingCount == 0) "全部就绪" else "已补齐",
+                            minWidth = 240.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         if (unlocker.running) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 28.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(15.dp),
-                                    strokeWidth = 1.8.dp,
-                                    color = colors.brandPrimary,
-                                )
                                 Text(
                                     text = "正在开启 ${(unlocker.unlockedCount + 1).coerceAtMost(unlocker.totalCount)}/${unlocker.totalCount}"
                                         + " · ${unlocker.current?.label.orEmpty()}",
@@ -444,29 +575,13 @@ fun PhoneControlScreen(
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                 )
                             }
-                        } else {
-                            VelaCapsuleButton(
-                                text = "一键补齐未开权限",
-                                onClick = {
-                                    unlocker.start(
-                                        selected = unlockSelection,
-                                        onEnableInApp = {
-                                            controller.setNotificationsEnabled(true)
-                                            notificationsOn = true
-                                        },
-                                    )
-                                },
-                                enabled = unlockSelection.isNotEmpty(),
-                                modifier = Modifier.fillMaxWidth(),
+                        } else if (pendingCount > 1) {
+                            Text(
+                                text = "还有 $pendingCount 项没开",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                                modifier = Modifier.padding(start = 2.dp),
                             )
-                            if (pendingCount > 1) {
-                                Text(
-                                    text = "还有 $pendingCount 项没开",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textSecondary,
-                                    modifier = Modifier.padding(start = 2.dp),
-                                )
-                            }
                         }
                         if (unlocker.message.isNotBlank()) {
                             Text(
@@ -488,16 +603,15 @@ fun PhoneControlScreen(
             color = colors.surfaceCard,
         ) {
             Column(Modifier.fillMaxWidth()) {
-                Box(Modifier.padding(horizontal = 12.dp)) {
-                    VelaSwitchRow(
-                        title = "结果与询问通知",
-                        checked = notificationsOn,
-                        onCheckedChange = {
-                            controller.setNotificationsEnabled(it)
-                            notificationsOn = it
-                        },
-                    )
-                }
+                JellySwitchRow(
+                    title = "结果与询问通知",
+                    checked = notificationsOn,
+                    onCheckedChange = {
+                        controller.setNotificationsEnabled(it)
+                        notificationsOn = it
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
                 VelaHairline(startIndent = 16.dp)
                 Text(
                     text = "安全规则",
@@ -608,6 +722,37 @@ fun PhoneControlScreen(
             actions = emptyList(),
             cancelLabel = "知道了",
             onDismiss = { protectedRuleExplain = null },
+        )
+    }
+}
+
+
+@Composable
+private fun JellySwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = VelaThemeTokens.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = colors.textPrimary,
+            modifier = Modifier.weight(1f),
+        )
+        VelaJellySwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
         )
     }
 }

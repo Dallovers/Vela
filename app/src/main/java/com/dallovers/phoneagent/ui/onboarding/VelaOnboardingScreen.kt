@@ -128,9 +128,12 @@ enum class OnboardingQuickTask {
     BIND_WECHAT,
 }
 
+private const val ONBOARDING_STEP_COUNT = 7
+
 private val STEP_TITLES = listOf(
     "先试试原地派活",
     "功能全景",
+    "OpenClaw 微信助手",
     "连上 DeepSeek 大脑",
     "开启核心权限",
     "解锁后台副屏",
@@ -139,6 +142,7 @@ private val STEP_TITLES = listOf(
 
 private val STEP_NEXT_LABELS = listOf(
     "下一步：看看能做什么",
+    "下一步：认识微信助手",
     "下一步：连上 DeepSeek",
     "下一步：开启核心权限",
     "下一步：解锁后台副屏",
@@ -160,6 +164,7 @@ fun VelaOnboardingScreen(
     onSkipSecondary: () -> Unit,
     onStartPairingDiscovery: () -> Unit,
     onGoPairing: () -> Unit,
+    onOpenWeChatAssistant: () -> Unit = {},
     onQuickTask: (OnboardingQuickTask) -> Unit,
     onComplete: () -> Unit,
     onClose: () -> Unit,
@@ -168,7 +173,7 @@ fun VelaOnboardingScreen(
     val colors = VelaThemeTokens.colors
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var step by rememberSaveable { mutableStateOf(startStep.coerceIn(0, 5)) }
+    var step by rememberSaveable { mutableStateOf(startStep.coerceIn(0, ONBOARDING_STEP_COUNT - 1)) }
     var resumeTick by remember { mutableIntStateOf(0) }
     var zoomRequest by remember { mutableStateOf<Pair<Int, String>?>(null) }
 
@@ -205,7 +210,7 @@ fun VelaOnboardingScreen(
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Vela 新手引导 · ${step + 1}/6",
+                            text = "Vela 新手引导 · ${step + 1}/$ONBOARDING_STEP_COUNT",
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = colors.textSecondary,
                         )
@@ -233,7 +238,7 @@ fun VelaOnboardingScreen(
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    repeat(6) { index ->
+                    repeat(ONBOARDING_STEP_COUNT) { index ->
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -253,7 +258,12 @@ fun VelaOnboardingScreen(
                     1 -> StepTwoSandbox(
                         onNext = { step = 2 },
                     )
-                    2 -> StepThreeDeepSeek(
+                    2 -> StepOpenClaw(
+                        onBindWeChat = onOpenWeChatAssistant,
+                        onBack = { step = 1 },
+                        onNext = { step = 3 },
+                    )
+                    3 -> StepThreeDeepSeek(
                         deepSeekSignedIn = deepSeekSignedIn,
                         deepSeekBusy = deepSeekBusy,
                         deepSeekWaiting = deepSeekWaiting,
@@ -261,24 +271,24 @@ fun VelaOnboardingScreen(
                         onDeepSeekSignIn = onDeepSeekSignIn,
                         onDeepSeekCancelSignIn = onDeepSeekCancelSignIn,
                         onSaveCustomKey = onSaveCustomKey,
-                        onBack = { step = 1 },
-                        onNext = { step = 3 },
-                    )
-                    3 -> StepFourPermissions(
-                        resumeTick = resumeTick,
-                        onZoom = { res, label -> zoomRequest = res to label },
                         onBack = { step = 2 },
                         onNext = { step = 4 },
                     )
-                    4 -> StepFiveSecondary(
+                    4 -> StepFourPermissions(
                         resumeTick = resumeTick,
-                        secondaryAvailable = secondaryAvailable,
                         onZoom = { res, label -> zoomRequest = res to label },
                         onBack = { step = 3 },
                         onNext = { step = 5 },
+                    )
+                    5 -> StepFiveSecondary(
+                        resumeTick = resumeTick,
+                        secondaryAvailable = secondaryAvailable,
+                        onZoom = { res, label -> zoomRequest = res to label },
+                        onBack = { step = 4 },
+                        onNext = { step = 6 },
                         onSkipSecondary = {
                             onSkipSecondary()
-                            step = 5
+                            step = 6
                         },
                         onOpenDeveloperOptions = {
                             onStartPairingDiscovery()
@@ -288,7 +298,7 @@ fun VelaOnboardingScreen(
                         onGoPairing = onGoPairing,
                     )
                     else -> StepSixStart(
-                        onBack = { step = 4 },
+                        onBack = { step = 5 },
                         onQuickTask = onQuickTask,
                         onComplete = onComplete,
                     )
@@ -1137,7 +1147,191 @@ private fun PrimaryDisplayDemo(stage: Int) {
 }
 
 // ---------------------------------------------------------------------------
-// Step 3 · DeepSeek account or custom key
+// Step 3 · OpenClaw 微信官方助手
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun StepOpenClaw(
+    onBindWeChat: () -> Unit,
+    onBack: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val colors = VelaThemeTokens.colors
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(top = 6.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OnboardingCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.accentBlueContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AgentGlyph("chat", color = colors.accentBlue, modifier = Modifier.size(22.dp))
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "OpenClaw 微信官方助手",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                        )
+                        Text(
+                            text = "把 Vela 加进微信，像发消息一样派活",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceElevated,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "怎么用",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                        )
+                        Text(
+                            text = "在「设置」首屏点「微信助手」，用微信扫码，10 秒就能绑定。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+                Text(
+                    text = "能帮你做什么",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                )
+                OpenClawCapabilityRow(
+                    glyph = "file",
+                    title = "发来就能看懂",
+                    body = "中文 PDF、截图、长语音、考试安排，直接发进微信，Vela 帮你看懂并提炼重点。",
+                )
+                OpenClawCapabilityRow(
+                    glyph = "bell",
+                    title = "零触屏写日历",
+                    body = "不用亮屏点来点去，后台直接把考试和日程写进手机日历。",
+                )
+                OpenClawCapabilityRow(
+                    glyph = "search",
+                    title = "帮你盯着学校网站",
+                    body = "定时看一眼教务处和学院公告，有更新第一时间告诉你。",
+                )
+                OpenClawCapabilityRow(
+                    glyph = "phone",
+                    title = "还能遥控去干活",
+                    body = "学习通打卡、美团点单这类事，也可以直接发一句让它去办。",
+                )
+            }
+            OnboardingCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AgentGlyph("shield", color = colors.accentBlue, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "为什么 0 风控",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary,
+                    )
+                }
+                OpenClawSafetyRow(text = "绝不自动操控微信，也绝不碰银行和支付 App")
+                OpenClawSafetyRow(text = "你在微信里派活时，它会等你切出微信后再开始")
+                OpenClawSafetyRow(text = "在后台副屏默默办完，结果自动发回微信")
+                VelaCapsuleButton(
+                    text = "去扫码绑定微信助手",
+                    onClick = onBindWeChat,
+                    glyph = "chat",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        OnboardingFooter(step = 2, onBack = onBack, onNext = onNext)
+    }
+}
+
+@Composable
+private fun OpenClawCapabilityRow(
+    glyph: String,
+    title: String,
+    body: String,
+) {
+    val colors = VelaThemeTokens.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(26.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.accentBlueContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            AgentGlyph(glyph, color = colors.accentBlue, modifier = Modifier.size(13.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = colors.textPrimary,
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OpenClawSafetyRow(text: String) {
+    val colors = VelaThemeTokens.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AgentGlyph("check", color = colors.accentBlue, modifier = Modifier.size(14.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Step 4 · DeepSeek account or custom key
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -1904,13 +2098,13 @@ private fun StepSixStart(
             }
         }
         Text(
-            text = "点「开始使用 Vela」后，会用 3 个气泡带你认一下输入框、主动页和左上角入口。",
+            text = "点「开始使用 Vela」后，进入对话、主动、文件、设置每个页面都会有一次轻量导览，跟着点几下就全认识了。",
             style = MaterialTheme.typography.bodySmall,
             color = colors.textSecondary,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
-    OnboardingFooter(step = 5, onBack = onBack, onNext = onComplete)
+    OnboardingFooter(step = 6, onBack = onBack, onNext = onComplete)
     }
 }
 
@@ -1958,8 +2152,36 @@ private fun StarterTaskRow(
 }
 
 // ---------------------------------------------------------------------------
-// First-entry 3-step spotlight coachmark
+// First-entry spotlight / per-tab tour coachmark
 // ---------------------------------------------------------------------------
+
+/** Where the glass bubble sits relative to the spotlight hole. */
+enum class VelaTourBubbleSide { ABOVE, BELOW }
+
+data class VelaTourCopy(
+    val title: String,
+    val body: String,
+    val bubbleSide: VelaTourBubbleSide = VelaTourBubbleSide.ABOVE,
+)
+
+/** Chat tab first-entry tour: ① execution-channel capsule ② attachment + autonomy pills ③ drawer + new chat. */
+val VelaChatTourSteps: List<VelaTourCopy> = listOf(
+    VelaTourCopy(
+        title = "发消息前，先选在哪儿执行",
+        body = "输入框旁的「副屏 / 主屏」：副屏不抢屏幕，主屏会切过去代办，点一下就能切。",
+        bubbleSide = VelaTourBubbleSide.ABOVE,
+    ),
+    VelaTourCopy(
+        title = "附件和全局权限都在这一排",
+        body = "「附件」独立在最左边，发 PDF、图片不用翻菜单；旁边的「全局权限」点一下就能改执行尺度。",
+        bubbleSide = VelaTourBubbleSide.ABOVE,
+    ),
+    VelaTourCopy(
+        title = "会话在左上，新建在右上",
+        body = "左上角打开抽屉切换历史会话、换深浅色或进设置；右上角随时开一段新对话。",
+        bubbleSide = VelaTourBubbleSide.BELOW,
+    ),
+)
 
 @Composable
 fun VelaSpotlightCoachmark(
@@ -1969,6 +2191,29 @@ fun VelaSpotlightCoachmark(
     onSkip: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val copy = VelaChatTourSteps.getOrElse(step) { VelaChatTourSteps.last() }
+    VelaTabTourCoachmark(
+        step = step,
+        total = VelaChatTourSteps.size,
+        copy = copy,
+        target = target,
+        onAdvance = onAdvance,
+        onSkip = onSkip,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun VelaTabTourCoachmark(
+    step: Int,
+    total: Int,
+    copy: VelaTourCopy,
+    target: Rect,
+    onAdvance: () -> Unit,
+    onSkip: () -> Unit,
+    modifier: Modifier = Modifier,
+    actionLabel: String = "点一下继续",
+) {
     val colors = VelaThemeTokens.colors
     val density = LocalDensity.current
     val scrim = Color.Black.copy(alpha = if (colors.isDark) 0.62f else 0.52f)
@@ -1976,16 +2221,6 @@ fun VelaSpotlightCoachmark(
     val holeRadius = with(density) { 20.dp.toPx() }
     val ringWidth = with(density) { 3.dp.toPx() }
     val hole = Rect(target.left - holePad, target.top - holePad, target.right + holePad, target.bottom + holePad)
-    val title = when (step) {
-        0 -> "发消息前，先选在哪儿执行"
-        1 -> "「主动」帮你盯着要紧事"
-        else -> "对话和设置都在左上角"
-    }
-    val body = when (step) {
-        0 -> "输入框旁的「副屏 / 主屏」：副屏不抢屏幕，主屏会切过去代办，点一下就能切。"
-        1 -> "通知、作业截止、取件码和截屏里的 DDL 都会在这里等你确认。"
-        else -> "点这里打开会话列表、切换深浅色，或进设置重看新手教程。"
-    }
     BackHandler(onBack = onSkip)
 
     BoxWithConstraints(
@@ -2030,7 +2265,7 @@ fun VelaSpotlightCoachmark(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        repeat(3) { index ->
+                        repeat(total) { index ->
                             Box(
                                 Modifier
                                     .size(6.dp)
@@ -2039,7 +2274,7 @@ fun VelaSpotlightCoachmark(
                             )
                         }
                         Text(
-                            text = "${step + 1} / 3",
+                            text = "${step + 1} / $total",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = colors.textSecondary,
                             modifier = Modifier.weight(1f),
@@ -2055,18 +2290,18 @@ fun VelaSpotlightCoachmark(
                         )
                     }
                     Text(
-                        text = title,
+                        text = copy.title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = body,
+                        text = copy.body,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
                     Text(
-                        text = "点一下继续",
+                        text = if (step >= total - 1) "点一下完成" else actionLabel,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.accentBlue,
@@ -2075,26 +2310,27 @@ fun VelaSpotlightCoachmark(
             }
         }
 
-        if (step == 2) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset {
-                        val x = (hole.left + with(density) { 4.dp.toPx() }).toInt()
-                        val y = (hole.bottom + with(density) { 14.dp.toPx() }).toInt()
-                        IntOffset(x.coerceAtLeast(0), y.coerceAtLeast(0))
-                    },
-            ) {
-                bubble()
+        when (copy.bubbleSide) {
+            VelaTourBubbleSide.BELOW -> {
+                val topOffset = (hole.bottom + with(density) { 14.dp.toPx() }).toInt().coerceAtLeast(0)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset { IntOffset(0, topOffset) }
+                        .padding(horizontal = 6.dp),
+                ) {
+                    bubble()
+                }
             }
-        } else {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = with(density) { (constraints.maxHeight - hole.top).coerceAtLeast(0f).toDp() } + 14.dp),
-            ) {
-                bubble()
+            VelaTourBubbleSide.ABOVE -> {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = with(density) { (constraints.maxHeight - hole.top).coerceAtLeast(0f).toDp() } + 14.dp),
+                ) {
+                    bubble()
+                }
             }
         }
     }
