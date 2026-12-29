@@ -296,7 +296,7 @@ internal fun ComposerAttachPill(
         color = colors.surfaceElevated,
         border = BorderStroke(1.dp, colors.outlineSubtle),
         modifier = modifier.semantics {
-            contentDescription = if (listening) "取消听写" else "添加图片或文件"
+            contentDescription = if (listening) "取消听写" else "附件：添加图片、文档或 PDF"
         },
     ) {
         Row(
