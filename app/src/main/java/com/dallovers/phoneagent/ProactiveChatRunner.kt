@@ -86,14 +86,17 @@ sealed interface ProactivePhoneOutcome {
 /** Tool name exposed to the proactive chat model so spoken instructions really operate the phone. */
 internal const val PROACTIVE_PHONE_TOOL_NAME = "run_phone_task"
 
-/** Tool names for pure-HTTP webpage reading and scheduled website monitoring from Chat / OpenClaw. */
+/** Tool names for pure-HTTP webpage reading, website monitoring, and direct system calendar writing. */
 internal const val FETCH_URL_TOOL_NAME = "fetch_url"
 internal const val WATCH_WEBSITE_TOOL_NAME = "watch_website"
+internal const val ADD_CALENDAR_EVENTS_TOOL_NAME = "add_calendar_events"
 
-/** Pure-HTTP web fetch & scheduled website-watch bridge for Chat / OpenClaw tool calls. */
+/** Pure-HTTP web fetch, website-watch & direct system calendar bridge for Chat / OpenClaw tool calls. */
 internal interface ProactiveWebToolExecutor {
     suspend fun fetchUrl(url: String): JSONObject
     suspend fun watchWebsite(url: String, title: String, intervalMinutes: Int, keyword: String): JSONObject
+    suspend fun addCalendarEvents(events: JSONArray): JSONObject =
+        JSONObject().put("ok", false).put("error", "当前未连接系统日历写入工具")
 }
 
 /**
@@ -398,6 +401,7 @@ internal class ProactiveChatRunner(
             if (webExecutor != null) {
                 toolSchema.put(fetchUrlToolSchema())
                 toolSchema.put(watchWebsiteToolSchema())
+                toolSchema.put(addCalendarEventsToolSchema())
             }
             if (toolSchema.length() > 0) {
                 body.put("tools", toolSchema)
@@ -445,17 +449,20 @@ internal class ProactiveChatRunner(
                 callsLeft--
                 val args = runCatching { JSONObject(call.arguments.trim().ifEmpty { "{}" }) }.getOrNull()
                 val isPhoneCall = call.name == PROACTIVE_PHONE_TOOL_NAME
-                val isWebCall = call.name == FETCH_URL_TOOL_NAME || call.name == WATCH_WEBSITE_TOOL_NAME
+                val isWebCall = call.name == FETCH_URL_TOOL_NAME ||
+                    call.name == WATCH_WEBSITE_TOOL_NAME ||
+                    call.name == ADD_CALENDAR_EVENTS_TOOL_NAME
                 val result: JSONObject = when {
                     args == null -> JSONObject().put("error", "工具参数不是合法 JSON")
                     isPhoneCall && phoneExecutor != null ->
                         executePhoneTool(call, args, phoneExecutor, onStep)
                     isPhoneCall -> JSONObject().put("error", "当前没有可用的手机操作通道")
                     isWebCall && webExecutor != null -> try {
-                        if (call.name == FETCH_URL_TOOL_NAME) {
-                            webExecutor.fetchUrl(args.optString("url").trim())
-                        } else {
-                            webExecutor.watchWebsite(
+                        when (call.name) {
+                            FETCH_URL_TOOL_NAME -> webExecutor.fetchUrl(args.optString("url").trim())
+                            ADD_CALENDAR_EVENTS_TOOL_NAME ->
+                                webExecutor.addCalendarEvents(args.optJSONArray("events") ?: JSONArray())
+                            else -> webExecutor.watchWebsite(
                                 url = args.optString("url").trim(),
                                 title = args.optString("title").trim(),
                                 intervalMinutes = args.optInt("interval_minutes", 30),
@@ -465,7 +472,7 @@ internal class ProactiveChatRunner(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        JSONObject().put("ok", false).put("error", error.message?.take(180) ?: "网页操作失败")
+                        JSONObject().put("ok", false).put("error", error.message?.take(180) ?: "工具执行失败")
                     }
                     isWebCall -> JSONObject().put("error", "当前没有可用的网页监控工具")
                     tools == null -> JSONObject().put("error", "文件工具未连接")
@@ -630,6 +637,45 @@ internal class ProactiveChatRunner(
             ),
     )
 
+    private fun addCalendarEventsToolSchema(): JSONObject = JSONObject().put("type", "function").put(
+        "function",
+        JSONObject()
+            .put("name", ADD_CALENDAR_EVENTS_TOOL_NAME)
+            .put("description", "直接把一条或多条考试、会议、截止提醒写入手机系统日历（纯后台静默写入，不打开日历 App、不碰屏幕、0 微信风控）。当主人说「帮我导入日历」「记进日历」「加到日程」时必须调用此工具。")
+            .put(
+                "parameters",
+                JSONObject()
+                    .put("type", "object")
+                    .put(
+                        "properties",
+                        JSONObject().put(
+                            "events",
+                            JSONObject()
+                                .put("type", "array")
+                                .put(
+                                    "items",
+                                    JSONObject()
+                                        .put("type", "object")
+                                        .put(
+                                            "properties",
+                                            JSONObject()
+                                                .put("title", JSONObject().put("type", "string").put("description", "日程标题，如「微积分 1 期末考试」"))
+                                                .put("start_time", JSONObject().put("type", "string").put("description", "开始时间，格式 yyyy-MM-dd HH:mm，如 2027-01-04 10:05"))
+                                                .put("end_time", JSONObject().put("type", "string").put("description", "可选：结束时间，格式 yyyy-MM-dd HH:mm，默认开始后 1 小时"))
+                                                .put("location", JSONObject().put("type", "string").put("description", "可选：地点/考场"))
+                                                .put("description", JSONObject().put("type", "string").put("description", "可选：备注"))
+                                                .put("reminder_minutes", JSONObject().put("type", "integer").put("description", "提前提醒分钟数，默认 30")),
+                                        )
+                                        .put("required", JSONArray().put("title").put("start_time"))
+                                        .put("additionalProperties", false),
+                                ),
+                        ),
+                    )
+                    .put("required", JSONArray().put("events"))
+                    .put("additionalProperties", false),
+            ),
+    )
+
     companion object {
         private const val MAX_TOOL_CALLS = 12
         private val STOP_HINT = Regex("停止|取消|中断|中止|撤回|已暂停")
@@ -638,7 +684,7 @@ internal class ProactiveChatRunner(
         private const val PHONE_TOOL_GUIDE =
             "你可以调用 run_phone_task 工具真正操作主人手机或副屏（打开 App、看屏幕、发消息、签到、查订单/作业等）：主人用口语或指代让你办事时要调用它，而不是只用文字答应。只有工具返回 ok=true/status=done 才能说操作成功；failed/cancelled/暂停必须如实说明原因，严禁谎称已操作。"
         private const val WEB_TOOL_GUIDE =
-            "当主人发来公开网页链接让你总结内容时，优先调用 fetch_url 直接抓正文（无需打开浏览器）；当主人让你长期盯着某个学校通知网站或公告栏更新时，调用 watch_website 建立后台定时巡检任务，并根据返回值如实说明是否抓取到初始基线（若需要登录或纯 JS 渲染则坦诚告知）。"
+            "你有三项纯后台零触屏工具（即使在微信助手里也可安全直接调用）：(1) 主人要求导入/添加日程或考试进日历时，必须调用 add_calendar_events 直接写入手机系统日历，不要推辞说没有日历权限；(2) 主人发来公开网页链接让你总结时，调用 fetch_url 直接抓正文；(3) 主人让你长期盯着某个学校通知网站更新时，调用 watch_website 建立定时监控。"
     }
 }
 
@@ -653,6 +699,7 @@ internal fun describeProactiveToolStep(name: String, args: JSONObject?, result: 
         "edit_text" -> if (ok) "修改 $path" else "未修改 $path"
         FETCH_URL_TOOL_NAME -> if (ok) "已读取网页正文" else "网页读取失败"
         WATCH_WEBSITE_TOOL_NAME -> if (ok) "已建立定时网页监控" else "未建立网页监控"
+        ADD_CALENDAR_EVENTS_TOOL_NAME -> if (ok) "已写入系统日历" else "日历写入未完成"
         else -> name
     }
     return ProactiveToolStep(name = name, label = label, path = path, done = true, ok = ok)

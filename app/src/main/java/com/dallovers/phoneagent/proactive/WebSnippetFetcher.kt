@@ -225,7 +225,33 @@ object WebSnippetFetcher {
 
     fun htmlToText(html: String): String {
         if (html.isBlank()) return ""
-        var value = html
+        // Prefer semantic main/article region first so VitePress/Docusaurus/portal navbars & theme toggles are skipped.
+        val focused = extractMainRegion(html) ?: html
+        val primary = stripHtmlToCleanLines(focused)
+        val lines = if (primary.length >= 60 || focused === html) primary else stripHtmlToCleanLines(html)
+        return lines
+    }
+
+    /** Picks a natural human-readable summary sentence from extracted webpage lines, skipping leftover nav noise. */
+    fun extractHumanSummary(text: String, maxChars: Int = 140): String {
+        val candidates = text.lines()
+            .map { it.trim() }
+            .filter { it.length >= 12 && !isUiChromeLine(it) }
+        val joined = candidates.take(3).joinToString("；")
+        if (joined.isBlank()) return text.replace('\n', ' ').trim().take(maxChars)
+        return if (joined.length <= maxChars) joined else joined.take(maxChars - 1).trimEnd('，', '、', '：', '；', '(', '（') + "…"
+    }
+
+    private fun extractMainRegion(html: String): String? {
+        val article = ARTICLE_REGION.find(html)?.groupValues?.get(1)
+        if (!article.isNullOrBlank() && stripHtmlToCleanLines(article).length >= 60) return article
+        val main = MAIN_REGION.find(html)?.groupValues?.get(1)
+        if (!main.isNullOrBlank() && stripHtmlToCleanLines(main).length >= 60) return main
+        return null
+    }
+
+    private fun stripHtmlToCleanLines(raw: String): String {
+        var value = raw
         REMOVE_BLOCKS.forEach { regex -> value = regex.replace(value, " ") }
         value = BLOCK_BREAK.replace(value, "\n")
         value = ANY_TAG.replace(value, " ")
@@ -234,9 +260,16 @@ object WebSnippetFetcher {
         value = INLINE_SPACES.replace(value, " ")
         return value.lines()
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && !isUiChromeLine(it) }
             .joinToString("\n")
             .trim()
+    }
+
+    private fun isUiChromeLine(line: String): Boolean {
+        val lower = line.lowercase(Locale.ROOT)
+        if (UI_CHROME_EXACT.any { lower == it }) return true
+        if (line.length <= 45 && UI_CHROME_HINTS.any { lower.contains(it) }) return true
+        return false
     }
 
     fun decodeEntities(input: String): String {
@@ -271,12 +304,25 @@ object WebSnippetFetcher {
 
     private val NUMERIC_ENTITY = Regex("&#(x?[0-9a-fA-F]+);")
     private val TITLE = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val ARTICLE_REGION = Regex("<article\\b[^>]*>(.*?)</article\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val MAIN_REGION = Regex("<main\\b[^>]*>(.*?)</main\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val UI_CHROME_EXACT = setOf(
+        "跳转到内容", "skip to content", "搜索", "search", "取消", "cancel",
+        "深色", "浅色", "自动", "选择主题", "返回顶部", "目录", "on this page", "menu", "外观",
+    )
+    private val UI_CHROME_HINTS = listOf(
+        "ctrl k", "ctrl+k", "⌘k", "跳转到内容", "skip to content", "选择主题", "深色 浅色",
+    )
     private val REMOVE_BLOCKS = listOf(
         Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL),
         Regex("<script\\b[^>]*>.*?</script\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
         Regex("<style\\b[^>]*>.*?</style\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
         Regex("<noscript\\b[^>]*>.*?</noscript\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
         Regex("<svg\\b[^>]*>.*?</svg\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+        Regex("<nav\\b[^>]*>.*?</nav\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+        Regex("<aside\\b[^>]*>.*?</aside\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+        Regex("<header\\b[^>]*>.*?</header\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+        Regex("<footer\\b[^>]*>.*?</footer\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
         Regex("<head\\b[^>]*>.*?</head\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
     )
     private val BLOCK_BREAK = Regex(

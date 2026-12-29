@@ -176,22 +176,34 @@ class VelaWirelessAdbClient(context: Context) {
     fun postPairingStatusNotification(title: String, body: String) {
         val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
         ensureNotificationChannel(nm)
+        // Clear the old ongoing waiting/input notification first so the success alert stands out clearly.
+        runCatching { nm.cancel(NOTIFICATION_ID) }
+        val openControl = buildOpenControlPendingIntent(RESULT_NOTIFICATION_ID)
         val notification = Notification.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(com.dallovers.phoneagent.R.drawable.ic_agent)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setGroup("vela_wireless_pairing_result")
+            .setGroupAlertBehavior(Notification.GROUP_ALERT_ALL)
+            .setContentIntent(openControl)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
             .build()
-        runCatching { nm.notify(NOTIFICATION_ID, notification) }
+        runCatching { nm.notify(RESULT_NOTIFICATION_ID, notification) }
     }
 
     private fun postWaitingPairingNotification() {
         val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
         ensureNotificationChannel(nm)
+        val openControl = buildOpenControlPendingIntent(NOTIFICATION_ID)
         val notification = Notification.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(com.dallovers.phoneagent.R.drawable.ic_agent)
             .setContentTitle("Vela 正在等待无线调试配对")
             .setContentText("请打开「开发者选项 → 无线调试 → 使用配对码配对设备」，发现后将在此通知直接填码")
+            .setGroup("vela_wireless_pairing_waiting")
+            .setContentIntent(openControl)
             .setOngoing(true)
             .build()
         runCatching { nm.notify(NOTIFICATION_ID, notification) }
@@ -212,18 +224,40 @@ class VelaWirelessAdbClient(context: Context) {
         val pendingIntent = PendingIntent.getBroadcast(appContext, 1001, replyIntent, flags)
         val action = Notification.Action.Builder(
             null,
-            "输入配对码（端口 $port）",
+            "输入 6 位配对码",
             pendingIntent,
         ).addRemoteInput(remoteInput).build()
+        val openControl = buildOpenControlPendingIntent(NOTIFICATION_ID + 1)
 
+        // Independent group key + CATEGORY_CALL prevents ColorOS/Android from bundling & hiding RemoteInput when other Vela notifications exist.
+        val body = "端口 $port · 展开下方直接填 6 位配对码；如被其他通知遮挡，点此卡片也可回 Vela 直接输入"
         val notification = Notification.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(com.dallovers.phoneagent.R.drawable.ic_agent)
             .setContentTitle("已发现本机无线调试配对服务")
-            .setContentText("端口 $port · 直接点下方输入 6 位配对码即可完成配对")
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setCategory(Notification.CATEGORY_CALL)
+            .setGroup("vela_wireless_pairing_input_$port")
+            .setGroupAlertBehavior(Notification.GROUP_ALERT_ALL)
+            .setContentIntent(openControl)
             .addAction(action)
             .setOngoing(true)
+            .setOnlyAlertOnce(false)
             .build()
         runCatching { nm.notify(NOTIFICATION_ID, notification) }
+    }
+
+    private fun buildOpenControlPendingIntent(requestCode: Int): PendingIntent {
+        val intent = Intent(appContext, com.dallovers.phoneagent.MainActivity::class.java).apply {
+            putExtra("openRoute", "control")
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        return PendingIntent.getActivity(
+            appContext,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     fun cancelPairingNotification() {
@@ -238,7 +272,8 @@ class VelaWirelessAdbClient(context: Context) {
             "Vela 无线副屏配对",
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "用于在系统无线调试界面直接通过通知栏输入 6 位配对码"
+            description = "用于在系统无线调试界面输入 6 位配对码及接收配对成功提醒"
+            enableVibration(true)
         }
         nm.createNotificationChannel(channel)
     }
@@ -295,6 +330,7 @@ class VelaWirelessAdbClient(context: Context) {
     companion object {
         const val CHANNEL_ID = "vela_wireless_pairing"
         const val NOTIFICATION_ID = 42081
+        const val RESULT_NOTIFICATION_ID = 42082
         const val ACTION_PAIRING_REPLY = "com.dallovers.phoneagent.action.WIRELESS_PAIRING_REPLY"
         const val EXTRA_PAIRING_CODE = "pairing_code"
         const val EXTRA_PAIRING_HOST = "pairing_host"

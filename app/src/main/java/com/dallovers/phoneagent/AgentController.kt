@@ -897,7 +897,7 @@ class AgentController(
                                 scope.launch { recordToolStep(sessionId, task.id, step.name, step.path.ifBlank { step.label }, step.ok) }
                             },
                             phoneExecutor = phoneExecutor,
-                            webExecutor = com.dallovers.phoneagent.proactive.DefaultProactiveWebTools(appContext.filesDir),
+                            webExecutor = com.dallovers.phoneagent.proactive.DefaultProactiveWebTools(appContext.filesDir, context = appContext),
                         )
                     }
                 } catch (handoff: ChatPhoneHandoffException) {

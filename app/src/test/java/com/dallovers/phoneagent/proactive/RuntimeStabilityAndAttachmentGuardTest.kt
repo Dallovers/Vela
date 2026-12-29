@@ -96,4 +96,58 @@ class RuntimeStabilityAndAttachmentGuardTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun webSnippetFetcherPrefersArticleBodyAndStripsVitePressNavbarNoise() {
+        val html = """
+            <html>
+              <head><title>选课指南 | DUTManual</title></head>
+              <body>
+                <header><nav>跳转到内容 DUTManual 搜索 Ctrl K 取消 GitHub NAOSI 选择主题 深色 浅色 自动</nav></header>
+                <aside>生活指南 课程攻略 飞跃手册 序 选课指南</aside>
+                <main><article>
+                  <h1>选课指南</h1>
+                  <p>每学期选课分为预选、正选和补退选三个阶段，建议提前把必修课加入收藏夹，避免系统开放时拥堵漏选。</p>
+                  <p>通识选修课建议优先关注学分上限与时间冲突检查。</p>
+                </article></main>
+              </body>
+            </html>
+        """.trimIndent()
+        val snippet = WebSnippetFetcher.parseHtml("https://dutmanual.example.edu.cn/course", html)
+        assertFalse(snippet.text.contains("Ctrl K"))
+        assertFalse(snippet.text.contains("选择主题"))
+        assertTrue(snippet.text.contains("预选、正选和补退选"))
+        val summary = WebSnippetFetcher.extractHumanSummary(snippet.text, 120)
+        assertTrue(summary.contains("预选、正选和补退选"))
+    }
+
+    @Test
+    fun addCalendarEventsToolBatchImportsExamsWithYearRollover() = kotlinx.coroutines.runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("vela_cal_tool").toFile()
+        val inserted = mutableListOf<CalendarDraft>()
+        try {
+            val dec28 = java.time.LocalDateTime.of(2026, 12, 28, 9, 0)
+                .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val tools = DefaultProactiveWebTools(
+                filesDir = dir,
+                calendarWriter = { draft ->
+                    inserted += draft
+                    CalendarWriteOutcome.Inserted(inserted.size.toLong())
+                },
+                clock = { dec28 },
+            )
+            val payload = org.json.JSONArray()
+                .put(org.json.JSONObject().put("title", "微积分 1").put("start_time", "1/4 10:05").put("end_time", "1/4 11:45"))
+                .put(org.json.JSONObject().put("title", "大学英语 1").put("start_time", "2027-01-06 13:30").put("end_time", "2027-01-06 15:10"))
+            val res = tools.addCalendarEvents(payload)
+            assertTrue(res.getBoolean("ok"))
+            org.junit.Assert.assertEquals(2, res.getInt("added_count"))
+            org.junit.Assert.assertEquals(2, inserted.size)
+            val firstYear = java.time.Instant.ofEpochMilli(inserted[0].startAtMillis)
+                .atZone(java.time.ZoneId.systemDefault()).year
+            org.junit.Assert.assertEquals(2027, firstYear)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

@@ -409,8 +409,9 @@ object ProactiveRuntime {
             }
             val messages = org.json.JSONArray()
                 .put(org.json.JSONObject().put("role", "system").put("content", systemPrompt))
-            historySnapshot.takeLast(6).forEach { (role, content) ->
-                messages.put(org.json.JSONObject().put("role", role).put("content", content.take(600)))
+            historySnapshot.takeLast(6).forEachIndexed { idx, (role, content) ->
+                val budget = if (idx >= historySnapshot.takeLast(6).size - 4) 6000 else 1500
+                messages.put(org.json.JSONObject().put("role", role).put("content", content.take(budget)))
             }
             if (ingested != null && ingested.imageDataUrls.isNotEmpty()) {
                 val parts = org.json.JSONArray()
@@ -427,6 +428,33 @@ object ProactiveRuntime {
                 messages.put(org.json.JSONObject().put("role", "user").put("content", userText))
             }
 
+            val openClawPhoneExecutor = com.dallovers.phoneagent.ProactivePhoneToolExecutor { goal, _, _ ->
+                if (SensitiveAppShield.isProtectedFromAutomation(goal) ||
+                    goal.contains("微信") || goal.contains("WeChat", ignoreCase = true)
+                ) {
+                    ProactivePhoneOutcome.Failed("为防微信与金融风控，Vela 不会自动操作微信或金融应用")
+                } else {
+                    val preferPrimary = goal.contains("主屏") || goal.contains("主界面")
+                    val channel = if (preferPrimary) ExecutionChannel.MAIN_SCREEN else ExecutionChannel.SECONDARY_DISPLAY
+                    val channelText = channelLabel(channel)
+                    val deferred = app.controller.enqueuePhoneTaskAfterLeavingProtectedApp(
+                        request = goal.trim().take(500),
+                        context = "来自微信官方助手的手机任务（$channelText）",
+                        forceChannel = channel,
+                    ) { outcome ->
+                        val resultText = formatOpenClawPhoneOutcome(outcome, channelText)
+                        scope.launch {
+                            runCatching { sendWeChatBotReply(app, msg.fromUserId, msg.contextToken, resultText) }
+                        }
+                    }
+                    if (deferred) {
+                        ProactivePhoneOutcome.Done("已排好任务：为防微信风控，等你切出微信（回桌面或切其他 App）后我马上在${channelText}帮你办，办完把结果发回这里")
+                    } else {
+                        ProactivePhoneOutcome.Done("已经在${channelText}开始处理，完成后我会立刻把结果发回这里")
+                    }
+                }
+            }
+
             val llmReply = runCatching {
                 val runner = ProactiveChatRunner(
                     transport = ProactiveStreamingTransport(
@@ -439,16 +467,16 @@ object ProactiveRuntime {
                     tools = null,
                     onDelta = {},
                     onStep = {},
-                    phoneExecutor = null,
-                    webExecutor = DefaultProactiveWebTools(app.filesDir),
+                    phoneExecutor = openClawPhoneExecutor,
+                    webExecutor = DefaultProactiveWebTools(app.filesDir, context = app),
                 )
             }.getOrNull()?.trim().orEmpty()
 
             if (llmReply.isNotBlank()) {
                 val cleanReply = ProactiveReplyPolish.polish(llmReply).ifBlank { llmReply }
                 synchronized(historyDeque) {
-                    historyDeque.addLast("user" to userText.take(600))
-                    historyDeque.addLast("assistant" to cleanReply.take(800))
+                    historyDeque.addLast("user" to userText.take(6000))
+                    historyDeque.addLast("assistant" to cleanReply.take(2400))
                     while (historyDeque.size > 12) historyDeque.removeFirst()
                 }
                 return cleanReply
@@ -1306,23 +1334,26 @@ object ProactiveRuntime {
     private fun webProposal(id: String, url: String, snippet: WebSnippet, now: Long): ProactiveProposal {
         val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
         val title = snippet.title.take(60).ifBlank { host.ifBlank { "公告网页更新" } }
-        val digest = snippet.text.replace('\n', ' ').trim().take(160)
-        val situation = "公告网页有更新：$title${if (digest.isNotBlank()) "——$digest" else ""}"
+        val cleanBody = WebSnippetFetcher.extractHumanSummary(snippet.text, maxChars = 140)
+        val digest = cleanBody.ifBlank { snippet.text.replace('\n', ' ').trim().take(120) }
+        val situation = if (digest.isNotBlank()) "$title：$digest" else "「$title」页面有更新"
         val base = ProactiveProposal(
             id = id,
             source = SignalSource.NOTIFICATION,
             sourceLabel = "公告网页",
             title = title,
             summary = situation.take(220),
-            recommendedPrompt = "根据公告网页「$title」的内容（${digest.take(120)}），帮我提炼要点、判断有没有需要马上处理的事项，并列成待办清单。",
-            relatedAttachmentHint = "网页直抓摘要 · 仅读取公开页面",
+            recommendedPrompt = "根据公告网页「$title」的内容（${digest.take(140)}），帮我用自然中文提炼核心要点和截止时间。",
+            relatedAttachmentHint = "网页正文提取 · 仅读取公开页面",
             level = AutonomyLevel.L2_PROPOSE,
             preferSecondaryDisplay = true,
             createdAt = now,
             situation = situation.take(240),
-            assistantPitch = "我已经把页面「$title」读了一遍" +
-                (if (digest.isNotBlank()) "：${digest.take(80)}" else "") +
-                "。需要的话我帮你提炼要点、标出截止时间，或记进日历。",
+            assistantPitch = if (digest.isNotBlank()) {
+                "「$title」核心摘要：$digest"
+            } else {
+                "「$title」有新内容更新，点下方可以让我帮你整理要点或记进日历。"
+            },
             suggestedActions = listOf(
                 ProposalActionOption(
                     label = "帮我理一理",

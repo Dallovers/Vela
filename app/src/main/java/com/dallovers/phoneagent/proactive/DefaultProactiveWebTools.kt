@@ -1,19 +1,34 @@
 package com.dallovers.phoneagent.proactive
 
+import android.content.Context
 import com.dallovers.phoneagent.ProactiveWebToolExecutor
 import com.dallovers.phoneagent.autonomy.WatchdogChannel
 import com.dallovers.phoneagent.autonomy.WatchdogStore
 import com.dallovers.phoneagent.autonomy.WatchdogTask
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /**
- * Shared pure-HTTP webpage fetch & scheduled website-watch tool executor used by both
- * Main Chat (`AgentController.runChat`) and WeChat OpenClaw (`ProactiveRuntime`).
+ * Shared pure-HTTP webpage fetch, scheduled website-watch & background system calendar writer
+ * used by both Main Chat (`AgentController.runChat`) and WeChat OpenClaw (`ProactiveRuntime`).
  */
 internal class DefaultProactiveWebTools(
     private val filesDir: File,
+    private val context: Context? = null,
     private val fetcher: suspend (String) -> WebFetchResult = { WebSnippetFetcher.fetch(it) },
+    private val calendarWriter: (CalendarDraft) -> CalendarWriteOutcome = { draft ->
+        val ctx = context
+        if (ctx == null) {
+            CalendarWriteOutcome.Failed("当前环境未连接系统日历", android.content.Intent())
+        } else {
+            CalendarTool.write(ctx, draft)
+        }
+    },
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) : ProactiveWebToolExecutor {
 
@@ -113,5 +128,114 @@ internal class DefaultProactiveWebTools(
                     "已登记监控任务，但刚才首次抓取未能读到正文（可能该网站需要校园网登录、VPN 或纯 JS 动态加载），若持续抓不到建议改用后台副屏定期查看。"
                 },
             )
+    }
+
+    override suspend fun addCalendarEvents(events: JSONArray): JSONObject {
+        if (events.length() == 0) {
+            return JSONObject().put("ok", false).put("error", "没有提供要写入的日程列表")
+        }
+        val now = clock()
+        val zone = ZoneId.systemDefault()
+        val added = JSONArray()
+        val failed = JSONArray()
+        var needPermission = false
+
+        val limit = minOf(events.length(), 12)
+        for (i in 0 until limit) {
+            val item = events.optJSONObject(i) ?: continue
+            val title = item.optString("title").trim().take(80)
+            val startRaw = item.optString("start_time").trim()
+            val endRaw = item.optString("end_time").trim()
+            val location = item.optString("location").trim().take(80)
+            val description = item.optString("description").trim().take(300)
+            val reminderMinutes = item.optInt("reminder_minutes", 30).coerceIn(0, 24 * 60)
+
+            val startMs = parseFlexibleDateTimeMillis(startRaw, now, zone)
+            if (title.isEmpty() || startMs == null) {
+                failed.put(JSONObject().put("title", title.ifBlank { "第 ${i + 1} 项" }).put("reason", "标题或开始时间格式无法解析（$startRaw）"))
+                continue
+            }
+            val parsedEnd = if (endRaw.isNotBlank()) parseFlexibleDateTimeMillis(endRaw, now, zone) else null
+            val endMs = (parsedEnd ?: (startMs + 60L * 60_000L)).coerceAtLeast(startMs + 15L * 60_000L)
+            val draft = CalendarDraft(
+                title = title,
+                startAtMillis = startMs,
+                endAtMillis = endMs,
+                description = description,
+                location = location,
+                reminderMinutes = reminderMinutes,
+            )
+            when (val outcome = calendarWriter(draft)) {
+                is CalendarWriteOutcome.Inserted -> {
+                    added.put(JSONObject().put("title", title).put("start_time", startRaw).put("event_id", outcome.eventId))
+                }
+                is CalendarWriteOutcome.NeedPermission -> {
+                    needPermission = true
+                    break
+                }
+                is CalendarWriteOutcome.NoCalendar -> {
+                    failed.put(JSONObject().put("title", title).put("reason", "手机上未找到可写入的系统日历账户"))
+                }
+                is CalendarWriteOutcome.Failed -> {
+                    failed.put(JSONObject().put("title", title).put("reason", outcome.message.take(100)))
+                }
+            }
+        }
+
+        if (needPermission) {
+            return JSONObject()
+                .put("ok", false)
+                .put("need_permission", true)
+                .put("error", "手机上的 Vela 还没有拿到「日历读写权限」，请到手机系统设置 → 应用管理 → Vela → 权限里允许「日历」，再告诉我就能直接帮你写入。")
+        }
+        return JSONObject()
+            .put("ok", added.length() > 0)
+            .put("added_count", added.length())
+            .put("added", added)
+            .put("failed", failed)
+    }
+
+    companion object {
+        private val FULL_FORMATTERS = listOf(
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"),
+            DateTimeFormatter.ofPattern("yyyy-M-d HH:mm"),
+            DateTimeFormatter.ofPattern("yyyy-MM-dd H:mm"),
+            DateTimeFormatter.ofPattern("yyyy-M-d H:mm"),
+            DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm"),
+            DateTimeFormatter.ofPattern("yyyy/M/d H:mm"),
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm"),
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"),
+        )
+        private val SHORT_MD_HM = Regex("""^(\d{1,2})[/\-月](\d{1,2})日?\s+(\d{1,2}):(\d{2})$""")
+
+        internal fun parseFlexibleDateTimeMillis(
+            raw: String,
+            nowMillis: Long,
+            zone: ZoneId = ZoneId.systemDefault(),
+        ): Long? {
+            val clean = raw.trim().replace('：', ':')
+            if (clean.isEmpty()) return null
+            for (fmt in FULL_FORMATTERS) {
+                val parsed = runCatching { LocalDateTime.parse(clean, fmt).atZone(zone).toInstant().toEpochMilli() }.getOrNull()
+                if (parsed != null) return parsed
+            }
+            val match = SHORT_MD_HM.matchEntire(clean) ?: return null
+            val month = match.groupValues[1].toIntOrNull() ?: return null
+            val day = match.groupValues[2].toIntOrNull() ?: return null
+            val hour = match.groupValues[3].toIntOrNull() ?: return null
+            val minute = match.groupValues[4].toIntOrNull() ?: return null
+            val baseDate = Instant.ofEpochMilli(nowMillis).atZone(zone)
+            val thisYear = runCatching {
+                LocalDateTime.of(baseDate.year, month, day, hour, minute).atZone(zone).toInstant().toEpochMilli()
+            }.getOrNull() ?: return null
+            // If a month/day without year is more than 30 days in the past (e.g. Jan 4 mentioned in Dec 28), roll to next year.
+            return if (thisYear < nowMillis - 30L * 24 * 60 * 60_000L) {
+                runCatching {
+                    LocalDateTime.of(baseDate.year + 1, month, day, hour, minute).atZone(zone).toInstant().toEpochMilli()
+                }.getOrDefault(thisYear)
+            } else {
+                thisYear
+            }
+        }
     }
 }
