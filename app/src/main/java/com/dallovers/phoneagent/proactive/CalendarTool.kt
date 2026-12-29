@@ -150,15 +150,17 @@ object CalendarTool {
     }
 
     private fun primaryWritableCalendarId(context: Context): Long? {
-        val projection = arrayOf(Calendars._ID, Calendars.IS_PRIMARY)
+        val resolver = context.contentResolver
+        val projection = arrayOf(Calendars._ID, Calendars.IS_PRIMARY, Calendars.VISIBLE)
+        // 1. Standard writable calendars (Google / cloud / OEM accounts)
         val selection = "${Calendars.CALENDAR_ACCESS_LEVEL} >= ?"
         val args = arrayOf(Calendars.CAL_ACCESS_CONTRIBUTOR.toString())
-        context.contentResolver.query(
+        resolver.query(
             Calendars.CONTENT_URI,
             projection,
             selection,
             args,
-            "${Calendars.IS_PRIMARY} DESC",
+            "${Calendars.IS_PRIMARY} DESC, ${Calendars.VISIBLE} DESC",
         )?.use { cursor ->
             var fallback: Long? = null
             while (cursor.moveToNext()) {
@@ -166,8 +168,44 @@ object CalendarTool {
                 if (cursor.getInt(1) == 1) return id
                 if (fallback == null) fallback = id
             }
-            return fallback
+            if (fallback != null) return fallback
         }
-        return null
+        // 2. OEM local calendars that leave CALENDAR_ACCESS_LEVEL unset (common on ColorOS/MIUI/OriginOS)
+        resolver.query(
+            Calendars.CONTENT_URI,
+            arrayOf(Calendars._ID, Calendars.VISIBLE),
+            null,
+            null,
+            "${Calendars.VISIBLE} DESC",
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) return cursor.getLong(0)
+        }
+        // 3. No calendar account exists yet: create a clean native LOCAL calendar ("Vela 日程") visible in System Calendar
+        return createLocalVelaCalendar(context)
     }
+
+    private fun createLocalVelaCalendar(context: Context): Long? = runCatching {
+        val syncUri = Calendars.CONTENT_URI.buildUpon()
+            .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+            .appendQueryParameter(Calendars.ACCOUNT_NAME, LOCAL_ACCOUNT_NAME)
+            .appendQueryParameter(Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+            .build()
+        val values = ContentValues().apply {
+            put(Calendars.ACCOUNT_NAME, LOCAL_ACCOUNT_NAME)
+            put(Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+            put(Calendars.NAME, LOCAL_CALENDAR_NAME)
+            put(Calendars.CALENDAR_DISPLAY_NAME, LOCAL_CALENDAR_DISPLAY_NAME)
+            put(Calendars.CALENDAR_COLOR, 0xFF007AFF.toInt())
+            put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_OWNER)
+            put(Calendars.OWNER_ACCOUNT, LOCAL_ACCOUNT_NAME)
+            put(Calendars.CALENDAR_TIME_ZONE, TimeZone.getDefault().id)
+            put(Calendars.VISIBLE, 1)
+            put(Calendars.SYNC_EVENTS, 1)
+        }
+        context.contentResolver.insert(syncUri, values)?.lastPathSegment?.toLongOrNull()
+    }.getOrNull()
+
+    private const val LOCAL_ACCOUNT_NAME = "Vela"
+    private const val LOCAL_CALENDAR_NAME = "vela_local_calendar"
+    private const val LOCAL_CALENDAR_DISPLAY_NAME = "Vela 日程"
 }
