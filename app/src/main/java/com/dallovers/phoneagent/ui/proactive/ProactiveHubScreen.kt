@@ -2445,17 +2445,8 @@ private fun VelaProactiveBubble(
     val headline = linked?.title?.trim().orEmpty()
     // v0.9: 模型口吻常以「标题」开头（如「『标题』核心摘要：…」），粗体标题已在正文上方，
     // 正文剥掉重复的标题前缀，避免同一句话在卡片里说两遍。
-    val bodyText = remember(message.text, headline) {
-        val raw = message.text.trim()
-        if (headline.isNotBlank() && raw.startsWith("「$headline」")) {
-            raw.removePrefix("「$headline」").trimStart('：', ':', '，', ',', ' ', '　').ifBlank { raw }
-        } else {
-            raw
-        }
-    }
-    val bodyRepeatsDryGoods = dryGoods != null &&
-        bodyText.isNotBlank() &&
-        normalizedForCompare(bodyText) == normalizedForCompare(dryGoods.rawText)
+    val bodyText = remember(message.text, headline) { proactiveBubbleBody(headline, message.text) }
+    val bodyRepeatsDryGoods = proactiveBodyDuplicatesDryGoods(bodyText, dryGoods?.rawText)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -4646,6 +4637,26 @@ private fun highlightDryGoods(excerpt: DryGoodsExcerpt, highlightColor: Color): 
 /** 去掉标点与空白后的小写文本，用来判断卡片正文和干货摘录是不是同一句话。 */
 private fun normalizedForCompare(text: String): String =
     text.filter { it.isLetterOrDigit() }.lowercase()
+
+/**
+ * v0.9: 卡片正文（L4）去掉与上方粗体标题重复的「标题」前缀。
+ * 例：headline = "关于图书馆闭馆的通知"，原文 = "「关于图书馆闭馆的通知」核心摘要：……"
+ * → "核心摘要：……"；若剥完为空则保留原文。
+ */
+internal fun proactiveBubbleBody(headline: String, text: String): String {
+    val raw = text.trim()
+    val cleanHeadline = headline.trim()
+    if (cleanHeadline.isNotBlank() && raw.startsWith("「$cleanHeadline」")) {
+        return raw.removePrefix("「$cleanHeadline」").trimStart('：', ':', '，', ',', ' ', '　').ifBlank { raw }
+    }
+    return raw
+}
+
+/** v0.9: 正文与干货摘录去除标点空白后完全相同 → 不再重复渲染干货块。 */
+internal fun proactiveBodyDuplicatesDryGoods(body: String, dryGoodsRaw: String?): Boolean {
+    if (dryGoodsRaw == null || body.isBlank() || dryGoodsRaw.isBlank()) return false
+    return normalizedForCompare(body) == normalizedForCompare(dryGoodsRaw)
+}
 
 /**
  * v0.8: compact dry-goods block inside a proactive card — sender + raw wording with highlighted

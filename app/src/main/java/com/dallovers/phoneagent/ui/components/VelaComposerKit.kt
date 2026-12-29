@@ -126,11 +126,11 @@ internal fun GlobalAutonomyPill(modifier: Modifier = Modifier) {
                 },
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                AgentGlyph("shield", color = colors.textSecondary, modifier = Modifier.size(13.dp))
+                AgentGlyph("shield", color = colors.textSecondary, modifier = Modifier.size(12.dp))
                 Text(
                     text = "全局权限 · ${mode.label}",
                     style = MaterialTheme.typography.labelSmall,
@@ -300,11 +300,11 @@ internal fun ComposerAttachPill(
         },
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            AgentGlyph(if (listening) "close" else "plus", color = colors.textPrimary, modifier = Modifier.size(14.dp))
+            AgentGlyph(if (listening) "close" else "plus", color = colors.textPrimary, modifier = Modifier.size(13.dp))
             Text(
                 text = if (listening) "取消" else label,
                 style = MaterialTheme.typography.labelMedium,
