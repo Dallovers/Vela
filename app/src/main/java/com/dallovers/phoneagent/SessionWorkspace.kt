@@ -45,14 +45,16 @@ import com.dallovers.phoneagent.ui.chat.ExecutionTraceSummary
 import com.dallovers.phoneagent.ui.components.ComposerAttachmentStrip
 import com.dallovers.phoneagent.ui.components.ComposerAttachPill
 import com.dallovers.phoneagent.ui.components.DeepSeekAccountSheet
-import com.dallovers.phoneagent.ui.components.VelaActionSheet
 import com.dallovers.phoneagent.ui.components.VelaFloatingToast
 import com.dallovers.phoneagent.ui.components.VelaFormSheet
 import com.dallovers.phoneagent.ui.components.VelaGlassPopover
 import com.dallovers.phoneagent.ui.components.VelaGlassPopoverItem
 import com.dallovers.phoneagent.ui.components.VelaGroupedField
+import com.dallovers.phoneagent.ui.components.VelaHoldConfirmButton
+import com.dallovers.phoneagent.ui.components.VelaJellySwitch
 import com.dallovers.phoneagent.ui.components.VelaLiquidGlassSurface
-import com.dallovers.phoneagent.ui.components.VelaSheetAction
+import com.dallovers.phoneagent.ui.components.VelaMorphSubmitButton
+import com.dallovers.phoneagent.ui.components.VelaSubmitPhase
 import com.dallovers.phoneagent.ui.components.GlobalAutonomyPill
 import com.dallovers.phoneagent.ui.components.ThinkingStatusRow
 import com.dallovers.phoneagent.ui.components.VelaBrandMark
@@ -61,6 +63,7 @@ import com.dallovers.phoneagent.ui.demo.VelaQuickSetupCard
 import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import java.time.LocalTime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -669,132 +672,43 @@ internal fun ColumnScope.SessionWorkspace(
                 }
                 if (importing) LinearProgressIndicator(Modifier.fillMaxWidth())
 
-                // Input Field Row
-                if (listening) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(voice.recorder.phase + " · ${voice.recorder.elapsedSeconds} 秒", style = MaterialTheme.typography.labelSmall, color = composerColors.accentBlue)
-                        Text(voice.recorder.transcript.ifBlank { "说完点右侧结束，文字可以再改" }, maxLines = 5, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                    }
-                } else {
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = { draft = it; controller.saveDraft(session?.id, question?.id, it) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 30.dp)
-                            .padding(vertical = 4.dp)
-                            .onFocusChanged { composing = it.isFocused }
-                            .semantics { contentDescription = if (question != null) "回复助手的问题" else "消息" },
-                        maxLines = 6,
-                        cursorBrush = SolidColor(composerColors.brandPrimary),
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = composerColors.textPrimary),
-                        decorationBox = { inner ->
-                            if (draft.isEmpty()) {
-                                Text(
-                                    text = if (question != null) "直接回复…" else "给 Vela 发消息…",
-                                    color = composerColors.textSecondary.copy(alpha = 0.72f),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                            }
-                            inner()
-                        },
-                    )
-                }
-
-                // Bottom Action Row: + 附件 / 副屏语义胶囊 / 更多 + Circular Send/Voice Primary Button
+                // v0.9 Input Row: 多行输入 + 语音/发送固定在右侧；语音按钮不再和胶囊挤同一行抢宽度。
                 Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                    ComposerAttachPill(
-                        listening = listening,
-                        enabled = !importing && session?.archived != true,
-                        onClick = {
-                            if (listening) voice.recorder.cancel()
-                            else if (!importing && question == null && session?.archived != true) { focus.clearFocus(); addSheet = true }
-                            else extras = true
-                        },
-                    )
-
-                    GlobalAutonomyPill()
-
-                    Surface(
-                        onClick = onToggleSecondary,
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (preferredSecondary) composerColors.accentBlueContainer else composerColors.surfaceElevated,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            AgentGlyph(
-                                "display",
-                                color = if (preferredSecondary) composerColors.onAccentBlueContainer else composerColors.textSecondary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = when {
-                                    preferredSecondary && secondaryAvailable -> "副屏 · 就绪"
-                                    preferredSecondary -> "副屏 · 开"
-                                    else -> "副屏 · 关"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (preferredSecondary) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (preferredSecondary) composerColors.onAccentBlueContainer else composerColors.textSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-
-                    if (session != null) {
-                        val canArchive = session.status != SessionStatus.RUNNING && question == null
-                        Box(Modifier.onSizeChanged { extrasAnchorHeight = it.height }) {
-                            Box(
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (listening) {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(voice.recorder.phase + " · ${voice.recorder.elapsedSeconds} 秒", style = MaterialTheme.typography.labelSmall, color = composerColors.accentBlue)
+                                Text(voice.recorder.transcript.ifBlank { "说完点右侧结束，文字可以再改" }, maxLines = 5, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                            }
+                        } else {
+                            BasicTextField(
+                                value = draft,
+                                onValueChange = { draft = it; controller.saveDraft(session?.id, question?.id, it) },
                                 modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .clickable { extras = true }
-                                    .semantics { contentDescription = "更多" },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AgentGlyph("more", color = composerColors.textSecondary, modifier = Modifier.size(17.dp))
-                            }
-                            VelaGlassPopover(
-                                expanded = extras,
-                                onDismissRequest = { extras = false },
-                                alignment = Alignment.BottomEnd,
-                                offset = IntOffset(0, -(extrasAnchorHeight + popGap)),
-                                minWidth = 220.dp,
-                            ) {
-                                VelaGlassPopoverItem(label = workspaceName, onClick = { extras = false; onFiles(workspaceId) })
-                                VelaGlassPopoverItem(label = "手机操控", onClick = { extras = false; onPhone() })
-                                VelaGlassPopoverItem(label = if (mode == ConversationMode.CHAT) "对话详情" else "查看进度", onClick = { extras = false; focus.clearFocus(); onDetail(0) })
-                                VelaGlassPopoverItem(label = "记住的信息", onClick = { extras = false; focus.clearFocus(); onDetail(1) })
-                                VelaGlassPopoverItem(label = if (deepSeekSignedIn) "DeepSeek 账号（已登录）" else "DeepSeek 账号", onClick = { extras = false; showDeepSeek = true })
-                                VelaGlassPopoverItem(label = "命名与整理", onClick = { extras = false; organizing = true }, showDividerBelow = true)
-                                VelaGlassPopoverItem(label = "导出对话", onClick = { extras = false; exportText = session.exportMarkdown(); export.launch("对话-${session.id.take(8)}.md") })
-                                VelaGlassPopoverItem(label = if (exportingEvidence) "正在打包证据包…" else "导出证据包", onClick = {
-                                    if (!exportingEvidence) {
-                                        extras = false
-                                        runCatching { controller.evidenceFileName(session.id) }
-                                            .onSuccess { exportEvidence.launch(it) }
-                                            .onFailure { Toast.makeText(context, it.message ?: "无法打包", Toast.LENGTH_LONG).show() }
+                                    .fillMaxWidth()
+                                    .heightIn(min = 38.dp)
+                                    .padding(vertical = 8.dp)
+                                    .onFocusChanged { composing = it.isFocused }
+                                    .semantics { contentDescription = if (question != null) "回复助手的问题" else "消息" },
+                                maxLines = 6,
+                                cursorBrush = SolidColor(composerColors.brandPrimary),
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = composerColors.textPrimary),
+                                decorationBox = { inner ->
+                                    if (draft.isEmpty()) {
+                                        Text(
+                                            text = if (question != null) "直接回复…" else "给 Vela 发消息…",
+                                            color = composerColors.textSecondary.copy(alpha = 0.72f),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
                                     }
-                                })
-                                if (canArchive) VelaGlassPopoverItem(label = if (session.archived) "移出归档" else "归档对话", onClick = { extras = false; controller.archiveSession(session.id, !session.archived) })
-                                if (session.status != SessionStatus.RUNNING) VelaGlassPopoverItem(label = "删除对话", destructive = true, onClick = { extras = false; deleting = true })
-                            }
+                                    inner()
+                                },
+                            )
                         }
-                    }
-
                     }
 
                     if (listening) {
@@ -859,6 +773,98 @@ internal fun ColumnScope.SessionWorkspace(
                                     color = composerColors.onBrandPrimary,
                                     modifier = Modifier.size(18.dp),
                                 )
+                            }
+                        }
+                    }
+                }
+                // v0.9 Toolbar Row: 附件 / 全局权限 / 副屏 / 更多 独占一行、按自然宽度排布；
+                // 360dp 窄屏也能完整显示「全局权限 · 默认」「副屏 · 就绪」，不会被语音按钮裁切。
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    ComposerAttachPill(
+                        listening = listening,
+                        enabled = !importing && session?.archived != true,
+                        onClick = {
+                            if (listening) voice.recorder.cancel()
+                            else if (!importing && question == null && session?.archived != true) { focus.clearFocus(); addSheet = true }
+                            else extras = true
+                        },
+                    )
+
+                    GlobalAutonomyPill()
+
+                    Surface(
+                        onClick = onToggleSecondary,
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (preferredSecondary) composerColors.accentBlueContainer else composerColors.surfaceElevated,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            AgentGlyph(
+                                "display",
+                                color = if (preferredSecondary) composerColors.onAccentBlueContainer else composerColors.textSecondary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = when {
+                                    preferredSecondary && secondaryAvailable -> "副屏 · 就绪"
+                                    preferredSecondary -> "副屏 · 开"
+                                    else -> "副屏 · 关"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (preferredSecondary) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (preferredSecondary) composerColors.onAccentBlueContainer else composerColors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    if (session != null) {
+                        Spacer(Modifier.weight(1f))
+                        val canArchive = session.status != SessionStatus.RUNNING && question == null
+                        Box(Modifier.onSizeChanged { extrasAnchorHeight = it.height }) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .clickable { extras = true }
+                                    .semantics { contentDescription = "更多" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AgentGlyph("more", color = composerColors.textSecondary, modifier = Modifier.size(17.dp))
+                            }
+                            VelaGlassPopover(
+                                expanded = extras,
+                                onDismissRequest = { extras = false },
+                                alignment = Alignment.BottomEnd,
+                                offset = IntOffset(0, -(extrasAnchorHeight + popGap)),
+                                minWidth = 220.dp,
+                            ) {
+                                VelaGlassPopoverItem(label = workspaceName, onClick = { extras = false; onFiles(workspaceId) })
+                                VelaGlassPopoverItem(label = "手机操控", onClick = { extras = false; onPhone() })
+                                VelaGlassPopoverItem(label = if (mode == ConversationMode.CHAT) "对话详情" else "查看进度", onClick = { extras = false; focus.clearFocus(); onDetail(0) })
+                                VelaGlassPopoverItem(label = "记住的信息", onClick = { extras = false; focus.clearFocus(); onDetail(1) })
+                                VelaGlassPopoverItem(label = if (deepSeekSignedIn) "DeepSeek 账号（已登录）" else "DeepSeek 账号", onClick = { extras = false; showDeepSeek = true })
+                                VelaGlassPopoverItem(label = "命名与整理", onClick = { extras = false; organizing = true }, showDividerBelow = true)
+                                VelaGlassPopoverItem(label = "导出对话", onClick = { extras = false; exportText = session.exportMarkdown(); export.launch("对话-${session.id.take(8)}.md") })
+                                VelaGlassPopoverItem(label = if (exportingEvidence) "正在打包证据包…" else "导出证据包", onClick = {
+                                    if (!exportingEvidence) {
+                                        extras = false
+                                        runCatching { controller.evidenceFileName(session.id) }
+                                            .onSuccess { exportEvidence.launch(it) }
+                                            .onFailure { Toast.makeText(context, it.message ?: "无法打包", Toast.LENGTH_LONG).show() }
+                                    }
+                                })
+                                if (canArchive) VelaGlassPopoverItem(label = if (session.archived) "移出归档" else "归档对话", onClick = { extras = false; controller.archiveSession(session.id, !session.archived) })
+                                if (session.status != SessionStatus.RUNNING) VelaGlassPopoverItem(label = "删除对话", destructive = true, onClick = { extras = false; deleting = true })
                             }
                         }
                     }
@@ -932,8 +938,21 @@ internal fun ColumnScope.SessionWorkspace(
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(memory, { memory = it }, label = { Text("需要记住的事") }, minLines = 5,
                     enabled = !state.running, modifier = Modifier.fillMaxWidth())
-                Button(onClick = { focus.clearFocus(); controller.updateContext(session.id, memory) }, enabled = !state.running) { Text("保存") }
-                TextButton(onClick = { memory = ""; controller.updateContext(session.id, "") }, enabled = !state.running) { Text("清空记忆") }
+                // v0.9: 保存接形变提交按钮；清空记忆是危险操作 —— 长按 1.5s 确认。
+                MorphSaveButton(
+                    label = "保存",
+                    successLabel = "已保存",
+                    enabled = !state.running,
+                    onSave = { focus.clearFocus(); controller.updateContext(session.id, memory) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                VelaHoldConfirmButton(
+                    label = "按住清空记忆",
+                    holdingLabel = "继续按住清空…",
+                    onConfirmed = { memory = ""; controller.updateContext(session.id, "") },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.running,
+                )
                 HorizontalDivider()
                 TextButton(onClick = { onDetail(-1); deleting = true }, enabled = !state.running) { Text("删除对话") }
             }
@@ -959,7 +978,7 @@ internal fun ColumnScope.SessionWorkspace(
             VelaGroupedField(value = folder, onValueChange = { folder = it.take(30) }, placeholder = "留空则不分类", label = "文件夹")
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("置顶", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = VelaThemeTokens.colors.textPrimary)
-                Switch(pinned, { pinned = it })
+                VelaJellySwitch(pinned, { pinned = it })
             }
         }
     }
@@ -976,25 +995,79 @@ internal fun ColumnScope.SessionWorkspace(
             confirmEnabled = text.isNotBlank(),
         ) {
             VelaGroupedField(value = text, onValueChange = { text = it }, placeholder = "想做什么", label = "这一项要做什么", singleLine = false, minLines = 3, maxLines = 6)
-            TextButton(
-                onClick = { controller.changeTask(session!!.id, task.id, 0); editing = null },
-                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
-            ) {
-                Text("删除这一步", color = VelaThemeTokens.colors.danger)
-            }
+            // v0.9: 删除这一步是危险操作 —— 按住 1.5s 确认，不再是一次点击就删。
+            VelaHoldConfirmButton(
+                label = "按住删除这一步",
+                holdingLabel = "继续按住删除这一步…",
+                onConfirmed = { controller.changeTask(session!!.id, task.id, 0); editing = null },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
     if (deleting && session != null) {
-        VelaActionSheet(
-            title = "删除这个对话？",
-            message = "消息、步骤和记住的信息都会删除。",
-            actions = listOf(
-                VelaSheetAction(label = "删除对话", destructive = true, onClick = { controller.deleteSession(session.id) }),
-            ),
+        // v0.9: 删除对话改为长按确认（VelaHoldConfirmButton），替代旧的二次确认 ActionSheet。
+        VelaFormSheet(
+            title = "删除这个对话",
+            confirmLabel = "完成",
             onDismiss = { deleting = false },
+            onConfirm = { deleting = false },
             cancelLabel = "保留",
-        )
+        ) {
+            Text(
+                text = "「${session.title.take(40)}」的消息、步骤和记住的信息都会删除。",
+                style = MaterialTheme.typography.bodySmall,
+                color = VelaThemeTokens.colors.textSecondary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            VelaHoldConfirmButton(
+                label = "按住删除对话",
+                holdingLabel = "继续按住删除对话…",
+                onConfirmed = {
+                    controller.deleteSession(session.id)
+                    deleting = false
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = "按住 1.5 秒才会删除，松手即取消；删除后无法恢复。",
+                style = MaterialTheme.typography.labelSmall,
+                color = VelaThemeTokens.colors.textSecondary,
+            )
+        }
     }
+}
+
+/** v0.9: 形变保存按钮（点击 → 圆转圈 → 打勾 + 粒子 → 复位），用于记住的信息等表单保存。 */
+@Composable
+private fun MorphSaveButton(
+    label: String,
+    successLabel: String,
+    enabled: Boolean,
+    onSave: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var phase by remember { mutableStateOf(VelaSubmitPhase.IDLE) }
+    LaunchedEffect(phase) {
+        if (phase == VelaSubmitPhase.SUCCESS) {
+            delay(750L)
+            phase = VelaSubmitPhase.IDLE
+        }
+    }
+    VelaMorphSubmitButton(
+        label = label,
+        phase = phase,
+        onClick = {
+            if (enabled && phase == VelaSubmitPhase.IDLE) {
+                onSave()
+                phase = VelaSubmitPhase.SUCCESS
+            }
+        },
+        modifier = modifier,
+        enabled = enabled,
+        successLabel = successLabel,
+        height = 44.dp,
+    )
 }
 
 /** Zero-height host so [VelaFloatingToast] overlays the page without shifting layout. */
