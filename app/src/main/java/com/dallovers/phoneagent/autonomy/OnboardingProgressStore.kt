@@ -13,7 +13,14 @@ data class OnboardingProgress(
     val spotlightDone: Boolean = false,
     val skippedSecondaryGuide: Boolean = false,
     val dismissedAtMillis: Long = 0L,
+    val chatTourDone: Boolean = false,
+    val proactiveTourDone: Boolean = false,
+    val filesTourDone: Boolean = false,
+    val settingsTourDone: Boolean = false,
 ) {
+    val allTabToursDone: Boolean
+        get() = chatTourDone && proactiveTourDone && filesTourDone && settingsTourDone
+
     val isCompleted: Boolean get() = completedVersion >= OnboardingProgressStore.CURRENT_VERSION
     val spotlightStepCount: Int get() = OnboardingProgressStore.SPOTLIGHT_STEPS
 }
@@ -28,14 +35,35 @@ class OnboardingProgressStore(private val storageFile: File) {
         val next = current.copy(
             lastStepIndex = maxOf(current.lastStepIndex, clamped),
             spotlightDone = current.spotlightDone || clamped >= SPOTLIGHT_STEPS,
+            chatTourDone = current.chatTourDone || clamped >= SPOTLIGHT_STEPS,
         )
         return persist(next, nowMillis)
     }
 
     fun markSpotlightDone(nowMillis: Long = System.currentTimeMillis()): OnboardingProgress {
-        val next = load().copy(lastStepIndex = SPOTLIGHT_STEPS, spotlightDone = true)
+        val next = load().copy(lastStepIndex = SPOTLIGHT_STEPS, spotlightDone = true, chatTourDone = true)
         return persist(next, nowMillis)
     }
+
+    /** Marks one of the 4 main tabs' guided tour as finished; unknown keys are ignored. */
+    fun markTabTourDone(tabKey: String, nowMillis: Long = System.currentTimeMillis()): OnboardingProgress {
+        val current = load()
+        val next = when (tabKey.trim().lowercase()) {
+            "chat", "对话", "对话页" -> current.copy(chatTourDone = true, spotlightDone = true)
+            "proactive", "主动", "主动页" -> current.copy(proactiveTourDone = true)
+            "files", "file", "文件", "记忆", "文件与记忆" -> current.copy(filesTourDone = true)
+            "settings", "setting", "设置", "设置页" -> current.copy(settingsTourDone = true)
+            else -> current
+        }
+        return if (next == current) current else persist(next, nowMillis)
+    }
+
+    /** Replays all 4 tab tours and the chat spotlight from the Settings page. */
+    fun resetAllTours(nowMillis: Long = System.currentTimeMillis()): OnboardingProgress =
+        persist(
+            OnboardingProgress(dismissedAtMillis = nowMillis.coerceAtLeast(0L)),
+            nowMillis,
+        )
 
     fun skipSecondaryGuide(nowMillis: Long = System.currentTimeMillis()): OnboardingProgress =
         persist(load().copy(skippedSecondaryGuide = true), nowMillis)
@@ -57,12 +85,20 @@ class OnboardingProgressStore(private val storageFile: File) {
         return runCatching {
             val root = JSONObject(storageFile.readText(Charsets.UTF_8))
             if (root.optInt("schemaVersion", -1) != SCHEMA_VERSION) return OnboardingProgress()
+            val spotlightDone = root.optBoolean("spotlightDone", false)
+            val legacySpotlightOnly = spotlightDone &&
+                !root.has("chatTourDone") && !root.has("proactiveTourDone") &&
+                !root.has("filesTourDone") && !root.has("settingsTourDone")
             OnboardingProgress(
                 completedVersion = root.optInt("completedVersion", 0).coerceAtLeast(0),
                 lastStepIndex = root.optInt("lastStepIndex", 0).coerceIn(0, SPOTLIGHT_STEPS),
-                spotlightDone = root.optBoolean("spotlightDone", false),
+                spotlightDone = spotlightDone,
                 skippedSecondaryGuide = root.optBoolean("skippedSecondaryGuide", false),
                 dismissedAtMillis = root.optLong("dismissedAtMillis", 0L).coerceAtLeast(0L),
+                chatTourDone = root.optBoolean("chatTourDone", legacySpotlightOnly),
+                proactiveTourDone = root.optBoolean("proactiveTourDone", false),
+                filesTourDone = root.optBoolean("filesTourDone", false),
+                settingsTourDone = root.optBoolean("settingsTourDone", false),
             )
         }.getOrDefault(OnboardingProgress())
     }
@@ -77,6 +113,10 @@ class OnboardingProgressStore(private val storageFile: File) {
                 .put("spotlightDone", value.spotlightDone)
                 .put("skippedSecondaryGuide", value.skippedSecondaryGuide)
                 .put("dismissedAtMillis", value.dismissedAtMillis)
+                .put("chatTourDone", value.chatTourDone)
+                .put("proactiveTourDone", value.proactiveTourDone)
+                .put("filesTourDone", value.filesTourDone)
+                .put("settingsTourDone", value.settingsTourDone)
                 .put("updatedAt", nowMillis.coerceAtLeast(0L))
             val text = root.toString()
             val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
@@ -95,7 +135,9 @@ class OnboardingProgressStore(private val storageFile: File) {
         const val SPOTLIGHT_STEPS = 3
         val ALLOWED_KEYS = setOf(
             "schemaVersion", "completedVersion", "lastStepIndex",
-            "spotlightDone", "skippedSecondaryGuide", "dismissedAtMillis", "updatedAt",
+            "spotlightDone", "skippedSecondaryGuide", "dismissedAtMillis",
+            "chatTourDone", "proactiveTourDone", "filesTourDone", "settingsTourDone",
+            "updatedAt",
         )
     }
 }

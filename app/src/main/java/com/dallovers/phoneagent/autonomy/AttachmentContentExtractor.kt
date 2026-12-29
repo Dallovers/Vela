@@ -4,11 +4,13 @@ import org.xml.sax.Attributes
 import org.xml.sax.InputSource
 import org.xml.sax.helpers.DefaultHandler
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.util.Locale
+import java.util.zip.Inflater
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.SAXParserFactory
 
@@ -22,6 +24,7 @@ enum class ExtractionStatus {
     IMAGE_NEEDS_VISION,
     UNSUPPORTED,
     REJECTED_UNSAFE,
+    UNREADABLE,
     EMPTY,
 }
 
@@ -280,7 +283,16 @@ class AttachmentContentExtractor(
         }
         val pages = PDF_PAGE_REGEX.findAll(latin).count()
         val title = extractPdfTitle(latin)
-        val body = extractPdfPlainText(latin)
+        val plainBody = extractPdfPlainText(latin)
+        val flateBody = if (plainBody.trim().length < MIN_PDF_TEXT_CHARS || latin.contains("/FlateDecode")) {
+            extractFlatePdfText(latin)
+        } else ""
+        val cleanPlain = if (garbleRate(plainBody) <= MAX_GARBLE_RATE) plainBody else ""
+        val body = if (flateBody.isNotBlank() && cleanPlain.trim().length < flateBody.trim().length) {
+            flateBody
+        } else {
+            listOf(flateBody, cleanPlain).filter { it.isNotBlank() }.joinToString("\n")
+        }
         val combined = buildString {
             if (!title.isNullOrBlank()) append(title).append('\n')
             append(body)
@@ -297,6 +309,59 @@ class AttachmentContentExtractor(
             )
         }
         return result
+    }
+
+    /** Best-effort FlateDecode stream decompression for text-based compressed PDFs. */
+    private fun extractFlatePdfText(latin: String): String {
+        val out = StringBuilder()
+        var streams = 0
+        PDF_FLATE_STREAM_REGEX.findAll(latin).forEach { match ->
+            if (streams++ >= MAX_FLATE_STREAMS) return@forEach
+            val raw = match.groupValues[1].toByteArray(Charsets.ISO_8859_1)
+            val inflated = inflateBounded(raw, MAX_FLATE_STREAM_BYTES)
+            if (inflated == null) return@forEach
+            val utf8Content = runCatching {
+                Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(inflated)).toString()
+            }.getOrNull()
+            val content = if (utf8Content != null && garbleRate(utf8Content) <= MAX_GARBLE_RATE) {
+                utf8Content
+            } else {
+                String(inflated, Charsets.ISO_8859_1)
+            }
+            PDF_TEXT_BLOCK.findAll(content).forEach { block ->
+                PDF_STRING_REGEX.findAll(block.groupValues[1]).forEach { str ->
+                    val text = decodePdfEscapes(str.groupValues[1]).trim()
+                    if (text.isNotBlank()) out.append(text).append('\n')
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    private fun inflateBounded(raw: ByteArray, cap: Int): ByteArray? {
+        for (nowrap in listOf(false, true)) {
+            val inflater = Inflater(nowrap)
+            try {
+                inflater.setInput(raw)
+                val buffer = ByteArray(4096)
+                val out = ByteArrayOutputStream()
+                while (!inflater.finished()) {
+                    val count = inflater.inflate(buffer)
+                    if (count <= 0) break
+                    if (out.size() + count > cap) return null
+                    out.write(buffer, 0, count)
+                }
+                if (out.size() > 0) return out.toByteArray()
+            } catch (_: Exception) {
+                // Try raw-deflate fallback or skip this stream.
+            } finally {
+                inflater.end()
+            }
+        }
+        return null
     }
 
     private fun extractPdfTitle(latin: String): String? {
@@ -364,6 +429,14 @@ class AttachmentContentExtractor(
                 errorMessage = "这份文件里没有能读出的文字",
             )
         }
+        if (garbleRate(cleaned) > MAX_GARBLE_RATE) {
+            return AttachmentExtractionResult(
+                status = ExtractionStatus.UNREADABLE,
+                kind = kind,
+                pageCount = pageCount,
+                errorMessage = "这份文件内容读出来是乱码，暂时看不懂",
+            )
+        }
         val truncated = cleaned.length > maxOutputChars
         val text = if (truncated) cleaned.take(maxOutputChars).trimEnd() else cleaned
         return AttachmentExtractionResult(
@@ -374,6 +447,16 @@ class AttachmentContentExtractor(
             clues = findClues(cleaned),
             pageCount = pageCount,
         )
+    }
+
+    /** Detects replacement chars, C1 control bytes and private-use mojibake. */
+    private fun garbleRate(text: String): Double {
+        if (text.isEmpty()) return 1.0
+        val bad = text.count { ch ->
+            ch == '\uFFFD' || ch in '\u0080'..'\u009F' || ch in '\uE000'..'\uF8FF' ||
+                (ch.code < 0x20 && ch != '\n' && ch != '\r' && ch != '\t')
+        }
+        return bad.toDouble() / text.length
     }
 
     private fun unsafeResult(): AttachmentExtractionResult = AttachmentExtractionResult(
@@ -470,9 +553,12 @@ class AttachmentContentExtractor(
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
                 .decode(ByteBuffer.wrap(bytes)).toString()
         }.getOrNull()
-        if (strictUtf8 != null) return strictUtf8
-        return runCatching { String(bytes, Charset.forName("GBK")) }
-            .getOrDefault(String(bytes, Charsets.ISO_8859_1))
+        if (strictUtf8 != null && garbleRate(strictUtf8) <= MAX_GARBLE_RATE) return strictUtf8
+        for (name in listOf("GB18030", "GBK")) {
+            val decoded = runCatching { String(bytes, Charset.forName(name)) }.getOrNull() ?: continue
+            if (garbleRate(decoded) <= MAX_GARBLE_RATE) return decoded
+        }
+        return strictUtf8 ?: String(bytes, Charset.forName("GB18030"))
     }
 
     private fun stripHtml(html: String): String {
@@ -530,6 +616,9 @@ class AttachmentContentExtractor(
         const val DEFAULT_MAX_OUTPUT_CHARS = 12_000
         const val MAX_SPREADSHEET_ROWS = 200
         const val MIN_PDF_TEXT_CHARS = 12
+        const val MAX_FLATE_STREAMS = 16
+        const val MAX_FLATE_STREAM_BYTES = 1_000_000
+        const val MAX_GARBLE_RATE = 0.12
 
         val SLIDE_REGEX = Regex("""^ppt/slides/slide(\d+)\.xml$""")
         val SHEET_REGEX = Regex("""^xl/worksheets/sheet(\d+)\.xml$""")
@@ -537,6 +626,7 @@ class AttachmentContentExtractor(
         val PDF_TITLE_LITERAL = Regex("""/Title\s*\(((?:\\.|[^\\()]){1,200})\)""")
         val PDF_TITLE_HEX = Regex("""/Title\s*<([0-9A-Fa-f]{4,200})>""")
         val PDF_TEXT_BLOCK = Regex("""(?s)\bBT\b(.*?)\bET\b""")
+        val PDF_FLATE_STREAM_REGEX = Regex("""(?s)/FlateDecode[^\n]{0,160}?stream\r?\n(.*?)\r?\nendstream""")
         val PDF_STRING_REGEX = Regex("""\(((?:\\.|[^\\()])*)\)""")
         val CONTROL_REGEX = Regex("""[\p{Cntrl}]""")
         val DATE_REGEX = Regex("""\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?|\d{1,2}月\d{1,2}日|(今天|明天|后天|本周[一二三四五六日天]|下周[一二三四五六日天])""")

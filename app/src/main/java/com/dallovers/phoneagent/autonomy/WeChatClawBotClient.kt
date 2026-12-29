@@ -653,14 +653,17 @@ class WeChatClawBotClient(
         if (cipherBytes.isEmpty()) return ClawBotAttachmentResult(errorMessage = "文件是空的，可能还没传完")
         if (cipherBytes.size > maxBytes) return ClawBotAttachmentResult(errorMessage = "文件太大了，暂时打不开")
         val keyText = media.aesKeyHex.ifBlank { media.aesKey }
+        val fileName = safeFileName(media.fileName.ifBlank { defaultFileName(message.kind) })
         val plain = if (keyText.isBlank()) {
-            if (message.kind == ClawBotMessageKind.IMAGE) cipherBytes
-            else return ClawBotAttachmentResult(errorMessage = "这个文件的信息不全，暂时打不开")
+            when {
+                media.encryptType == 0 && detectFileMagic(cipherBytes) != null -> cipherBytes
+                message.kind == ClawBotMessageKind.IMAGE -> cipherBytes
+                else -> return ClawBotAttachmentResult(errorMessage = "这个文件的信息不全，暂时打不开")
+            }
         } else {
-            decryptAesEcbPkcs5(cipherBytes, keyText)
+            resolvePlainBytes(cipherBytes, keyText, fileName)
                 ?: return ClawBotAttachmentResult(errorMessage = "文件解不开，可能已经过期")
         }
-        val fileName = safeFileName(media.fileName.ifBlank { defaultFileName(message.kind) })
         return ClawBotAttachmentResult(
             success = true,
             attachment = ClawBotAttachment(plain, fileName, mimeTypeFor(fileName), message.kind, plain.size),
@@ -686,6 +689,63 @@ class WeChatClawBotClient(
 
         fun decryptAesEcbPkcs5(cipherBytes: ByteArray, keyText: String): ByteArray? {
             val key = decodeAesKey(keyText) ?: return null
+            return decryptWithRawKey(cipherBytes, key)
+        }
+
+        /** Tries all plausible aesKey encodings and picks the plaintext whose file magic matches. */
+        fun resolvePlainBytes(cipherBytes: ByteArray, keyText: String, fileName: String): ByteArray? {
+            if (cipherBytes.isEmpty() || cipherBytes.size % 16 != 0) return null
+            val candidates = keyCandidates(keyText).mapNotNull { decryptWithRawKey(cipherBytes, it) }
+            if (candidates.isEmpty()) return null
+            val expected = fileMagicForName(fileName)
+            if (expected != null) {
+                candidates.firstOrNull { detectFileMagic(it) == expected }?.let { return it }
+            }
+            return candidates.firstOrNull { detectFileMagic(it) != null } ?: candidates.first()
+        }
+
+        fun keyCandidates(keyText: String): List<ByteArray> {
+            val out = LinkedHashMap<String, ByteArray>()
+            fun add(key: ByteArray?) {
+                if (key != null && key.size == 16) out[key.joinToString("") { "%02x".format(it) }] = key
+            }
+            keyText.trim().split(Regex("[\\s,;]+")).filter { it.isNotBlank() }.forEach { token ->
+                add(decodeAesKey(token))
+                var layer = token
+                repeat(3) {
+                    val decoded = runCatching { Base64.getDecoder().decode(layer) }.getOrNull() ?: return@repeat
+                    if (decoded.size == 16) add(decoded)
+                    val asText = String(decoded, StandardCharsets.US_ASCII)
+                    add(decodeAesKey(asText))
+                    layer = asText
+                }
+                if (token.length == 16) add(token.toByteArray(StandardCharsets.UTF_8))
+            }
+            return out.values.toList()
+        }
+
+        fun detectFileMagic(bytes: ByteArray): String? = when {
+            bytes.size >= 5 && bytes.copyOfRange(0, 5).contentEquals("%PDF-".toByteArray(StandardCharsets.US_ASCII)) -> "PDF"
+            bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
+                bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte() -> "ZIP"
+            bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+                bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() -> "PNG"
+            bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "JPEG"
+            bytes.size >= 6 && (bytes.copyOfRange(0, 6).contentEquals("GIF87a".toByteArray(StandardCharsets.US_ASCII)) ||
+                bytes.copyOfRange(0, 6).contentEquals("GIF89a".toByteArray(StandardCharsets.US_ASCII))) -> "GIF"
+            else -> null
+        }
+
+        fun fileMagicForName(fileName: String): String? = when (fileName.substringAfterLast('.').lowercase(Locale.getDefault())) {
+            "pdf" -> "PDF"
+            "zip", "docx", "xlsx", "pptx" -> "ZIP"
+            "png" -> "PNG"
+            "jpg", "jpeg" -> "JPEG"
+            "gif" -> "GIF"
+            else -> null
+        }
+
+        private fun decryptWithRawKey(cipherBytes: ByteArray, key: ByteArray): ByteArray? {
             if (cipherBytes.isEmpty() || cipherBytes.size % 16 != 0) return null
             return runCatching {
                 val cipher = Cipher.getInstance("AES/ECB/PKCS5Padding")

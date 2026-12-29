@@ -93,7 +93,22 @@ class DailyOwnerDigestEngine(
             "早安，今天 ${tasks.size} 件事："
         }
         val fallback = listOf(header) + lines.take(2)
-        return polish(clamp(fallback), context)
+        return polish(clamp(fallback, 118), context)
+    }
+
+    /** Full-length owner digest for WeChat push; keeps complete dates and closes all brackets. */
+    fun generateWeChatDigest(context: DailyDigestContext, maxChars: Int = 260): String? {
+        val limit = maxChars.coerceIn(120, 600)
+        val tasks = priorityTasks(context)
+        if (tasks.isEmpty()) return "今天日程比较轻松，暂时没有快截止的事项。"
+        val lines = tasks.mapIndexed { index, task ->
+            val detailPart = if (task.detail.isNotBlank()) "：${task.detail}" else ""
+            val attachmentPart = if (task.attachmentName.isNotBlank()) "，手边有《${task.attachmentName}》" else ""
+            val bold = if (index == 0) "**${task.title}**" else task.title
+            shortenAtBoundary("· $bold$detailPart$attachmentPart", (limit * 0.45).toInt().coerceAtLeast(80))
+        }
+        val header = "早安，今天 ${tasks.size} 件事："
+        return clamp(listOf(header) + lines, limit)
     }
 
     fun generateEveningWrapUp(context: DailyDigestContext): String? {
@@ -131,7 +146,7 @@ class DailyOwnerDigestEngine(
             }
             append("。")
         }
-        return polish(clamp(listOf(fallback)), context)
+        return polish(clamp(listOf(fallback), 118), context)
     }
 
     private fun priorityTasks(ctx: DailyDigestContext): List<DigestTask> {
@@ -140,7 +155,7 @@ class DailyOwnerDigestEngine(
         val fused = CrossSourceSignalFusion.mergeDuplicates(ctx.signals, ctx.nowMillis, vocabulary)
         val memoryLines = ctx.shortTermMemories
             .filter { !it.isExpired(ctx.nowMillis) }
-            .map { it.content.trim() }
+            .map { cleanSourceNoise(it.content) }
             .filter { it.isNotBlank() && !isNoiseTask(it) }
         val out = mutableListOf<DigestTask>()
         for (item in fused) {
@@ -148,7 +163,8 @@ class DailyOwnerDigestEngine(
             // Vela's own scheduled-patrol briefs are operational logs, never the owner's to-dos.
             if (signal.source == SignalSource.SCHEDULE) continue
             if (isNoiseTask(signal.title)) continue
-            val text = signal.title + " " + signal.content
+            val cleanSignalTitle = cleanSourceNoise(signal.title)
+            val text = cleanSignalTitle + " " + cleanSourceNoise(signal.content)
             val deadline = DEADLINE_WORDS.any { text.contains(it, ignoreCase = true) }
             val nearMemory = memoryLines.any { text.contains(it.take(6)) || it.contains(signal.title.take(6)) }
             if (!deadline && !nearMemory) continue
@@ -164,16 +180,16 @@ class DailyOwnerDigestEngine(
                     .orEmpty()
                 core.isNotBlank() && text.contains(core)
             }?.name.orEmpty()
-            val baseTitle = cleanTitle(signal.title)
+            val baseTitle = cleanTitle(cleanSignalTitle)
             val title = baseTitle.let { base ->
-                if (item.isMultiSource) "$base（${item.sourceSummary()}）".take(26) else base
+                if (item.isMultiSource) shortenAtBoundary("$base（${item.sourceSummary()}）", 26) else base
             }
             out += DigestTask(title, score, attachment, signalDetail(signal, baseTitle))
         }
         memoryLines.forEach { content ->
             if (out.any { it.title.contains(content.take(6)) || content.contains(it.title.take(6)) }) return@forEach
             val score = if (listOf("今天", "今晚", "明天").any { content.contains(it) }) 2 else 1
-            out += DigestTask(content.take(28), score, "")
+            out += DigestTask(shortenAtBoundary(content, 28), score, "")
         }
         return out.distinctBy { it.title }.sortedByDescending { it.score }.take(2)
     }
@@ -183,9 +199,10 @@ class DailyOwnerDigestEngine(
 
     /** A short detail from the notification body so a bare group name isn't left dangling. */
     private fun signalDetail(signal: ProactiveSignal, title: String): String {
-        var detail = signal.content.trim().replace(Regex("\\s+"), " ")
-        if (detail.isBlank() || detail == signal.title.trim()) return ""
-        val rawTitle = signal.title.trim()
+        val cleanTitleRaw = cleanSourceNoise(signal.title)
+        var detail = cleanSourceNoise(signal.content)
+        if (detail.isBlank() || detail == cleanTitleRaw) return ""
+        val rawTitle = cleanTitleRaw
         if (rawTitle.isNotEmpty() && detail.startsWith(rawTitle)) {
             detail = detail.removePrefix(rawTitle)
         } else if (title.isNotBlank() && detail.startsWith(title)) {
@@ -199,7 +216,7 @@ class DailyOwnerDigestEngine(
         val pick = sentences.firstOrNull { s ->
             DEADLINE_WORDS.any { s.contains(it, ignoreCase = true) }
         } ?: sentences.firstOrNull() ?: return ""
-        return pick.take(26)
+        return shortenAtBoundary(pick, 26)
     }
 
     private fun polish(fallback: String, context: DailyDigestContext): String {
@@ -217,7 +234,7 @@ class DailyOwnerDigestEngine(
             return fallback
         }
         if (raw.isNullOrBlank()) return fallback
-        val candidate = clamp(listOf(raw.trim()))
+        val candidate = clamp(listOf(raw.trim()), 118)
         return if (isFaithfulPolish(fallback, candidate)) candidate else fallback
     }
 
@@ -241,14 +258,59 @@ class DailyOwnerDigestEngine(
         return true
     }
 
-    private fun clamp(lines: List<String>): String {
-        val joined = lines.take(3).joinToString("\n")
-        val cut = if (joined.length > 118) joined.take(118) else joined
-        return ensureBalancedBold(cut)
-    }
+    private fun clamp(lines: List<String>, maxChars: Int): String =
+        ensureBalancedBold(shortenAtBoundary(lines.take(3).joinToString("\n"), maxChars))
 
     private fun shortenLine(line: String, maxChars: Int): String =
-        ensureBalancedBold(line.take(maxChars))
+        ensureBalancedBold(shortenAtBoundary(line, maxChars))
+
+    /** Cuts at punctuation / whitespace, never mid-date or mid-number, and closes brackets. */
+    private fun shortenAtBoundary(text: String, maxChars: Int): String {
+        val safe = text.trim()
+        if (safe.length <= maxChars) return closeOpenBrackets(safe)
+        val window = safe.take(maxChars)
+        val boundary = listOf('\n', '。', '；', '！', '!', '，', ',', ' ')
+            .map { window.lastIndexOf(it) }
+            .filter { it >= (maxChars * 3) / 5 }
+            .maxOrNull()
+        val cut = if (boundary != null && boundary > 0) {
+            window.take(boundary + 1).trimEnd('，', ',', ' ', '\n', '。', '；')
+        } else {
+            var end = maxChars
+            while (end > 1 && isDateOrNumberChar(window[end - 1]) &&
+                (end >= safe.length || isDateOrNumberChar(safe[end]))
+            ) {
+                end--
+            }
+            window.take(end).trimEnd()
+        }
+        return closeOpenBrackets(cut)
+    }
+
+    private fun isDateOrNumberChar(ch: Char): Boolean =
+        ch.isDigit() || ch in setOf('-', '/', ':', '：', '月', '日', '号', '年', '点', '半')
+
+    /** Removes dangling opening brackets and trailing punctuation; closes unmatched pairs near head. */
+    private fun closeOpenBrackets(text: String): String {
+        var out = text.trimEnd().trimEnd('，', ',', '、', '：', ':', '-', '—', ' ')
+        val pairs = mapOf('(' to ')', '（' to '）', '「' to '」', '【' to '】', '《' to '》')
+        val stack = ArrayDeque<Char>()
+        for (ch in out) {
+            when {
+                ch in pairs -> stack.addLast(ch)
+                pairs.values.contains(ch) && stack.isNotEmpty() && pairs[stack.last()] == ch -> stack.removeLast()
+            }
+        }
+        if (stack.isNotEmpty()) {
+            val firstUnclosed = out.indexOf(stack.first())
+            if (firstUnclosed >= 0 && out.length - firstUnclosed <= 24) {
+                out = out.take(firstUnclosed).trimEnd('，', ',', '、', '：', ':', '-', '—', ' ')
+            } else {
+                out += stack.reversed().joinToString("") { pairs[it]?.toString() ?: "" }
+            }
+        }
+        return out.trimEnd()
+    }
 
     private fun ensureBalancedBold(text: String): String {
         var result = text
@@ -256,11 +318,33 @@ class DailyOwnerDigestEngine(
         return result.trimEnd()
     }
 
-    private fun cleanTitle(raw: String): String = raw.trim()
+    /** Strips noisy forwarding prefixes so the owner sees the actual event body. */
+    private fun cleanSourceNoise(raw: String): String {
+        var s = raw.trim().replace(Regex("""\s+"""), " ")
+        while (true) {
+            val before = s
+            s = SOURCE_PREFIX_REGEX.replace(s, "")
+            s = stripLeadingDecorations(s)
+            if (s == before) break
+        }
+        return s.trim()
+    }
+
+    private fun stripLeadingDecorations(raw: String): String {
+        val decorations = listOf("📢", "🔔", "📌", "✨", "💡", "⚠", "️", "·", "-", "—")
+        var s = raw
+        while (true) {
+            val trimmed = s.trimStart()
+            val hit = decorations.firstOrNull { trimmed.startsWith(it) } ?: return trimmed
+            s = trimmed.removePrefix(hit)
+        }
+    }
+
+    private fun cleanTitle(raw: String): String = cleanSourceNoise(raw)
         .replace(Regex("""^(?:【[^】]{1,16}】|\[[^\]]{1,16}\])"""), "")
         .removeSuffix("提醒")
         .removeSuffix("通知")
-        .take(26)
+        .let { shortenAtBoundary(it, 26) }
         .ifBlank { "待办事项" }
 
     private fun formatClock(millis: Long): String {
@@ -288,5 +372,8 @@ class DailyOwnerDigestEngine(
         )
         val OFFICIAL_HEADER = Regex("""(性质|起因|背景|结论)：""")
         val CHATTY_FILLER = Regex("""顺手提两嘴|提两嘴|说两嘴|顺手说两句|提一嘴|说一嘴|整两句|唠两句""")
+        val SOURCE_PREFIX_REGEX = Regex(
+            """^(?:微信里转发来的消息|微信转发来的消息|微信转发消息|转发来的消息|来自微信的消息|微信消息|群消息|消息通知|通知消息)[：:\s]*""",
+        )
     }
 }
