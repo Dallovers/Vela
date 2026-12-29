@@ -87,8 +87,10 @@ object ProactiveRuntime {
     private val reconPassRunning = AtomicBoolean(false)
     private val watchdogPassRunning = AtomicBoolean(false)
     private val weChatBotPollingStarted = AtomicBoolean(false)
-    /** Short per-user conversation memory for the official WeChat OpenClaw bot (not persisted). */
+    /** Per-user conversation memory for the official WeChat OpenClaw bot (persisted to disk). */
     private val weChatBotTurns = ConcurrentHashMap<String, ArrayDeque<Pair<String, String>>>()
+    private val weChatBotTurnsLoaded = AtomicBoolean(false)
+    private val weChatBotTurnsFileLock = Any()
     private val weChatBotProcessedIds = ConcurrentHashMap.newKeySet<String>()
     private val weChatBotProcessedIdsLoaded = AtomicBoolean(false)
     private val weChatBotProcessedFileLock = Any()
@@ -175,9 +177,44 @@ object ProactiveRuntime {
         return true
     }
 
+    private fun loadPersistedWeChatTurns(app: AgentApplication) {
+        if (!weChatBotTurnsLoaded.compareAndSet(false, true)) return
+        runCatching {
+            val file = File(app.filesDir, WXBOT_TURNS_FILE)
+            if (!file.isFile) return
+            val loaded = decodeWeChatTurnsJson(file.readText(Charsets.UTF_8))
+            loaded.forEach { (userKey, list) ->
+                val deque = weChatBotTurns.computeIfAbsent(userKey) { ArrayDeque() }
+                synchronized(deque) {
+                    if (deque.isEmpty()) list.takeLast(12).forEach { deque.addLast(it) }
+                }
+            }
+        }
+    }
+
+    private fun savePersistedWeChatTurns(app: AgentApplication) {
+        runCatching {
+            synchronized(weChatBotTurnsFileLock) {
+                val snapshot = LinkedHashMap<String, List<Pair<String, String>>>()
+                weChatBotTurns.forEach { (userKey, deque) ->
+                    val copy = synchronized(deque) { deque.toList().takeLast(12) }
+                    if (copy.isNotEmpty()) snapshot[userKey] = copy
+                }
+                val file = File(app.filesDir, WXBOT_TURNS_FILE)
+                val tmp = File(app.filesDir, "$WXBOT_TURNS_FILE.tmp")
+                tmp.writeText(encodeWeChatTurnsJson(snapshot), Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(encodeWeChatTurnsJson(snapshot), Charsets.UTF_8)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
     private fun startWeChatBotPolling(app: AgentApplication) {
         if (!weChatBotPollingStarted.compareAndSet(false, true)) return
         loadPersistedWeChatIds(app)
+        loadPersistedWeChatTurns(app)
         scope.launch {
             var backoffMs = 2_000L
             while (isActive) {
@@ -308,14 +345,16 @@ object ProactiveRuntime {
                         }
                         if (msg.fromUserId.isNotBlank() && msg.contextToken.isNotBlank()) {
                             when {
-                                decision == null || decision.intent == OpenClawIntent.CHAT_ONLY -> {
-                                    val replyText = buildSmartWeChatBotReply(app, msg, ingested, now)
-                                    sendWeChatBotReply(app, msg.fromUserId, msg.contextToken, replyText)
-                                }
-                                decision.intent == OpenClawIntent.BLOCKED_BY_SHIELD -> {
+                                decision?.intent == OpenClawIntent.BLOCKED_BY_SHIELD -> {
                                     val refusal = decision.blockedReason.ifBlank { decision.confirmation }
                                         .ifBlank { "这个涉及微信或金融应用，为了防风控我不能自动操作它们。" }
                                     sendWeChatBotReply(app, msg.fromUserId, msg.contextToken, refusal)
+                                }
+                                decision == null ||
+                                    decision.intent == OpenClawIntent.CHAT_ONLY ||
+                                    shouldRouteOpenClawThroughLlmTools(userText, decision) -> {
+                                    val replyText = buildSmartWeChatBotReply(app, msg, ingested, now)
+                                    sendWeChatBotReply(app, msg.fromUserId, msg.contextToken, replyText)
                                 }
                                 else -> handleOpenClawPhoneTask(app, msg, userText, decision)
                             }
@@ -373,6 +412,7 @@ object ProactiveRuntime {
 
         val settings = runCatching { app.controller.loadSettings() }.getOrNull()
         if (settings != null && settings.endpoint.isNotBlank() && settings.model.isNotBlank()) {
+            loadPersistedWeChatTurns(app)
             val historyDeque = weChatBotTurns.computeIfAbsent(userKey) { ArrayDeque() }
             val historySnapshot = synchronized(historyDeque) { historyDeque.toList() }
             val systemPrompt = buildString {
@@ -479,6 +519,7 @@ object ProactiveRuntime {
                     historyDeque.addLast("assistant" to cleanReply.take(2400))
                     while (historyDeque.size > 12) historyDeque.removeFirst()
                 }
+                savePersistedWeChatTurns(app)
                 return cleanReply
             }
         }
@@ -1395,7 +1436,65 @@ object ProactiveRuntime {
     private const val MAX_AUTO_URLS_PER_PASS = 3
     private const val MAX_RECON_PER_EMISSION = 3
     private const val WXBOT_PROCESSED_IDS_FILE = "wxbot_processed_ids.txt"
+    private const val WXBOT_TURNS_FILE = "wxbot_turns.json"
     private const val MAX_PERSISTED_WXBOT_IDS = 250
+}
+
+/**
+ * Keeps context-dependent follow-ups ("再试一次", "导入日历", URLs, or actions without a named target app)
+ * inside the LLM tool loop so persisted chat history + `add_calendar_events` / `fetch_url` / `watch_website`
+ * / `run_phone_task` resolve the full intent instead of dispatching a blind "再试一次" phone task.
+ */
+internal fun shouldRouteOpenClawThroughLlmTools(
+    userText: String,
+    decision: OpenClawPhoneRouteDecision,
+): Boolean {
+    if (decision.intent == OpenClawIntent.BLOCKED_BY_SHIELD) return false
+    val clean = userText.trim()
+    if (clean.isEmpty()) return true
+    if (OPENCLAW_LLM_TOOL_HINTS.containsMatchIn(clean)) return true
+    if (clean.contains("http://", ignoreCase = true) || clean.contains("https://", ignoreCase = true)) return true
+    if (decision.targetApp.isBlank()) return true
+    return false
+}
+
+private val OPENCLAW_LLM_TOOL_HINTS = Regex(
+    "日历|日程|提醒|再试|重试|再来一次|再导|继续|盯.*网站|监控.*网",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun encodeWeChatTurnsJson(turnsByUser: Map<String, List<Pair<String, String>>>): String {
+    val root = org.json.JSONObject()
+    turnsByUser.forEach { (userKey, turns) ->
+        val arr = org.json.JSONArray()
+        turns.takeLast(12).forEach { (role, content) ->
+            arr.put(org.json.JSONObject().put("role", role).put("content", content.take(6000)))
+        }
+        root.put(userKey, arr)
+    }
+    return root.toString()
+}
+
+internal fun decodeWeChatTurnsJson(raw: String): Map<String, List<Pair<String, String>>> {
+    if (raw.isBlank()) return emptyMap()
+    val root = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return emptyMap()
+    val out = LinkedHashMap<String, List<Pair<String, String>>>()
+    val keys = root.keys()
+    while (keys.hasNext()) {
+        val userKey = keys.next()
+        val arr = root.optJSONArray(userKey) ?: continue
+        val list = ArrayList<Pair<String, String>>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val role = item.optString("role").trim()
+            val content = item.optString("content")
+            if ((role == "user" || role == "assistant") && content.isNotBlank()) {
+                list += role to content.take(6000)
+            }
+        }
+        if (list.isNotEmpty()) out[userKey] = list.takeLast(12)
+    }
+    return out
 }
 
 /** Verifies magic bytes for known binary formats so corrupt/wrong-key WeChat attachments never turn into gibberish. */

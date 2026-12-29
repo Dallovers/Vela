@@ -150,4 +150,33 @@ class RuntimeStabilityAndAttachmentGuardTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun openClawRoutingKeepsRetryAndCalendarInLlmLoopAndPersistsTurns() {
+        val retryDecision = com.dallovers.phoneagent.autonomy.OpenClawPhoneRouteDecision(
+            intent = com.dallovers.phoneagent.autonomy.OpenClawIntent.EXECUTE_PHONE,
+            targetApp = "",
+        )
+        assertTrue(shouldRouteOpenClawThroughLlmTools("再试一次", retryDecision))
+        assertTrue(shouldRouteOpenClawThroughLlmTools("帮我导入日历", retryDecision))
+
+        val explicitAppDecision = com.dallovers.phoneagent.autonomy.OpenClawPhoneRouteDecision(
+            intent = com.dallovers.phoneagent.autonomy.OpenClawIntent.EXECUTE_PHONE,
+            targetApp = "学习通",
+        )
+        assertFalse(shouldRouteOpenClawThroughLlmTools("去学习通看看有没有作业", explicitAppDecision))
+
+        val blockedDecision = com.dallovers.phoneagent.autonomy.OpenClawPhoneRouteDecision(
+            intent = com.dallovers.phoneagent.autonomy.OpenClawIntent.BLOCKED_BY_SHIELD,
+            targetApp = "微信",
+        )
+        assertFalse(shouldRouteOpenClawThroughLlmTools("打开微信发消息", blockedDecision))
+
+        val encoded = encodeWeChatTurnsJson(
+            mapOf("u1" to listOf("user" to "1月4日微积分考试", "assistant" to "已记下")),
+        )
+        val decoded = decodeWeChatTurnsJson(encoded)
+        org.junit.Assert.assertEquals(2, decoded["u1"]?.size)
+        org.junit.Assert.assertEquals("1月4日微积分考试", decoded["u1"]?.get(0)?.second)
+    }
 }
