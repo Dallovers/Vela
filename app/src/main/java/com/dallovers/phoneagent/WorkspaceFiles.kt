@@ -37,6 +37,8 @@ class WorkspaceFiles(private val root: File, private val phoneBase: String? = nu
 
     internal fun existingFile(path: String): File = resolve(path).also { check(it.isFile && it.canRead()) { "文件已移动或不可读取" } }
 
+    internal fun resolveDirectory(path: String): File = resolve(path)
+
     fun exists(path: String): Boolean = runCatching { resolve(path).isFile }.getOrDefault(false)
 
     private fun bytes(path: String): ByteArray {

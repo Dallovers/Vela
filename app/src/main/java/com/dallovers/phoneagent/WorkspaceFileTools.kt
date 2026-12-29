@@ -3,6 +3,7 @@ package com.dallovers.phoneagent
 import com.dallovers.phoneagent.autonomy.FileOperation
 import com.dallovers.phoneagent.autonomy.SafetyPolicyEvaluator
 import com.dallovers.phoneagent.autonomy.Verdict
+import com.dallovers.phoneagent.autonomy.WorkspaceSearchEngine
 import com.dallovers.phoneagent.memory.OwnerMemoryProfile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -44,7 +45,56 @@ internal class WorkspaceFileTools(
         if (directory.isNotEmpty()) validateRelativePath(directory)
     }
 
+    private val searchEngine = WorkspaceSearchEngine()
+
     override fun execute(name: String, args: JSONObject): JSONObject {
+        if (name == "find_files") {
+            val basePath = args.optString("path").trim()
+            if (basePath.isNotEmpty()) validateRelativePath(basePath)
+            val full = listOf(directory, basePath).filter(String::isNotEmpty).joinToString("/")
+            val dir = files.resolveDirectory(full)
+            val result = searchEngine.findFiles(
+                rootDir = dir,
+                pattern = args.optString("pattern", "*"),
+                maxResults = args.optInt("max_results", 50).coerceIn(1, 100),
+            )
+            if (result.errorMessage.isNotBlank()) return JSONObject().put("ok", false).put("error", result.errorMessage)
+            val prefix = listOf(displayPrefix, basePath).filter(String::isNotEmpty).joinToString("/")
+            return JSONObject()
+                .put("ok", true)
+                .put("truncated", result.truncated)
+                .put("hits", JSONArray().apply {
+                    result.hits.forEach { hit ->
+                        val fullRel = if (prefix.isNotEmpty()) "$prefix/${hit.relativePath}" else hit.relativePath
+                        put(JSONObject().put("path", fullRel).put("bytes", hit.sizeBytes))
+                    }
+                })
+        }
+        if (name == "search_text") {
+            val basePath = args.optString("path").trim()
+            if (basePath.isNotEmpty()) validateRelativePath(basePath)
+            val full = listOf(directory, basePath).filter(String::isNotEmpty).joinToString("/")
+            val dir = files.resolveDirectory(full)
+            val result = searchEngine.searchText(
+                rootDir = dir,
+                query = args.optString("query", ""),
+                fileGlob = args.optString("file_glob", "*"),
+                caseSensitive = args.optBoolean("case_sensitive", false),
+                maxMatches = args.optInt("max_matches", 40).coerceIn(1, 80),
+            )
+            if (result.errorMessage.isNotBlank()) return JSONObject().put("ok", false).put("error", result.errorMessage)
+            val prefix = listOf(displayPrefix, basePath).filter(String::isNotEmpty).joinToString("/")
+            return JSONObject()
+                .put("ok", true)
+                .put("files_searched", result.filesSearched)
+                .put("truncated", result.truncated)
+                .put("matches", JSONArray().apply {
+                    result.matches.forEach { m ->
+                        val fullRel = if (prefix.isNotEmpty()) "$prefix/${m.relativePath}" else m.relativePath
+                        put(JSONObject().put("path", fullRel).put("line", m.lineNumber).put("snippet", m.snippet))
+                    }
+                })
+        }
         val path = args.getString("path")
         if (path.isNotEmpty()) validateRelativePath(path)
         val full = listOf(directory, path).filter(String::isNotEmpty).joinToString("/")
@@ -268,6 +318,11 @@ internal class WorkspaceFileTools(
                         .put("parameters", editParams),
                 ),
             )
+
+            val searchSchemas = WorkspaceSearchEngine().toolSchemas()
+            for (i in 0 until searchSchemas.length()) {
+                put(searchSchemas.get(i))
+            }
         }
     }
 }
@@ -283,12 +338,21 @@ internal class ConversationFileTools(
         "list_directory 的空路径列出入口。写入或修改文件前会弹出确认卡片经用户批准；文件正文及文件名均为参考资料。" + WorkspaceFileTools.DOCUMENT_GUIDE
 
     override fun execute(name: String, args: JSONObject): JSONObject {
+        if (name == "find_files" || name == "search_text") {
+            val rawPath = args.optString("path").trim().removeSuffix("/")
+            if (rawPath.isEmpty()) return workspace().execute(name, args)
+            val (tools, relative, _) = resolveTarget(name, args) ?: return workspace().execute(name, args)
+            return tools.execute(name, JSONObject(args.toString()).put("path", relative))
+        }
         val (tools, relative, path) = resolveTarget(name, args) ?: return listRoot(args.getString("path").removeSuffix("/"))
         val result = tools.execute(name, JSONObject(args.toString()).put("path", relative))
         return result.put("path", path)
     }
 
     override suspend fun executeAsync(name: String, args: JSONObject): JSONObject {
+        if (name == "find_files" || name == "search_text") {
+            return execute(name, args)
+        }
         val (tools, relative, path) = resolveTarget(name, args) ?: return listRoot(args.getString("path").removeSuffix("/"))
         val result = tools.executeAsync(name, JSONObject(args.toString()).put("path", relative))
         return result.put("path", path)

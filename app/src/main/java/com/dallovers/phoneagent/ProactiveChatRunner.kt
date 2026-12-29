@@ -697,6 +697,8 @@ internal fun describeProactiveToolStep(name: String, args: JSONObject?, result: 
         "read_text", "read_file" -> "读取 ${path.ifBlank { "文件" }}"
         "write_text" -> if (ok) "写入 $path" else "未写入 $path"
         "edit_text" -> if (ok) "修改 $path" else "未修改 $path"
+        "find_files" -> if (ok) "已按名检索文件" else "文件检索未完成"
+        "search_text" -> if (ok) "已全文搜索文件内容" else "全文搜索未完成"
         FETCH_URL_TOOL_NAME -> if (ok) "已读取网页正文" else "网页读取失败"
         WATCH_WEBSITE_TOOL_NAME -> if (ok) "已建立定时网页监控" else "未建立网页监控"
         ADD_CALENDAR_EVENTS_TOOL_NAME -> if (ok) "已写入系统日历" else "日历写入未完成"

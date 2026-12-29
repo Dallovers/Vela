@@ -960,27 +960,35 @@ object ProactiveRuntime {
                         val tomorrowSlots = upcomingEvents
                             .filter { Instant.ofEpochMilli(it.beginAt).atZone(ZoneId.systemDefault()).toLocalDate() == tomorrowDate }
                             .map { CalendarSlot(it.title, it.beginAt, it.endAt, it.location) }
+                        val digestContext = DailyDigestContext(
+                            todayEvents = todaySlots,
+                            tomorrowEvents = tomorrowSlots,
+                            signals = snapshot.signals.take(15),
+                            attachments = WorkspaceAttachmentIndex(app).list(),
+                            profile = app.ownerMemoryStore.profile.value,
+                            shortTermMemories = app.shortTermMemoryStore.all(now),
+                            completedTitles = snapshot.proposals
+                                .filter { it.status == ProposalStatus.COMPLETED || it.status == ProposalStatus.APPROVED }
+                                .map { it.title },
+                            pendingTitles = snapshot.pendingProposals.map { it.title },
+                            nowMillis = now,
+                        )
                         val digest = app.dailyOwnerDigestEngine.buildDigest(
                             kind = digestKind,
-                            context = DailyDigestContext(
-                                todayEvents = todaySlots,
-                                tomorrowEvents = tomorrowSlots,
-                                signals = snapshot.signals.take(15),
-                                attachments = WorkspaceAttachmentIndex(app).list(),
-                                profile = app.ownerMemoryStore.profile.value,
-                                shortTermMemories = app.shortTermMemoryStore.all(now),
-                                completedTitles = snapshot.proposals
-                                    .filter { it.status == ProposalStatus.COMPLETED || it.status == ProposalStatus.APPROVED }
-                                    .map { it.title },
-                                pendingTitles = snapshot.pendingProposals.map { it.title },
-                                nowMillis = now,
-                            ),
+                            context = digestContext,
                         )
                         if (digest != null) {
                             val ready = digest.copy(id = digestId, category = ProactiveCategory.SCHEDULE)
                             app.proactiveStore.upsertProposal(ready)
                             runCatching { app.proactiveNotifications.notifyProposal(ready) }
-                            runCatching { pushDigestToWeChatBot(app, ready.title, ready.assistantPitch.ifBlank { ready.summary }) }
+                            val wxBody = if (digestKind == DigestKind.MORNING) {
+                                app.dailyOwnerDigestEngine.generateWeChatDigest(digestContext, maxChars = 260)
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: ready.assistantPitch.ifBlank { ready.summary }
+                            } else {
+                                ready.assistantPitch.ifBlank { ready.summary }
+                            }
+                            runCatching { pushDigestToWeChatBot(app, ready.title, wxBody) }
                         }
                     }
                 }

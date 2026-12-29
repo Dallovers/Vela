@@ -64,7 +64,7 @@ class ProactiveChatRunnerTest {
         assertEquals("deepseek-chat", bodies[0].getString("model"))
         assertEquals(8192, bodies[0].getInt("max_tokens"))
         assertEquals("auto", bodies[0].getString("tool_choice"))
-        assertEquals(5, bodies[0].getJSONArray("tools").length())
+        assertEquals(7, bodies[0].getJSONArray("tools").length())
     }
 
     @Test
@@ -465,8 +465,8 @@ class ProactiveChatRunnerTest {
 
         // Schema: 5 file tools + run_phone_task with a required `goal`.
         val toolArray = bodies[0].getJSONArray("tools")
-        assertEquals(6, toolArray.length())
-        val phoneFunction = toolArray.getJSONObject(5).getJSONObject("function")
+        assertEquals(8, toolArray.length())
+        val phoneFunction = toolArray.getJSONObject(7).getJSONObject("function")
         assertEquals(PROACTIVE_PHONE_TOOL_NAME, phoneFunction.getString("name"))
         val required = phoneFunction.getJSONObject("parameters").getJSONArray("required")
         assertEquals(listOf("goal"), (0 until required.length()).map { required.getString(it) })
@@ -718,7 +718,7 @@ class ProactiveChatRunnerTest {
         assertTrue(tools.calls.isEmpty())
         val payload = JSONObject(bodies[1].getJSONArray("messages").getJSONObject(3).getString("content"))
         assertEquals("当前没有可用的手机操作通道", payload.getString("error"))
-        assertEquals(5, bodies[0].getJSONArray("tools").length())
+        assertEquals(7, bodies[0].getJSONArray("tools").length())
         assertFalse(steps.single().ok)
     }
 
