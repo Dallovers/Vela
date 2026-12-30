@@ -5,15 +5,20 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.dallovers.phoneagent.ui.theme.VelaThemeTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -21,8 +26,13 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun WorkspacePickerSheet(controller: AgentController, state: AgentState, onDismiss: () -> Unit) {
+    val colors = VelaThemeTokens.colors
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+    var notice by remember { mutableStateOf("") }
+    var menuFor by remember { mutableStateOf<String?>(null) }
+    var renaming by remember { mutableStateOf<WorkspaceInfo?>(null) }
+    var removing by remember { mutableStateOf<WorkspaceInfo?>(null) }
     var picking by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     if (picking) {
         PhoneFolderPicker(controller, { picking = false }, { picking = false; onDismiss() })
@@ -32,12 +42,74 @@ internal fun WorkspacePickerSheet(controller: AgentController, state: AgentState
         Column(Modifier.fillMaxWidth().fillMaxHeight(.8f).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("工作区", style = MaterialTheme.typography.titleLarge)
             Text("新对话与文件页使用所选工作区，已有对话保持原来的工作区。", style = MaterialTheme.typography.bodyMedium)
+            renaming?.let { target ->
+                var value by remember(target.id) { mutableStateOf(target.name) }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceElevated,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value, { value = it.take(40) }, label = { Text("新名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                            TextButton(onClick = { renaming = null }) { Text("取消") }
+                            Button(
+                                onClick = {
+                                    error = ""
+                                    controller.renameWorkspace(target.id, value)
+                                        .onSuccess { renaming = null; notice = "已改名" }
+                                        .onFailure { error = it.message ?: "改名失败" }
+                                },
+                                enabled = value.isNotBlank(),
+                                shape = RoundedCornerShape(999.dp),
+                            ) { Text("保存名称") }
+                        }
+                    }
+                }
+            }
+            removing?.let { target ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceElevated,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (target.phone != null) "只从列表里移除「${target.name}」，手机文件夹里的文件不会被删。"
+                            else "只从列表里移除「${target.name}」，工作区里的文件不会被删。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                            TextButton(onClick = { removing = null }) { Text("保留") }
+                            TextButton(onClick = {
+                                error = ""
+                                controller.deleteWorkspace(target.id)
+                                    .onSuccess { kept ->
+                                        removing = null
+                                        notice = if (kept != null) "已移除，文件仍然保存在手机上" else "已移除"
+                                    }
+                                    .onFailure { removing = null; error = it.message ?: "移除失败" }
+                            }) { Text("移除工作区", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+            }
             Button({ picking = true }, modifier = Modifier.fillMaxWidth()) { Text("打开手机文件夹") }
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(state.workspaces, key = { it.id }) { item ->
-                    OutlinedButton(onClick = {
-                        runCatching { controller.chooseWorkspace(item.id) }.onSuccess { onDismiss() }.onFailure { error = it.message ?: "切换失败" }
-                    }, modifier = Modifier.fillMaxWidth()) { Text((if (item.id == state.activeWorkspaceId) "当前 · " else "") + (item.phone?.let { "${item.name} · ${it.volume}/${it.path}" } ?: item.name)) }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(onClick = {
+                            runCatching { controller.chooseWorkspace(item.id) }.onSuccess { onDismiss() }.onFailure { error = it.message ?: "切换失败" }
+                        }, modifier = Modifier.weight(1f)) { Text((if (item.id == state.activeWorkspaceId) "当前 · " else "") + (item.phone?.let { "${item.name} · ${it.volume}/${it.path}" } ?: item.name)) }
+                        // The default workspace is built in, so it has nothing to rename or remove.
+                        if (item.id != WorkspacePaths.DEFAULT) Box {
+                            IconButton(onClick = { menuFor = item.id }, modifier = Modifier.semantics { contentDescription = "${item.name} 的操作" }) { AgentGlyph("more") }
+                            DropdownMenu(expanded = menuFor == item.id, onDismissRequest = { menuFor = null }) {
+                                DropdownMenuItem(text = { Text("改名") }, onClick = { menuFor = null; renaming = item })
+                                DropdownMenuItem(text = { Text("移除") }, onClick = { menuFor = null; removing = item })
+                            }
+                        }
+                    }
                 }
             }
             OutlinedTextField(name, { name = it.take(40) }, label = { Text("新工作区名称") }, modifier = Modifier.fillMaxWidth())
@@ -45,6 +117,7 @@ internal fun WorkspacePickerSheet(controller: AgentController, state: AgentState
                 controller.createWorkspace(name).onSuccess { onDismiss() }.onFailure { error = it.message ?: "创建失败" }
             }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("创建工作区") }
             if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            if (notice.isNotBlank()) Text(notice, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(16.dp))
         }
     }

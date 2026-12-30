@@ -1,6 +1,8 @@
 package com.dallovers.phoneagent
 
 import android.content.Context
+import com.dallovers.phoneagent.autonomy.AppAccessLevel
+import com.dallovers.phoneagent.autonomy.GlobalAutonomyMode
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -19,9 +21,29 @@ data class ModelSettings(val endpoint: String = "", val model: String = "", val 
 
 data class ModelProfile(val id: String, val name: String, val settings: ModelSettings)
 
-class SettingsStore(context: Context) {
+class SettingsStore(private val context: Context) {
     private val preferences = context.getSharedPreferences("model_settings", Context.MODE_PRIVATE)
     private val alias = "phone_agent_api_key"
+
+    init {
+        // Loads the shared global autonomy mode / per-app access overrides once per process.
+        runCatching { GlobalAutonomyRuntime.install(context) }
+        runCatching { TokenPolicyRuntime.install(context) }
+    }
+
+    /** v0.6: apps whose notifications may trigger model usage (all others are 0-Token local). */
+    fun tokenFocusApps(): Set<String> = TokenPolicyRuntime.focusApps()
+    fun setTokenFocusApps(packages: Set<String>) = TokenPolicyRuntime.setFocusApps(context, packages)
+
+    /** Three-tier global autonomy mode shared live with the chat and proactive composers. */
+    fun globalAutonomyMode(): GlobalAutonomyMode = GlobalAutonomyRuntime.mode.value
+    fun setGlobalAutonomyMode(mode: GlobalAutonomyMode) = GlobalAutonomyRuntime.setMode(context, mode)
+
+    /** Four-tier per-app access level; `null` removes an explicit override. */
+    fun setAppAccessLevel(packageName: String, level: AppAccessLevel?) =
+        GlobalAutonomyRuntime.setAppAccessLevel(context, packageName, level)
+    fun appAccessLevel(packageName: String): AppAccessLevel = GlobalAutonomyRuntime.levelFor(packageName)
+    fun resetAppAccessOverrides() = GlobalAutonomyRuntime.resetAppAccessOverrides(context)
 
     fun load(): ModelSettings {
         val encrypted = preferences.getString("key", "").orEmpty()
@@ -33,6 +55,9 @@ class SettingsStore(context: Context) {
             preferences.getBoolean("thinking", true),
         )
     }
+
+    /** 只读模型名给导出用：导出永远不需要碰密钥，也就不解密。 */
+    fun modelName(): String = preferences.getString("model", "").orEmpty()
 
     fun save(settings: ModelSettings) {
         val encrypted = if (settings.apiKey.isEmpty()) "" else encrypt(settings.apiKey)
@@ -48,6 +73,12 @@ class SettingsStore(context: Context) {
     fun setAppearance(value: String) {
         require(value in listOf("system", "light", "dark"))
         check(preferences.edit().putString("appearance", value).commit())
+    }
+
+    /** 默认开。关掉只是应用不再发通知，系统通知权限本身不动。 */
+    fun notificationsEnabled(): Boolean = preferences.getBoolean("notifications", true)
+    fun setNotificationsEnabled(enabled: Boolean) {
+        check(preferences.edit().putBoolean("notifications", enabled).commit()) { "通知设置保存失败，请重试" }
     }
 
     fun profiles(): List<ModelProfile> {

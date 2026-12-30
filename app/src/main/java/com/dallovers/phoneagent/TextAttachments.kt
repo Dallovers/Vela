@@ -26,7 +26,7 @@ data class TextAttachment(val workspaceId: String, val name: String, val text: S
         fun validateBatch(items: List<TextAttachment>, workspaceId: String) {
             WorkspacePaths.validateId(workspaceId)
             require(items.size <= MAX_FILES && items.all { it.workspaceId == workspaceId } && items.map { it.name }.distinct().size == items.size) {
-                "每条消息最多 4 个附件，且须来自当前工作区"
+                "每条消息最多 4 个附件，且要来自我的文件"
             }
             require(items.sumOf { it.text.toByteArray(Charsets.UTF_8).size } <= MAX_BYTES) { "所选附件合计最多 64 KB" }
             require(items.sumOf { it.pages.size } <= MAX_PAGES) { "图片与 PDF 页面合计最多 6 页" }

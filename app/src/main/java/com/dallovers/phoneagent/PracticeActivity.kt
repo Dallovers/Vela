@@ -51,8 +51,8 @@ class PracticeActivity : ComponentActivity() {
                             OutlinedButton(onClick = { controller.runSession(selected.id, controller.loadSettings()) },
                                 enabled = !state.running, modifier = Modifier.fillMaxWidth()) { Text("重新观察并继续当前会话") }
                         }
-                        if (state.running) OutlinedButton(onClick = { controller.stop("会话已暂停") },
-                            modifier = Modifier.fillMaxWidth()) { Text("暂停当前会话") }
+                        if (state.running) OutlinedButton(onClick = { controller.stop("任务已暂停") },
+                            modifier = Modifier.fillMaxWidth()) { Text("暂停当前任务") }
                         selected?.question?.let { question ->
                             var reply by rememberSaveable(question.id) { mutableStateOf("") }
                             Text("需要你决定：${question.prompt}", style = MaterialTheme.typography.titleMedium)
