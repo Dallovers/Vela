@@ -52,8 +52,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +70,7 @@ import com.dallovers.phoneagent.autonomy.ProposalFeedbackTracker
 import com.dallovers.phoneagent.autonomy.SafetyDecisionTracker
 import com.dallovers.phoneagent.autonomy.SafetyHabitAdvisor
 import com.dallovers.phoneagent.autonomy.ShortTermMemoryStore
+import com.dallovers.phoneagent.autonomy.WatchdogStatus
 import com.dallovers.phoneagent.memory.OwnerMemoryStore
 import com.dallovers.phoneagent.overlay.VelaMascotOverlay
 import com.dallovers.phoneagent.proactive.NotificationHistoryStore
@@ -89,13 +92,16 @@ import com.dallovers.phoneagent.ui.components.VelaSecondaryBanner
 import com.dallovers.phoneagent.ui.components.VelaSheetAction
 import com.dallovers.phoneagent.ui.control.PhoneControlScreen
 import com.dallovers.phoneagent.ui.onboarding.OnboardingQuickTask
+import com.dallovers.phoneagent.ui.onboarding.VelaChatTourSteps
 import com.dallovers.phoneagent.ui.onboarding.VelaOnboardingScreen
-import com.dallovers.phoneagent.ui.onboarding.VelaSpotlightCoachmark
+import com.dallovers.phoneagent.ui.onboarding.VelaTabTourCoachmark
+import com.dallovers.phoneagent.ui.onboarding.VelaTourCopy
 import com.dallovers.phoneagent.ui.demo.VelaDemoPlaybook
 import com.dallovers.phoneagent.ui.demo.VelaDemoStudioSheet
 import com.dallovers.phoneagent.ui.drawer.VelaNavigationDrawerSheet
 import com.dallovers.phoneagent.ui.files.FilesAndMemoryScreen
 import com.dallovers.phoneagent.ui.proactive.ProactiveHubScreen
+import com.dallovers.phoneagent.ui.proactive.WeChatClawBotSheet
 import com.dallovers.phoneagent.ui.settings.DeepSeekAccountUiState
 import com.dallovers.phoneagent.ui.settings.ModelConfigScreen
 import com.dallovers.phoneagent.ui.settings.PROFILE_KEY_AUTO_LEARNING
@@ -334,10 +340,17 @@ private fun AgentScreen(
     var onboardingStartStep by rememberSaveable { mutableIntStateOf(0) }
     var pendingOpenChannelSettings by remember { mutableStateOf(false) }
     var returnToOnboardingAfterPairing by remember { mutableStateOf(false) }
-    var spotlightStep by remember { mutableIntStateOf(onboardingProgress.lastStepIndex.coerceIn(0, 2)) }
+    var tabTourStep by rememberSaveable { mutableIntStateOf(0) }
     var spotlightContentRect by remember { mutableStateOf(Rect.Zero) }
     var spotlightNavRect by remember { mutableStateOf(Rect.Zero) }
     var spotlightMenuRect by remember { mutableStateOf(Rect.Zero) }
+    var spotlightNewChatRect by remember { mutableStateOf(Rect.Zero) }
+    var settingsGridRect by remember { mutableStateOf(Rect.Zero) }
+    var settingsBeginnerRect by remember { mutableStateOf(Rect.Zero) }
+    var weChatSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var weChatTick by remember { mutableIntStateOf(0) }
+    var pairingSuccessPending by remember { mutableStateOf(false) }
+    var lastSecondaryAvailable by remember { mutableStateOf(secondarySnapshot.displayStatus.available) }
     val finishOnboarding: () -> Unit = {
         onboardingProgress = onboardingStore.complete()
         onboardingOpen = false
@@ -350,8 +363,7 @@ private fun AgentScreen(
             OnboardingQuickTask.CHECK_HOMEWORK -> pendingMascot.value = "去学习通看看我的作业" to false
             OnboardingQuickTask.OPEN_MASCOT -> navigateTo(VelaRoute.MASCOT)
             OnboardingQuickTask.BIND_WECHAT -> {
-                navigateTo(VelaRoute.PROACTIVE)
-                Toast.makeText(context, "在「主动」页点「+」→「微信官方助手」就能绑定", Toast.LENGTH_LONG).show()
+                weChatSheetOpen = true
             }
         }
     }
@@ -509,14 +521,16 @@ private fun AgentScreen(
     LaunchedEffect(route, returnToOnboardingAfterPairing) {
         if (returnToOnboardingAfterPairing && route == VelaRoute.CHAT && !onboardingOpen) {
             returnToOnboardingAfterPairing = false
-            onboardingStartStep = 4
+            onboardingStartStep = 5
             onboardingOpen = true
         }
     }
-    LaunchedEffect(onboardingProgress.lastStepIndex, onboardingProgress.spotlightDone) {
-        if (!onboardingProgress.spotlightDone) {
-            spotlightStep = onboardingProgress.lastStepIndex.coerceIn(0, 2)
-        }
+    LaunchedEffect(secondaryStatus.available) {
+        if (secondaryStatus.available && !lastSecondaryAvailable) pairingSuccessPending = true
+        lastSecondaryAvailable = secondaryStatus.available
+    }
+    LaunchedEffect(route) {
+        tabTourStep = if (route == VelaRoute.CHAT) onboardingProgress.lastStepIndex.coerceIn(0, 2) else 0
     }
 
     val useDark = appearance == "dark" || appearance == "system" && isSystemInDarkTheme()
@@ -533,39 +547,140 @@ private fun AgentScreen(
     }
 
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val spotlightVisible = !onboardingOpen && onboardingProgress.isCompleted && !onboardingProgress.spotlightDone &&
-        route == VelaRoute.CHAT && !imeVisible
-    val spotlightDensity = LocalDensity.current
-    val spotlightTarget = remember(spotlightVisible, spotlightStep, spotlightContentRect, spotlightNavRect, spotlightMenuRect, spotlightDensity) {
-        if (!spotlightVisible) {
-            Rect.Zero
-        } else with(spotlightDensity) {
-            when (spotlightStep) {
-                0 -> if (spotlightContentRect.width > 0f) {
-                    val cx = spotlightContentRect.left + 241.dp.toPx()
-                    val cy = spotlightContentRect.bottom - 107.dp.toPx()
-                    Rect(cx - 40.dp.toPx(), cy - 22.dp.toPx(), cx + 40.dp.toPx(), cy + 22.dp.toPx())
-                } else Rect.Zero
-                1 -> if (spotlightNavRect.width > 0f) {
-                    val barLeft = spotlightNavRect.left + 20.dp.toPx()
-                    val barTop = spotlightNavRect.top + 4.dp.toPx()
-                    val slot = (spotlightNavRect.width - 40.dp.toPx() - 8.dp.toPx()) / 4f
-                    val cx = barLeft + 4.dp.toPx() + slot * 1.5f
-                    val cy = barTop + 31.dp.toPx()
-                    Rect(
-                        cx - slot / 2f + 4.dp.toPx(),
-                        cy - 28.dp.toPx(),
-                        cx + slot / 2f - 4.dp.toPx(),
-                        cy + 28.dp.toPx(),
-                    )
-                } else Rect.Zero
-                else -> if (spotlightMenuRect.width > 0f) spotlightMenuRect.inflate(6.dp.toPx()) else Rect.Zero
-            }
+    val tourTab: VelaRoute? = when {
+        onboardingOpen || imeVisible -> null
+        route == VelaRoute.CHAT && !onboardingProgress.chatTourDone -> VelaRoute.CHAT
+        route == VelaRoute.PROACTIVE && !onboardingProgress.proactiveTourDone -> VelaRoute.PROACTIVE
+        route == VelaRoute.FILES && !onboardingProgress.filesTourDone -> VelaRoute.FILES
+        route == VelaRoute.SETTINGS && !onboardingProgress.settingsTourDone -> VelaRoute.SETTINGS
+        else -> null
+    }
+    val globalAutonomyMode by GlobalAutonomyRuntime.mode.collectAsStateWithLifecycle()
+    val watchdogTasks by v05Controller.watchdogTasks.collectAsStateWithLifecycle()
+    val appInstance = remember(context) { context.applicationContext as? AgentApplication }
+    val weChatConnected = remember(weChatTick, envTick, weChatSheetOpen) {
+        val store = appInstance?.weChatBotAccountStore
+        val cfg = runCatching { store?.config() }.getOrNull()
+        val token = runCatching { store?.loadBotToken() }.getOrNull()
+        cfg != null && cfg.enabled && cfg.botId.isNotBlank() && !token.isNullOrBlank()
+    }
+    val mailConnected = remember(envTick) {
+        val cfg = runCatching { appInstance?.mailAccountStore?.config() }.getOrNull()
+        cfg != null && cfg.enabled && cfg.email.isNotBlank()
+    }
+    val activeWatchCount = remember(watchdogTasks) {
+        val now = System.currentTimeMillis()
+        watchdogTasks.count { it.status == WatchdogStatus.RUNNING && it.expiresAt > now }
+    }
+    val tourTotal = when (tourTab) {
+        VelaRoute.CHAT -> VelaChatTourSteps.size
+        VelaRoute.PROACTIVE -> 3
+        VelaRoute.FILES -> 2
+        VelaRoute.SETTINGS -> 2
+        else -> 0
+    }
+    val tourCopy: VelaTourCopy? = when (tourTab) {
+        VelaRoute.CHAT -> VelaChatTourSteps.getOrNull(tabTourStep) ?: VelaChatTourSteps.last()
+        VelaRoute.PROACTIVE -> when (tabTourStep) {
+            0 -> VelaTourCopy("先看顶部的分类胶囊和「今日要事」", "通知、作业、取件和日程按类收好；快到期的都汇总在「今日要事」，勾选就能消掉。", com.dallovers.phoneagent.ui.onboarding.VelaTourBubbleSide.BELOW)
+            1 -> VelaTourCopy("干货通知卡片直接给重点", "重要通知直出原文要点，能一键加进日历；非微信的普通消息会折叠成一句，点「副屏看一眼」才展开。", com.dallovers.phoneagent.ui.onboarding.VelaTourBubbleSide.BELOW)
+            else -> VelaTourCopy("底部这一行可以直接追问", "点某条通知就能针对它追问；也可以把网页链接发在这儿，让我定时盯着更新。", com.dallovers.phoneagent.ui.onboarding.VelaTourBubbleSide.ABOVE)
         }
+        VelaRoute.FILES -> when (tabTourStep) {
+            0 -> VelaTourCopy("「我的文件」随时给我读和改", "把 PDF、Word、PPT 和课堂笔记传到这里，聊天时我能直接翻、直接改。", com.dallovers.phoneagent.ui.onboarding.VelaTourBubbleSide.BELOW)
+            else -> VelaTourCopy("切到「主人记忆」管偏好和邮箱", "个人偏好、习惯都记在这里；「连接邮箱」开启只读直连，只看不消未读红点。", com.dallovers.phoneagent.ui.onboarding.VelaTourBubbleSide.BELOW)
+        }
+        VelaRoute.SETTINGS -> when (tabTourStep) {
+            0 -> VelaTourCopy("最常用的四件事都在首屏", "微信助手、后台副屏、桌面奶龙、邮箱与监控排成 2×2，点一下就直达对应设置。", com.dallovers.phoneagent.ui.onboarding.VelaTourBubbleSide.BELOW)
+            else -> VelaTourCopy("教程和导览随时能重看", "「新手教程与功能介绍」可以重看全部教程；「重置全部页面导览」让四个页面的导览重新出现，演示时很好用。", com.dallovers.phoneagent.ui.onboarding.VelaTourBubbleSide.ABOVE)
+        }
+        else -> null
     }
 
     VelaTheme(darkTheme = useDark) {
         val colors = VelaThemeTokens.colors
+        val tourDensity = LocalDensity.current
+        val textMeasurer = rememberTextMeasurer()
+        val labelMediumStyle = MaterialTheme.typography.labelMedium
+        val labelSmallStyle = MaterialTheme.typography.labelSmall
+        val secondaryReadyNow = secondaryStatus.available
+        val preferSecondaryNow = ownerProfile.preferredChannel == ExecutionChannel.SECONDARY_DISPLAY
+        val chatPillRects = remember(
+            spotlightContentRect, tourDensity, textMeasurer, labelMediumStyle, labelSmallStyle,
+            globalAutonomyMode, secondaryReadyNow, preferSecondaryNow,
+        ) {
+            measureChatComposerRects(
+                content = spotlightContentRect,
+                density = tourDensity,
+                textMeasurer = textMeasurer,
+                labelMedium = labelMediumStyle,
+                labelSmall = labelSmallStyle,
+                globalModeLabel = globalAutonomyMode.label,
+                secondaryReady = secondaryReadyNow,
+                preferredSecondary = preferSecondaryNow,
+            )
+        }
+        val dpPx: (Float) -> Float = { value -> with(tourDensity) { value.dp.toPx() } }
+        val tourTarget: Rect = when (tourTab) {
+            VelaRoute.CHAT -> when (tabTourStep) {
+                0 -> chatPillRects.second
+                1 -> chatPillRects.first
+                else -> if (spotlightMenuRect.width > 0f && spotlightNewChatRect.width > 0f) {
+                    Rect(
+                        spotlightMenuRect.left - dpPx(4f),
+                        spotlightMenuRect.top - dpPx(4f),
+                        spotlightNewChatRect.right + dpPx(4f),
+                        spotlightMenuRect.bottom + dpPx(4f),
+                    )
+                } else Rect.Zero
+            }
+            VelaRoute.PROACTIVE -> when (tabTourStep) {
+                0 -> Rect(spotlightContentRect.left + dpPx(12f), spotlightContentRect.top + dpPx(2f), spotlightContentRect.right - dpPx(12f), spotlightContentRect.top + dpPx(118f))
+                1 -> Rect(spotlightContentRect.left + dpPx(14f), spotlightContentRect.top + dpPx(130f), spotlightContentRect.right - dpPx(14f), spotlightContentRect.top + dpPx(310f))
+                else -> Rect(spotlightContentRect.left + dpPx(12f), spotlightContentRect.bottom - dpPx(154f), spotlightContentRect.right - dpPx(12f), spotlightContentRect.bottom - dpPx(88f))
+            }
+            VelaRoute.FILES -> when (tabTourStep) {
+                0 -> Rect(spotlightContentRect.left + dpPx(16f), spotlightContentRect.top + dpPx(160f), spotlightContentRect.right - dpPx(16f), spotlightContentRect.top + dpPx(216f))
+                else -> Rect(spotlightContentRect.center.x + dpPx(2f), spotlightContentRect.top + dpPx(160f), spotlightContentRect.right - dpPx(16f), spotlightContentRect.top + dpPx(216f))
+            }
+            VelaRoute.SETTINGS -> if (tabTourStep == 0) settingsGridRect else settingsBeginnerRect
+            else -> Rect.Zero
+        }
+        val advanceTour: () -> Unit = {
+            when (tourTab) {
+                VelaRoute.CHAT -> {
+                    val next = tabTourStep + 1
+                    if (next >= VelaChatTourSteps.size) {
+                        onboardingProgress = onboardingStore.markSpotlightDone()
+                    } else {
+                        onboardingProgress = onboardingStore.markStep(next)
+                        tabTourStep = next
+                    }
+                }
+                VelaRoute.PROACTIVE -> {
+                    val next = tabTourStep + 1
+                    if (next >= 3) onboardingProgress = onboardingStore.markTabTourDone("proactive") else tabTourStep = next
+                }
+                VelaRoute.FILES -> {
+                    val next = tabTourStep + 1
+                    if (next >= 2) onboardingProgress = onboardingStore.markTabTourDone("files") else tabTourStep = next
+                }
+                VelaRoute.SETTINGS -> {
+                    val next = tabTourStep + 1
+                    if (next >= 2) onboardingProgress = onboardingStore.markTabTourDone("settings") else tabTourStep = next
+                }
+                else -> Unit
+            }
+        }
+        val skipTour: () -> Unit = {
+            when (tourTab) {
+                VelaRoute.CHAT -> onboardingProgress = onboardingStore.markSpotlightDone()
+                VelaRoute.PROACTIVE -> onboardingProgress = onboardingStore.markTabTourDone("proactive")
+                VelaRoute.FILES -> onboardingProgress = onboardingStore.markTabTourDone("files")
+                VelaRoute.SETTINGS -> onboardingProgress = onboardingStore.markTabTourDone("settings")
+                else -> Unit
+            }
+        }
         Box(Modifier.fillMaxSize()) {
         if (deleteIds.isNotEmpty()) {
             val idsToDelete = deleteIds
@@ -628,7 +743,7 @@ private fun AgentScreen(
         }
         ModalNavigationDrawer(
             drawerState = drawer,
-            gesturesEnabled = route == VelaRoute.CHAT && !onboardingOpen && !(spotlightVisible && spotlightTarget.width > 0f),
+            gesturesEnabled = route == VelaRoute.CHAT && !onboardingOpen && tourTab != VelaRoute.CHAT,
             drawerContent = {
                 VelaNavigationDrawerSheet(
                     state = state,
@@ -734,6 +849,7 @@ private fun AgentScreen(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
+                                .onGloballyPositioned { spotlightNewChatRect = it.boundsInRoot() }
                                 .clickable { controller.selectSession(null); detail = -1 }
                                 .semantics { contentDescription = "新对话" },
                             contentAlignment = Alignment.Center,
@@ -908,6 +1024,8 @@ private fun AgentScreen(
                             onRefreshEnvironment = { envTick++ },
                             autoOpenChannelSettings = pendingOpenChannelSettings,
                             onAutoOpenChannelSettingsConsumed = { pendingOpenChannelSettings = false },
+                            showPairingSuccess = pairingSuccessPending,
+                            onPairingSuccessShown = { pairingSuccessPending = false },
                         )
 
                         VelaRoute.FILES -> FilesAndMemoryScreen(
@@ -968,6 +1086,20 @@ private fun AgentScreen(
                             onOpenAdShield = { navigateTo(VelaRoute.AD_SHIELD) },
                             onOpenNotifyApps = { navigateTo(VelaRoute.NOTIFY_APPS); envTick++ },
                             onOpenOnboarding = { onboardingStartStep = 0; onboardingOpen = true },
+                            weChatConnected = weChatConnected,
+                            mailConnected = mailConnected,
+                            activeWatchCount = activeWatchCount,
+                            onOpenWeChatAssistant = { weChatSheetOpen = true },
+                            onOpenMonitor = { filesSegment = 1; navigateTo(VelaRoute.FILES) },
+                            onResetTours = {
+                                onboardingProgress = onboardingStore.resetAllTours()
+                                tabTourStep = 0
+                                Toast.makeText(context, "已重置，四个页面的导览会重新出现", Toast.LENGTH_SHORT).show()
+                            },
+                            onTourAnchors = { grid, beginner ->
+                                if (grid != settingsGridRect) settingsGridRect = grid
+                                if (beginner != settingsBeginnerRect) settingsBeginnerRect = beginner
+                            },
                         )
 
                         VelaRoute.MODELS -> ModelConfigScreen(
@@ -1100,16 +1232,22 @@ private fun AgentScreen(
                 }
             }
         }
-        if (spotlightVisible && spotlightTarget.width > 0f) {
-            VelaSpotlightCoachmark(
-                step = spotlightStep,
-                target = spotlightTarget,
-                onAdvance = {
-                    val next = (spotlightStep + 1).coerceAtMost(3)
-                    onboardingProgress = onboardingStore.markStep(next)
-                    spotlightStep = next.coerceAtMost(2)
+        if (tourTab != null && tourCopy != null && tourTarget.width > 0f && tourTotal > 0) {
+            VelaTabTourCoachmark(
+                step = tabTourStep.coerceIn(0, tourTotal - 1),
+                total = tourTotal,
+                copy = tourCopy,
+                target = tourTarget,
+                onAdvance = advanceTour,
+                onSkip = skipTour,
+            )
+        }
+        if (weChatSheetOpen) {
+            WeChatClawBotSheet(
+                onDismiss = {
+                    weChatSheetOpen = false
+                    weChatTick++
                 },
-                onSkip = { onboardingProgress = onboardingStore.markSpotlightDone() },
             )
         }
         if (onboardingOpen) {
@@ -1143,6 +1281,7 @@ private fun AgentScreen(
                     navigateTo(VelaRoute.CONTROL)
                     envTick++
                 },
+                onOpenWeChatAssistant = { weChatSheetOpen = true },
                 onQuickTask = handleOnboardingQuickTask,
                 onComplete = finishOnboarding,
                 onClose = {
@@ -1221,4 +1360,42 @@ private fun formatLogBytes(bytes: Long): String = when {
     bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
     bytes > 0 -> "不到 1 KB"
     else -> "0 KB"
+}
+
+
+private fun measureChatComposerRects(
+    content: Rect,
+    density: androidx.compose.ui.unit.Density,
+    textMeasurer: androidx.compose.ui.text.TextMeasurer,
+    labelMedium: TextStyle,
+    labelSmall: TextStyle,
+    globalModeLabel: String,
+    secondaryReady: Boolean,
+    preferredSecondary: Boolean,
+): Pair<Rect, Rect> {
+    if (content.width <= 0f) return Rect.Zero to Rect.Zero
+    return with(density) {
+        fun textWidth(text: String, style: TextStyle): Float =
+            textMeasurer.measure(text = text, style = style, maxLines = 1, softWrap = false).size.width.toFloat()
+        val attachW = 9.dp.toPx() + 13.dp.toPx() + 3.dp.toPx() + textWidth("附件", labelMedium) + 9.dp.toPx()
+        val globalW = 6.dp.toPx() + 12.dp.toPx() + 3.dp.toPx() +
+            textWidth("全局权限 · $globalModeLabel", labelSmall.copy(fontWeight = FontWeight.SemiBold)) + 6.dp.toPx()
+        val secondaryLabel = when {
+            preferredSecondary && secondaryReady -> "副屏 · 就绪"
+            preferredSecondary -> "副屏 · 开"
+            else -> "副屏 · 关"
+        }
+        val secondaryW = 6.dp.toPx() + 13.dp.toPx() + 3.dp.toPx() +
+            textWidth(secondaryLabel, labelSmall.copy(fontWeight = FontWeight.Medium)) + 6.dp.toPx()
+        val gap = 5.dp.toPx()
+        val startX = content.left + 26.dp.toPx()
+        val attachLeft = startX
+        val globalLeft = attachLeft + attachW + gap
+        val secondaryLeft = globalLeft + globalW + gap
+        val toolBottom = content.bottom - 100.dp.toPx()
+        val toolTop = toolBottom - 34.dp.toPx()
+        val leftRect = Rect(attachLeft, toolTop, globalLeft + globalW, toolBottom)
+        val secondaryRect = Rect(secondaryLeft, toolTop, secondaryLeft + secondaryW, toolBottom)
+        leftRect to secondaryRect
+    }
 }
